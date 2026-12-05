@@ -96,6 +96,9 @@ struct DecisionCardView: View {
             if let explanation = card.explanation {
                 Text(explanation).font(.caption).foregroundStyle(.secondary).lineLimit(6).fixedSize(horizontal: false, vertical: true)
             }
+            if card.earlier > 0 {
+                Text("Blocked the same way \(card.earlier) earlier time\(card.earlier == 1 ? "" : "s"). This is the latest.").font(.caption).foregroundStyle(.secondary)
+            }
             if !card.ways.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(card.ways.prefix(4).enumerated()), id: \.offset) { _, way in

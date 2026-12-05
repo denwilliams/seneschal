@@ -311,6 +311,19 @@ final class ActionWireTests: XCTestCase {
 }
 
 final class SlackTextTests: XCTestCase {
+    func testAJobBlockedOnEveryRunIsOneCardForItsLatestRun() throws {
+        let work = try JSONDecoder().decode(WorkOverview.self, from: Data(#"""
+        {"active":[{"id":"t1","summary":"Daily review","kind":"agent","status":"blocked","threadKey":"1.1","detail":"old","updatedAt":"2026-11-01T00:00:00.000Z"},
+                   {"id":"t2","summary":"Daily review","kind":"agent","status":"blocked","threadKey":"1.2","detail":"new","updatedAt":"2026-12-02T00:00:00.000Z"},
+                   {"id":"t3","summary":"Other","kind":"agent","status":"blocked","threadKey":"1.3","updatedAt":"2026-11-20T00:00:00.000Z"}]}
+        """#.utf8))
+        let cards = Attention.cards(work: work, workflows: WorkflowsOverview())
+        XCTAssertEqual(cards.map(\.id), ["task:t3", "task:t2"])
+        XCTAssertEqual(cards[1].earlier, 1)
+        XCTAssertEqual(cards[1].explanation, "new")
+        XCTAssertEqual(cards[0].earlier, 0)
+    }
+
     func testSlackLinksAndMentionsReadAsThePersonSawThem() {
         XCTAssertEqual(DisplayText.slack("mail <mailto:me@example.com|me@example.com>: U1"), "mail me@example.com: U1")
         XCTAssertEqual(DisplayText.slack("see <https://example.com/a|the doc> and <https://example.com/b>"), "see the doc (https://example.com/a) and https://example.com/b")

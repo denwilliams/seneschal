@@ -215,6 +215,8 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
     public var verification: WorkflowRun.MergeVerification?
     /// Earlier stages a failed run can go back to.
     public var restartStages: [String] = []
+    /// How many earlier blocked records of the same work this one stands for (a scheduled job that keeps hitting the same wall).
+    public var earlier: Int = 0
 
     /// Whether it has waited so long that it is shown apart from what just came up. The harness still counts it.
     public func isLongWaiting(now: Date = Date()) -> Bool {
@@ -329,6 +331,14 @@ public enum Attention {
                 id: "task:\(task.id)", kind: .blocked, title: "Work is blocked", work: task.summary.nilIfEmpty ?? "Task",
                 explanation: task.detail, revision: nil, ways: [], since: DisplayText.date(task.updatedAt), threadKey: task.threadKey, link: nil))
         }
+        // A scheduled job that blocks every run leaves one record per run. Show the newest and say how many came before.
+        var newest: [String: Int] = [:]
+        var folded: [DecisionCard] = []
+        for card in cards.sorted(by: { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }) {
+            guard card.id.hasPrefix("task:") else { folded.append(card); continue }
+            if let index = newest[card.work] { folded[index].earlier += 1 } else { newest[card.work] = folded.count; folded.append(card) }
+        }
+        cards = folded
         for index in cards.indices {
             cards[index].title = DisplayText.slack(cards[index].title)
             cards[index].work = DisplayText.slack(cards[index].work)
