@@ -429,6 +429,10 @@ export class DurableChannelStore {
       if (current !== key) return current;
     }
     const conversation = await this.conversation(key);
+    // Native submission/delivery deduplication happens later. A previously admitted
+    // request must not replace a newer turn's origin or pre-request fork boundary.
+    const receipt = await this.harness.snapshot(RequestDoc, conversation.id, input.requestId, context);
+    if (receipt?.admitted) return key;
     const tail = (await conversation.entries({}, 1, undefined, context)).items[0];
     if (!tail) throw new Error("Conversation has no fork boundary");
     return this.harness.commit(async (tx) => {

@@ -76,8 +76,20 @@ test("eligible channel posts use one durable in-channel coordinator, including r
   await f.send("10.1", "First question"); await f.send("10.2", "Second question");
   assert.deepEqual(f.messages.map((m) => [m.text, m.thread_ts]), [["Answer one", undefined], ["Answer two", undefined]]);
   assert.equal((await (await f.store()).listThreads()).length, 1);
-  await f.restart(); await f.send("10.1", "First question");
+  await f.restart();
+  const store = await f.store(), current = await store.coordinatorPostOrigin("10.2");
+  assert.ok(current);
+  const key = await store.incomingThreadKey("10.3");
+  await f.send("10.1", "First question");
   assert.equal(f.messages.length, 2); assert.equal(f.faux.state.callCount, 2);
+  assert.equal(await store.coordinatorPostOrigin("10.1"), undefined, "a duplicate cannot become the current origin");
+  assert.deepEqual(await store.coordinatorPostOrigin("10.2"), current, "keep the newer origin and its request owner");
+  assert.equal(await store.incomingThreadKey("10.3"), key);
+  assert.equal(await store.threadDestination(key), "");
+  assert.deepEqual(await store.threadTransitions(), []);
+  assert.equal((await store.listThreads()).length, 1);
+  await f.restart();
+  assert.deepEqual(await (await f.store()).coordinatorPostOrigin("10.2"), current, "origin remains unchanged on disk");
 });
 
 test("continue_in_thread keeps the active work, rotates a native coordinator fork, and routes follow-ups while busy", async (t) => {
@@ -219,7 +231,7 @@ test("sibling native forks are independent and repeated tool identities cannot c
   assert.equal(f.messages.filter((m) => m.text === "Task A").length, 1);
 });
 
-test("replies to older coordinator posts fork their completed source context, not newer unrelated turns", async (t) => {
+for (const restart of [false, true]) test(`replies after older root replay exclude newer unrelated turns (${restart ? "restarted" : "live"})`, async (t) => {
   const f = await fixture(t);
   f.faux.setResponses([fauxAssistantMessage("Older source answer"), fauxAssistantMessage("Later coordinator answer"),
     async (context) => {
@@ -230,7 +242,11 @@ test("replies to older coordinator posts fork their completed source context, no
     }, fauxAssistantMessage("Still in channel")]);
   await f.send("80.1", "Older source question");
   await f.send("81.1", "Later unrelated question");
-  await f.restart();
+  if (restart) await f.restart();
+  await f.send("80.1", "Older source question");
+  assert.equal(f.faux.state.callCount, 2, "replay must not run the older work again");
+  assert.equal(f.messages.length, 2, "replay must not duplicate a response");
+  if (restart) await f.restart();
   await f.send("80.2", "Follow up the older question", "80.1");
   assert.equal(f.messages.find((m) => m.text === "Older thread answer")?.thread_ts, "80.1");
   await f.send("82.1", "New coordinator question");
