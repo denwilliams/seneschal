@@ -12,6 +12,7 @@ struct ConversationTarget: Equatable {
 }
 
 struct ConversationView: View {
+    private static let bottomID = "conversation.bottom"
     @Bindable var model: ConversationModel
     let target: ConversationTarget
     /// Why sending is off, when it is.
@@ -89,12 +90,22 @@ struct ConversationView: View {
                     if let error = model.loadError {
                         Label(error.userMessage, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
                     }
+                    Color.clear.frame(height: 1).id(Self.bottomID)
                 }
                 .frame(maxWidth: Theme.readableWidth, alignment: .leading)
                 .padding(.horizontal, 20).padding(.vertical, 16)
                 .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
+            // A lazy stack that fills after first layout does not always honour the default anchor
+            // (seen on iOS), so jump to the end when history first arrives and when the person sends.
+            .onChange(of: model.state.entries.isEmpty) { _, isEmpty in
+                if !isEmpty { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            }
+            .onChange(of: model.state.outgoing.count) { old, new in
+                if new > old { withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            }
+            .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
     }
 }

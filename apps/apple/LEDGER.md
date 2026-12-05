@@ -30,8 +30,8 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 - **Milestone 1 is not complete.** Sending works only against the mock. The harness has no route that
   accepts a message, and adding one needs an identity decision (see `docs/companion-app.md`).
 - The real-server checks use the console dev server over fixture data, not a running harness with Slack.
-- No credential screen or Keychain storage; a harness behind Cloudflare Access is not reachable yet.
-- iOS: the transcript does not open anchored at the newest message. iOS is compile-and-smoke only.
+- No credential screen or Keychain storage (deliberately waiting on the identity decision); a harness behind Cloudflare Access is not reachable yet.
+- iOS is compile-and-smoke only (the transcript now opens at the newest message, checked on a 2,400 entry conversation).
 - No Context, Workspace or Scheduled destinations, decision cards, attachments or notifications.
 - No UI tests; view behaviour is covered through the models.
 
