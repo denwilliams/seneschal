@@ -22,6 +22,10 @@ export interface PermissionService {
     capability: Capability;
     reason: string;
     minutes?: number;
+    /** Host-bound turn identity and delivery route, never model arguments. */
+    userId?: string;
+    threadKey?: string;
+    threadTs?: string;
   }): Promise<void>;
 }
 
@@ -30,6 +34,7 @@ export interface PermissionToolsContext {
   channelId: string;
   /** Grantable minus what the channel already has, so it cannot ask pointlessly. */
   requestable: Capability[];
+  currentTurn?: () => { userId: string; threadKey: string; threadTs: string };
 }
 
 export function createPermissionTools(ctx: PermissionToolsContext): ToolDefinition[] {
@@ -82,6 +87,7 @@ export function createPermissionTools(ctx: PermissionToolsContext): ToolDefiniti
         capability,
         reason: params.reason,
         ...(params.minutes ? { minutes: params.minutes } : {}),
+        ...ctx.currentTurn?.(),
       });
 
       return {

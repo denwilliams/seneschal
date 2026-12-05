@@ -71,7 +71,7 @@ async function fixture(t: TestContext, extra: { agentSets?: object; channel?: ob
       harness, slack.client, channel, "1.1", "1.1", { channelId: "C1", userId: "U1", ts }, text, { requestId },
     );
   const queuedHarness = Object.assign(Object.create(HarnessApp.prototype), harness, {
-    config, opts: { botToken: "synthetic", dataDir }, registry: new ChannelRegistry(dataDir),
+    config, opts: { botToken: "synthetic", dataDir, modelRuntime }, registry: new ChannelRegistry(dataDir), runtimes,
     turnQueue: new Map(), turnSteering: new Map(),
     pool: { get: () => session, beginTurn() {}, async endTurn() {} },
     scheduleRecentConversationSummary() {},
@@ -432,7 +432,8 @@ test("steering is isolated by channel/thread; idle messages and internal work re
   const internal = run("C1", "1.1", "internal work", "1.1", false);
   release.resolve(); await Promise.all([a, b, c, follow, internal]);
   await run("C1", "1.1", "idle follow-up", "1.4");
-  assert.deepEqual(roots, ["first root", "other thread", "other channel", "internal work", "idle follow-up"]);
+  assert.deepEqual([...roots].sort(), ["first root", "other thread", "other channel", "internal work", "idle follow-up"].sort());
+  assert.ok(roots.indexOf("first root") < roots.indexOf("internal work"), "same-conversation FIFO is preserved; independent channels need not finish startup in arrival order");
 });
 
 test("unthreaded DM follow-ups steer the active DM without changing idle session/delivery identity", async (t) => {

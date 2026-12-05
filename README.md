@@ -3,7 +3,7 @@
 Self-hosted AI agents for Slack: one agent per channel, each with its own
 memory, skills and tools.
 
-Mention `@seneschal` in a thread and talk to it like a colleague. Behind that,
+Mention `@seneschal` in a channel and talk to it like a colleague. Behind that,
 every channel gets its own agent with its own workspace, and nothing crosses a
 channel boundary unless the configuration says it should. Seneschal runs on a
 Raspberry Pi or in Docker, keeps its state in plain files, and needs no cloud
@@ -627,11 +627,16 @@ The rules are mechanical — there is no judgement call about whether a message
 | Channel, reply in a thread the bot is already in | Yes, no mention needed |
 | Reaction in a DM, active bot thread, or on a bot message | Yes, as a reaction event |
 | Configured read-trigger reaction on an accessible post | Yes, when explicitly enabled (below) |
+| Channel, unmentioned root post with `respondToRootMessages: true` | Yes |
 | Channel, anything else | Never |
 
-So it stays quiet in normal channel chatter, and you only need to tag it to
-start a conversation. Once it has replied in a thread, keep talking normally.
-Emoji reactions in that conversation are delivered to the agent too.
+Unless root-message responses are enabled for the channel, it stays quiet in
+normal channel chatter and you only need to tag it to start a conversation.
+Eligible channel posts receive in-channel replies from the channel coordinator.
+Ask it to `spawn_thread` for separate work or `continue_in_thread` to take the
+current discussion beneath your post. Replies inside those threads stay there,
+without another mention. Emoji reactions in that conversation are delivered too.
+See [the coordinator/thread model](docs/channel-coordinator.md).
 
 ### Ask the assistant to read a post with a reaction
 
@@ -823,29 +828,34 @@ bookkeeping — you can see exactly which threads the bot is in by listing that
 directory. The marker only records *participation*; the conversation itself
 lives in the channel's conversation store (below).
 
-**Each channel has a main conversation, and each thread is a fork of it.** Three
-layers matter here:
+**Each channel has a shared trunk, an in-channel coordinator, and independent
+thread conversations.** These layers matter here:
 
 | | Scope | What it holds |
 |---|---|---|
 | Channel main conversation | the channel's shared context | instructions, one-line digests of what recent threads did |
-| Thread | a fork of the main conversation | what was said in that thread, in order |
+| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies |
+| Thread | a native fork or a continued coordinator generation | what was said in that thread, in order |
 | Channel | the isolation boundary | memory, skills, connectors, tools, files, model |
 
 Conversations are stored in a per-channel [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable)
-store at `data/channels/<id>/durable/` (SQLite). A thread starts as a *fork* of
-the channel's main conversation at that moment: it sees what the channel knew
-when the thread began (including digests of recent threads), then continues on
-its own. Two threads in `#general` cannot see each other's messages, and
+store at `data/channels/<id>/durable/` (SQLite). A new ordinary thread starts as a
+*fork* of the shared trunk; explicit thread tools and replies beneath coordinator
+posts inherit their source conversation's context instead. Each then continues
+on its own. Two sibling threads cannot see each other's subsequent messages, and
 nothing a thread says is written into the main conversation — only short
 digests are, by the harness. They share that channel's memory, tools and
 workspace. Continuity across threads comes from memory (`remember` / `recall`)
 and those digests, which is why the agent is told to save things worth knowing
 next week rather than chat trivia.
 
-A new top-level mention starts a new thread (a new fork). Replying inside an
-existing thread continues that one, even days later: an idle-evicted
-conversation reloads exactly where it left off. `!reset` re-forks the thread
+A new top-level mention goes to the channel coordinator, not an incidental
+thread. `spawn_thread` forks relevant context into separate work under a new
+root; `continue_in_thread` retains the running discussion beneath its source
+post and forks an idle coordinator away, without rerunning the work. A person
+choosing Reply on the current coordinator post also takes that discussion into
+its thread. Replying inside an existing thread continues that one, even days
+later: an idle-evicted conversation reloads exactly where it left off. `!reset` re-forks the thread
 from the main conversation's current tail (the old fork is kept) and leaves
 memory alone.
 
@@ -1651,7 +1661,8 @@ Set `channels.<channel>.slackProfile: { user: U01234567, team: T01234567 }` to e
 
 Replying and posting are different things, and the agent has both:
 
-- Its **reply** goes into the thread it is working in — how it answers people.
+- Its **reply** goes to the current conversation: in-channel for the coordinator,
+  or into the existing discussion thread.
 - **`post_message`** publishes a new top-level message to the channel, which
   everyone sees without opening a thread.
 

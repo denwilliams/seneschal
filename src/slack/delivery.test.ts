@@ -293,3 +293,27 @@ test("a later part that reached Slack before the crash (never recorded) is not p
   const posted = s.thread.slice(before).map((m) => (m.metadata as { event_payload: { part: number } } | undefined)?.event_payload.part);
   assert.ok(!posted.includes(1), "part 1 was already in the thread and is not duplicated");
 });
+
+
+test("channel delivery reconciles every history page after an unrecorded send, and never guesses on incomplete history", async (t) => {
+  const s = slack(); const f = await stores(t); const store = await f.open();
+  const requestId = "slack:C1:channel-post";
+  await store.recordDelivery(requestId, "coordinator", { state: "intended", threadTs: "" });
+  const cursors: unknown[] = [];
+  s.client.conversations.history = (async (args: any) => {
+    cursors.push(args.cursor);
+    return args.cursor ? { messages: [{ ts: "old-root-reply", metadata: { event_type: REPLY_EVENT_TYPE, event_payload: { request_id: requestId, part: 0 } } }] }
+      : { messages: [], has_more: true, response_metadata: { next_cursor: "page-two" } };
+  }) as any;
+  const ledger = storeLedger({ store, client: s.client, channel: "C1", threadKey: "coordinator", threadTs: "", requestId });
+  assert.deepEqual(await ledger.begin(), { delivered: false, ts: "old-root-reply", partsSent: 0, fresh: false });
+  assert.deepEqual(cursors, [undefined, "page-two"]);
+  const uncertain = "slack:C1:uncertain-channel-post";
+  await store.recordDelivery(uncertain, "coordinator", { state: "intended", threadTs: "" });
+  s.client.conversations.history = (async () => ({ messages: [], has_more: true })) as any;
+  const stream = new SlackResponseStream({ client: s.client, channel: "C1", threadTs: "", anchorTs: "1.2", ackEmoji: "hourglass" });
+  await stream.open();
+  await assert.rejects(stream.attachLedger(storeLedger({ store, client: s.client, channel: "C1", threadKey: "coordinator", threadTs: "", requestId: uncertain })), /incomplete/);
+  await stream.fail("Must not publish a second message or an error notice while the first send is uncertain");
+  assert.equal(s.thread.length, 0); assert.equal((await store.deliveryState(uncertain))?.state, "intended");
+});

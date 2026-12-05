@@ -43,6 +43,7 @@ export function buildSystemPrompt(
     slackChannelLabel: string;
     botUserId: string;
     canPost?: boolean;
+    canRouteThreads?: boolean;
     /** Enables the safe canned-response button tool for this live Slack turn. */
     canUseInteractiveComponents?: boolean;
     canUpload?: boolean;
@@ -435,12 +436,24 @@ export function buildSystemPrompt(
     );
   }
 
+  if (opts.canRouteThreads) {
+    sections.push([
+      "## Channel coordinator and deliberate threads",
+      "",
+      "Eligible new channel posts are answered in-channel by default. Existing thread replies stay in their own conversation.",
+      "Use `spawn_thread` for separate work: give a short public task summary and a self-contained prompt including relevant findings. Its worker inherits the source history through a complete user-input boundary, not the current pending tool calls. Do not do that work a second time here.",
+      "Use `continue_in_thread` when this current channel discussion should continue beneath its originating user post. Your active work and context stay intact; remaining output goes into that thread. Prior Slack messages are not moved or deleted, and unrelated channel posts can continue independently.",
+      "Neither tool changes permissions, runs a factory workflow, authorizes a merge/deploy, or grants a retry of an existing worker. Use the existing factory and subagent tools and their approval gates for that work. Do not spawn duplicate workers for work a workflow already owns.",
+      "Visible scheduled tasks have their own root and thread; quiet tasks stay quiet. To schedule an explicit in-thread follow-up from the coordinator, first continue the discussion in its thread.",
+    ].join("\n"));
+  }
+
   if (opts.canPost) {
     sections.push(
       [
         "## Replying vs posting",
         "",
-        "Your normal reply goes into the thread you are working in — that is how you answer people.",
+        "Your normal reply goes to the current conversation: in-channel for the channel coordinator, or into its thread for a threaded discussion.",
         "`post_message` publishes a new top-level message to the channel instead, which everyone sees without opening a thread.",
         "- Use `post_message` when the job is to publish something: an announcement, a scheduled update, a summary the channel should see.",
         "- Do not use it to answer the person you are talking to; your reply already reaches them.",
