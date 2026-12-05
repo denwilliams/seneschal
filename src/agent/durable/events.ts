@@ -1,4 +1,5 @@
-import { NativeWatch, type Context, type WatchCall, type WatchEnd } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import { NativeWatch, type WatchCall, type WatchEnd } from "@earendil-works/chord/watch";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   ConversationId, ConversationView, EntryRecord, Harness, LiveState, NestedToolSlot, ToolSlot,

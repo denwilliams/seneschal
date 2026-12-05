@@ -66,13 +66,14 @@ export function modelPolicy(models: Models, allowedModels: readonly string[]) {
       if (record.state.status === "completing" || record.state.status === "terminal") return;
       if (record.kind !== "pi.generation" && record.kind !== "pi.compaction") return;
       const checkpoint = record.state.checkpoint;
-      // Generation v2 adds unoffered-tool bookkeeping and run-end phases; v1 checkpoints migrate unchanged.
-      const versions = record.kind === "pi.generation" ? [1, 2] : [1];
+      // v2 adds run-end phases; v3 adds afterTools/yield hook tasks. Older checkpoints migrate upstream.
+      const versions = record.kind === "pi.generation" ? [1, 2, 3] : [1];
       if (!versions.includes(record.version) || !checkpoint || typeof checkpoint !== "object" || Array.isArray(checkpoint)) {
         throw new Error(`Unsupported model task checkpoint: ${record.kind}`);
       }
       const phases = record.kind === "pi.generation"
-        ? ["prepare", "request", "retry", "poll", "tools", ...(record.version === 2 ? ["finish", "drain"] : [])] : ["select", "summarize", "retry"];
+        ? ["prepare", "request", "retry", "poll", "tools", ...(record.version >= 2 ? ["finish", "drain"] : []),
+          ...(record.version === 3 ? ["afterTools", "yield"] : [])] : ["select", "summarize", "retry"];
       if (typeof checkpoint.phase !== "string" || !phases.includes(checkpoint.phase)) {
         throw new Error(`Unsupported model task phase: ${record.kind}`);
       }

@@ -3,7 +3,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   Harness, createRegistry, defineDoc, defineDocFamily, defineExtension, section,
