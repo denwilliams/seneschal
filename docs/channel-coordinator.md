@@ -19,6 +19,11 @@ their existing behavior. Existing thread conversations are not migrated or moved
 - Choosing **Reply** beneath the current coordinator post is also a deliberate
   continuation. Replies beneath older coordinator posts open their own native
   context fork; replies in established threads retain that thread's conversation.
+- Choosing **Reply** beneath an ordinary top-level assistant answer also continues
+  that answer's discussion, without another mention. Every part of a multipart
+  answer is an anchor. Its thread inherits the source through the completed answer,
+  excluding unrelated coordinator turns admitted afterward. Further replies stay
+  in the new thread and run under the responding person's own permissions.
 - Separate threads do not exchange subsequent transcripts. They retain the same
   channel-scoped memory, workspace, model policy, and configured permissions.
 
@@ -36,11 +41,11 @@ continue into its thread before requesting an in-thread follow-up.
 
 ## Persistence and busy-session semantics
 
-The installed Pi Durable **1.5.0** API is
+The installed Pi Durable **1.7.0** API is
 `Conversation.fork(entryId, options, context)`, not the Cloudflare integration's
 `harness.sessions.fork(id)`. Its native fork inherits transcript history but starts
 with fresh `pi.live`, `pi.inbox`, usage, and provider state. It does not copy active
-tasks. This implementation does not upgrade Pi Durable (that is separate work).
+tasks. This routing fix does not change the installed Pi Durable version.
 
 The existing shared trunk stays host-managed. Eligible roots share a coordinator
 generation. At continuation, the currently running conversation becomes the source
@@ -53,6 +58,27 @@ Channel-local Durable documents persist the current coordinator generation,
 source-post route, turn origin, thread destination, and thread-transition outbox.
 The fork and route publication share a commit. Existing numeric thread mappings
 remain compatible. No state or permissions are copied between channel stores.
+
+Ordinary assistant answer timestamps carry immutable, channel-local source
+conversation and request provenance. This includes streamed previews, frozen text,
+replacement timestamps, multipart tails, and sends found by delivery reconciliation.
+A reply received while that source is busy is durably retained before waiting for
+its committed answer boundary (including steering input). The source keeps running;
+its tasks/tool calls are never copied into the child or submitted again. Unrelated
+coordinator work is not held by this wait. Restart recovery rechecks current channel
+and speaker policy and resumes retained replies using stable Slack request IDs.
+
+An uncertain response send can be recognized from this bot's Slack root metadata
+only when it matches a persisted channel-local top-level coordinator delivery.
+That delivery captures its source conversation ID before sending, so a part first
+recognized after `!reset` still forks the original answer, not the reset coordinator.
+Deliveries without captured source identity cannot grant new answer anchors.
+Untracked pre-upgrade answers are not backfilled: plain replies under unknown roots
+remain ineligible; a mention keeps the existing new-thread behavior, without guessing
+that the current coordinator produced the unknown post. Missing history access fails
+closed for uncertain root eligibility. Progress-only interjections, scheduled/task
+roots, and factory status roots are not ordinary answer anchors and keep their
+existing routing.
 
 For spawning, intent is committed before posting to Slack. The root carries a
 stable metadata identity; restart/retry reconciliation searches all available

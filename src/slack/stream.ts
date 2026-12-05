@@ -483,12 +483,13 @@ export class SlackResponseStream {
           await this.ledger.partSent(index + 1);
           continue;
         }
-        await this.target.client.chat.postMessage({
+        const res = await this.target.client.chat.postMessage({
           channel: this.target.channel,
           ...(this.target.threadTs ? { thread_ts: this.target.threadTs } : {}),
           text: parts[index]!,
           ...(this.ledger ? { metadata: this.ledger.metadataFor(index) } : {}),
         });
+        await this.ledger?.posted(res.ts as string, index);
         await this.ledger?.partSent(index + 1);
       }
       await this.ledger?.delivered(finalText ?? this.text);
