@@ -330,6 +330,43 @@ The channel agent's tools (offered only to such a channel, never to a subagent):
 
 Who may decide is **checked by the harness, not the model**: the speaking Slack user, as the session knows them, must be one of the factory's `approvers` (the repository's own list over the factory's, else the channel's `allowUsers`). An approval is for the commit the reviewer looked at, which the run records; if the pull request has moved, the run goes back to review. A run ends `completed`, `rejected` (a decision not to proceed) or `aborted` (a person stopped it). A stage that fails does **not** end the run: see [When a stage fails](#when-a-stage-fails).
 
+**Pinned factory status posts.** With announcements enabled, the existing run status
+post is automatically pinned while running, waiting for approval/information, or
+awaiting recovery after a failed/interrupted stage. Waiting cards label human
+action explicitly and keep the same authorized controls. Completed, rejected,
+terminal failed and aborted runs lose only their automation-owned pin, not their
+post or thread. A legitimate resume re-pins the same post.
+
+Add **`pins:read` and `pins:write` bot OAuth scopes** in the Slack app's
+**OAuth & Permissions → Bot Token Scopes**, then **Reinstall to Workspace** and
+approve the updated scopes. If reinstall issues a new bot token, update the local
+secret and restart the harness; never commit the token. Invite the bot to each
+intended factory channel yourself if necessary; this feature does not join
+channels or grant approval/merge/deploy permissions. `factory.announce: false`
+does not create status posts or acquire pins; terminal cleanup still retires
+previously owned pins.
+
+Ownership is durable and tied to the status message and Slack pin creator/time.
+Pre-existing pins (even ones made by the bot elsewhere) are never adopted. A
+manually removed/re-pinned status post is left pinned when the replacement pin's
+identity differs. Slack has no atomic conditional pin removal: do not manually
+change a pin concurrently with terminal cleanup. If an add succeeds but its
+result/ownership cannot be recorded (including a crash), reconciliation
+conservatively leaves that pin unmanaged rather than risk removing a manual pin;
+an operator can remove such a leftover pin. Slack pin identities have second-level
+time resolution, so same-creator re-pins in the same second are indistinguishable.
+
+Pin errors never fail factory work. Logs name missing scopes/access checks; no
+extra Slack error posts are made. Each lifecycle reconciliation retries at most
+three times after the initial failure, honors Slack's Retry-After, then waits at
+least five minutes for a later status update (or a process restart). Each pin API
+request times out after 10 seconds and disables SDK retries. Restart catch-up
+reconciles existing active cards and terminal owned pins, in batches of 20,
+without duplicate cards or re-running stages. A
+deleted card follows the existing replacement path and its replacement is pinned.
+To roll back, revert the change and remove any remaining automation pins manually;
+no run execution data or history needs deleting.
+
 **In Slack.** Each run has its own place in the channel, so nobody has to ask the agent where it is:
 
 - **A status post.** Starting a run posts one top-level message that the harness edits in place as the run moves: the issue, a line of stage markers (`✅ triage → ✅ implement → 🔄 review (round 2) → ⬜ merge → ⬜ deploy`), the status, the risk score once review has given it, the pull request, elapsed time and cost. It is not part of any conversation: the harness writes it, and neither it nor its edits ever reach the agent. If someone deletes it, the next change posts a fresh one. Edits are gathered to at most one every few seconds; the end of a run is always drawn. The agent's reply to `start_factory_run` links to it.

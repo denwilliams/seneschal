@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import pkg from "@slack/bolt";
 const { App } = pkg;
-import type { WebClient } from "@slack/web-api";
+import { WebClient } from "@slack/web-api";
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
 import type { ModelRuntime, PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { DelegationTargetConfig, HarnessConfig, PermissionsConfig } from "../config/schema.ts";
@@ -805,6 +805,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       logLevel: (process.env.SLACK_LOG_LEVEL as any) ?? undefined,
     });
     this.compactionPresence = new CompactionPresence(this.app.client);
+    const pinClient = new WebClient(opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 });
     this.factoryPresence = new FactoryPresence({
       store: (channelId) => this.runtimes.peek(channelId)?.store,
       slack: {
@@ -824,6 +825,12 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           await this.app.client.chat.update({ channel, ts, text, blocks: blocks as any, link_names: false, parse: "none" });
         },
         permalink: async ({ channel, ts }) => (await this.app.client.chat.getPermalink({ channel, message_ts: ts })).permalink,
+        // Pin failures must be bounded here, not held in the WebClient's automatic rate-limit/retry queue.
+        listPins: async (channel) => (await pinClient.pins.list({ channel })).items
+          ?.filter((item) => item.type === "message" && item.channel === channel && !!item.message?.ts)
+          .map((item) => ({ ts: item.message!.ts!, by: item.created_by ?? "", at: item.created ?? 0 })) ?? [],
+        addPin: async ({ channel, ts }) => { await pinClient.pins.add({ channel, timestamp: ts }); return { by: this.botUserId }; },
+        removePin: async ({ channel, ts }) => { await pinClient.pins.remove({ channel, timestamp: ts }); },
       },
     });
     this.taskWorkflowPresence = new TaskWorkflowPresence({
@@ -3916,7 +3923,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     for (const channelId of ids) await this.ensureFactoryLabels(channelId);
   }
 
-  /** Give every factory channel's waiting runs their status post, if they have none (see FactoryPresence.catchUp). Never throws. */
+  /** Reconcile each factory channel's active status posts and terminal owned pins (see FactoryPresence.catchUp). Never throws. */
   private async catchUpFactoryPresence(): Promise<void> {
     try {
       if (!this.factoryPresence) return; // an app built without its constructor, as some tests do
