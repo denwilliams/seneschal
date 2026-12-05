@@ -54,6 +54,10 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   application or a harness connected to Slack, and there is no fresh Mac window evidence for sign-in
   (the Mac screen was locked; the iPhone simulator run stands in).
 - Duplicate protection for sends is in memory only, so a retry across a harness restart can post twice.
+- Single user only for now (deferred by the owner on 2026-12-05): nothing checks Slack channel
+  membership, so anyone admitted by Access can read every configured channel, and anyone listed in
+  `companion.users` can send into a private channel they are not in. Add a membership check before
+  letting other people in.
 - Access is the only identity option. A harness without Access is read only.
 - iOS is compile-and-smoke only (the transcript now opens at the newest message, checked on a 2,400 entry conversation).
 - Voice has not been tried with a live microphone: the permission prompt needs a person. iPhone voice
