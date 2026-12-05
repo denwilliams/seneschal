@@ -39,6 +39,7 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}) {
       hasThread: async () => true,
       coordinatorPostOrigin: async () => undefined,
       incomingThreadKey: async (_sourceTs: string, threadTs?: string) => threadTs ?? "coordinator",
+      threadDestination: async (key: string) => key === "coordinator" ? "" : key,
     } } }) },
   });
   return { harness, client, calls, reads, actorReads, target, dataDir, config,

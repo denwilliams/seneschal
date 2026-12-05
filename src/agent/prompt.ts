@@ -440,7 +440,7 @@ export function buildSystemPrompt(
     sections.push([
       "## Channel coordinator and deliberate threads",
       "",
-      "Eligible new channel posts are answered in-channel by default. Existing thread replies stay in their own conversation.",
+      "When the channel's respondToRootMessages setting is enabled, eligible new channel posts are answered in-channel by default. When disabled or absent, eligible posts (such as mentions) are answered in a thread beneath the user's post. Existing thread replies stay in their own conversation; this placement does not broaden eligibility.",
       "Use `spawn_thread` for separate work: give a short public task summary and a self-contained prompt including relevant findings. Its worker inherits the source history through a complete user-input boundary, not the current pending tool calls. Do not do that work a second time here.",
       "Use `continue_in_thread` when this current channel discussion should continue beneath its originating user post. Your active work and context stay intact; remaining output goes into that thread. Prior Slack messages are not moved or deleted, and unrelated channel posts can continue independently.",
       "Neither tool changes permissions, runs a factory workflow, authorizes a merge/deploy, or grants a retry of an existing worker. Use the existing factory and subagent tools and their approval gates for that work. Do not spawn duplicate workers for work a workflow already owns.",

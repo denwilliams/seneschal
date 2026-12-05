@@ -669,10 +669,13 @@ The rules are mechanical — there is no judgement call about whether a message
 
 Unless root-message responses are enabled for the channel, it stays quiet in
 normal channel chatter and you only need to tag it to start a conversation.
-Eligible channel posts receive in-channel replies from the channel coordinator.
-Ask it to `spawn_thread` for separate work or `continue_in_thread` to take the
-current discussion beneath your post. Replies inside those threads stay there,
-without another mention. Emoji reactions in that conversation are delivered too.
+With `respondToRootMessages: true`, eligible channel posts receive in-channel
+replies from the channel coordinator. With the setting false or absent, eligible
+posts (including mentions) receive replies in a thread beneath your post instead.
+Plain follow-ups in that active thread need no further mention; unmentioned new
+channel posts remain ineligible. Ask it to `spawn_thread` for separate work or,
+from a coordinator discussion, `continue_in_thread` to continue beneath your post.
+Replies inside those threads stay there, without another mention. Emoji reactions in that conversation are delivered too.
 See [the coordinator/thread model](docs/channel-coordinator.md).
 
 ### Ask the assistant to read a post with a reaction
@@ -871,7 +874,7 @@ thread conversations.** These layers matter here:
 | | Scope | What it holds |
 |---|---|---|
 | Channel main conversation | the channel's shared context | instructions, one-line digests of what recent threads did |
-| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies |
+| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies when root-message responses are enabled |
 | Thread | a native fork or a continued coordinator generation | what was said in that thread, in order |
 | Channel | the isolation boundary | memory, skills, connectors, tools, files, model |
 
@@ -886,8 +889,12 @@ workspace. Continuity across threads comes from memory (`remember` / `recall`)
 and those digests, which is why the agent is told to save things worth knowing
 next week rather than chat trivia.
 
-A new top-level mention goes to the channel coordinator, not an incidental
-thread. `spawn_thread` forks relevant context into separate work under a new
+With root-message responses enabled, a new top-level mention goes to the channel
+coordinator, not an incidental thread. Otherwise, it opens an independent discussion
+beneath that source user post, forked from the shared trunk. The selected route is
+persisted: config reloads do not redirect streaming responses or replays; new incoming
+roots use the updated default. Existing threads stay in their own conversation.
+`spawn_thread` forks relevant context into separate work under a new
 root; `continue_in_thread` retains the running discussion beneath its source
 post and forks an idle coordinator away, without rerunning the work. A person
 choosing Reply on the current coordinator post also takes that discussion into
@@ -1698,8 +1705,9 @@ Set `channels.<channel>.slackProfile: { user: U01234567, team: T01234567 }` to e
 
 Replying and posting are different things, and the agent has both:
 
-- Its **reply** goes to the current conversation: in-channel for the coordinator,
-  or into the existing discussion thread.
+- Its **reply** goes to the current conversation: in-channel for the coordinator
+  when root-message responses are enabled, or into the discussion thread (the
+  default for eligible new channel posts when that setting is false or absent).
 - **`post_message`** publishes a new top-level message to the channel, which
   everyone sees without opening a thread.
 

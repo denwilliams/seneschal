@@ -2504,9 +2504,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     // dreamer only saw the channels the registry knew about at startup.
     if (channel.dreamsEnabled) this.dreamer.register(channel.ref.id);
 
-    // DMs retain their existing conversation semantics. Eligible channel roots use the coordinator.
-    const threadTs = msg.threadTs ?? (isDm ? msg.ts : "");
-    const threadKey = isDm ? threadTs : await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+    // Select and persist channel placement before work starts. DMs retain their
+    // existing semantics; a saved route wins over config changes on redelivery.
+    const route = isDm ? { key: msg.threadTs ?? msg.ts, threadTs: msg.threadTs ?? msg.ts }
+      : await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
       // A person choosing Reply is also an explicit request to take this discussion into its source thread.
       const source = msg.threadTs ? await store.coordinatorPostOrigin(msg.threadTs) : undefined;
       if (source) try {
@@ -2516,8 +2517,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         // The source finished and another root entered while routing awaited I/O: open an independent reply fork instead.
         if (!(error instanceof Error) || error.message !== "SOURCE_TURN_CHANGED") throw error;
       }
-      return store.incomingThreadKey(msg.ts, msg.threadTs);
+      const key = await store.incomingThreadKey(msg.ts, msg.threadTs, !channel.respondToRootMessages);
+      return { key, threadTs: await store.threadDestination(key) };
     });
+    const { key: threadKey, threadTs } = route;
     // Synthetic reaction prompts already frame their source as quoted data;
     // stripping mentions here would silently edit the post being read.
     const prompt = requestId?.startsWith("slack-reaction:") ? msg.text : promptForIncomingMessage({
@@ -2796,10 +2799,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           return { status: "failed", error: error ?? "Channel unavailable." };
         }
         channel = currentChannel;
-        if (!options?.scheduled && (isCoordinatorKey(threadKey) || msg.threadTs) && (options?.requestId?.startsWith("slack:") || options?.requestId?.startsWith("spawn:"))) {
+        if (!options?.scheduled && (isCoordinatorKey(threadKey) || msg.threadTs || (!channel.ref.isDm && threadTs)) && (options?.requestId?.startsWith("slack:") || options?.requestId?.startsWith("spawn:"))) {
           const actualKey = await withChannelRuntime(this.baseSessionOptions(channel, turnConfig), async (runtime) => {
             return runtime.store.recordTurnOrigin(threadKey, { sourceTs: msg.ts, requestId: options!.requestId!, userId: msg.userId,
-              threadTs: msg.threadTs ?? ((msg.channelType === "im" || msg.channelId.startsWith("D")) ? threadTs : "") });
+              threadTs: msg.threadTs ?? threadTs });
           });
           if (actualKey !== threadKey) {
             return this.runAgent(client, channel, actualKey, "", msg, prompt, options);
