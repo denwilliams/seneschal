@@ -42,6 +42,10 @@ Mock, with sending (`--read-only` turns sending off):
 node apps/apple/MockHarness/server.mjs --port 4031
 ```
 
+Add `--actions` to imitate an operator who turned console actions on: decision cards then offer
+retry, skip, stop, answer and the merge verification flow (the mock confirms the Slack challenge by
+itself after six seconds).
+
 Mock behind a pretend Cloudflare Access (`--access`): every request needs a session, and the app goes
 through the sign-in sheet and consent page. The token is synthetic and unsigned.
 

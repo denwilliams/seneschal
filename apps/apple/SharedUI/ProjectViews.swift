@@ -37,12 +37,15 @@ struct ThreadList: View {
 
     var body: some View {
         let cards = app.attention?.cards ?? []
-        if project.threads.isEmpty && cards.isEmpty {
+        if project.threads.isEmpty && cards.isEmpty && app.attention?.outcome == nil {
             ContentUnavailableView("No threads", systemImage: "list.bullet.indent", description: Text(project.live
                 ? "When you ask for work in the main conversation, the assistant opens a thread for it. They appear here."
                 : "This project is not open in the harness, so its threads cannot be listed."))
         } else {
             List {
+                if let attention = app.attention, let outcome = attention.outcome {
+                    ActionOutcomeView(outcome: outcome) { attention.dismissOutcome() }.listRowSeparator(.hidden)
+                }
                 if !cards.isEmpty {
                     Section {
                         ForEach(cards) { card in

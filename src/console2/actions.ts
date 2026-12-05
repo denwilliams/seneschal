@@ -86,6 +86,8 @@ export interface ActionContext {
   limiter: ActionLimiter;
   /** Actions in flight, so a double click runs once. Shared by the server. */
   inflight: Set<string>;
+  /** The Cloudflare Access account this listener verified, when there is one. Only written to the audit record; it grants nothing. */
+  accessEmail?: string;
 }
 
 function reply(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
@@ -170,7 +172,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   if (ctx.inflight.has(lock)) return reply(res, 409, { error: "That is already being done." });
   ctx.inflight.add(lock);
   const audit = (outcome: "ok" | "refused" | "error", fields: Record<string, unknown> = {}) =>
-    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, action: target.action, ...(target.runId ? { runId: target.runId } : {}), outcome, ...fields });
+    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), outcome, ...fields });
   try {
     let message: string;
     let runId = target.runId;

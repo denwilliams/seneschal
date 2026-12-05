@@ -55,13 +55,24 @@ struct TaskCard: View {
     }
 }
 
-/// One thing waiting on a person. It explains and points; it has no control that decides anything.
+/// One thing waiting on a person. It explains and points. Where the harness offers actions for the run, it shows exactly
+/// those; each asks for confirmation naming the work before anything is sent.
 struct DecisionCardView: View {
+    @Environment(AppModel.self) private var app
     @Environment(\.openThread) private var openThread
     @Environment(\.openURL) private var openURL
     let card: DecisionCard
     /// Hide the button when the card is already shown inside its own thread.
     var showsOpenThread = true
+    @State private var confirming: PendingAction?
+    @State private var answering = false
+    @State private var answer = ""
+
+    struct PendingAction: Identifiable, Equatable {
+        var action: RunAction
+        var stage: String?
+        var id: String { action.rawValue + (stage ?? "") }
+    }
 
     private var symbol: String {
         switch card.kind {
@@ -92,7 +103,8 @@ struct DecisionCardView: View {
                     }
                 }
             }
-            line(card.answeredByReply ? "arrowshape.turn.up.left" : "lock", card.whereDecided)
+            line(card.answeredByReply ? "arrowshape.turn.up.left" : card.canDecideHere ? "hand.tap" : "lock", card.whereDecided)
+            if card.canDecideHere || card.verification?.state == "pending" { actionRow }
             HStack(spacing: 8) {
                 if showsOpenThread, let key = card.threadKey, key != "main" {
                     Button(card.answeredByReply ? "Reply in Thread" : "Open Thread") { openThread(key) }
@@ -110,10 +122,112 @@ struct DecisionCardView: View {
         .background(Theme.attention.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.attention.opacity(0.35)))
         .accessibilityElement(children: .contain)
+        .confirmationDialog(confirming.map { title(of: $0) } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .visible, presenting: confirming) { pending in
+            Button(pending.action == .restartFrom ? "Go Back to \(pending.stage ?? "")" : pending.action.label, role: pending.action.isDestructive ? .destructive : nil) {
+                Task { await app.attention?.perform(pending.action, on: card, stage: pending.stage) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in Text(consequence(of: pending)) }
+        .sheet(isPresented: $answering) { answerSheet }
     }
 }
 
 private extension DecisionCardView {
+    var isActing: Bool { app.attention?.acting.contains(card.id) == true }
+
+    /// The buttons for what the harness offers now. Nothing here sends anything without the confirmation that follows.
+    var actionRow: some View {
+        let gentle = card.actions.filter { !$0.isDestructive }, sharp = card.actions.filter(\.isDestructive)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { buttons(for: card.actions); status }
+            // Too many for one line: what carries the work on first, what ends or skips it underneath.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) { buttons(for: gentle); status }
+                HStack(spacing: 8) { buttons(for: sharp) }
+            }
+            VStack(alignment: .leading, spacing: 6) { buttons(for: card.actions); status }
+        }
+        .buttonStyle(.bordered).controlSize(.small).lineLimit(1)
+        .disabled(isActing)
+    }
+
+    @ViewBuilder func buttons(for actions: [RunAction]) -> some View {
+        ForEach(actions, id: \.self) { action in
+            switch action {
+            case .answer:
+                Button(action.label) { answer = ""; answering = true }.buttonStyle(.borderedProminent)
+            case .restartFrom:
+                Menu(action.label) {
+                    ForEach(card.restartStages, id: \.self) { stage in Button(stage) { confirming = PendingAction(action: action, stage: stage) } }
+                }
+                .fixedSize()
+            case .approve, .retry, .verifyApprover:
+                Button(action.label) { confirming = PendingAction(action: action) }.buttonStyle(.borderedProminent)
+            default:
+                Button(action.label, role: action.isDestructive ? .destructive : nil) { confirming = PendingAction(action: action) }
+            }
+        }
+    }
+
+    @ViewBuilder var status: some View {
+        if card.verification?.state == "pending" {
+            Button("Check Again") { Task { await app.attention?.refresh() } }
+        }
+        if isActing { ProgressView().controlSize(.small) }
+    }
+
+    func title(of pending: PendingAction) -> String {
+        switch pending.action {
+        case .approve: return card.title + "?"
+        case .restartFrom: return "Go back to \(pending.stage ?? "an earlier stage")?"
+        default: return pending.action.label + "?"
+        }
+    }
+
+    /// What confirming will do, and to which work.
+    func consequence(of pending: PendingAction) -> String {
+        let effect: String
+        switch pending.action {
+        case .verifyApprover: effect = "The harness posts a challenge in the run's Slack thread. Confirming it there verifies this app for this run for ten minutes. It does not approve the merge."
+        case .approve: effect = "Authorizes merging the reviewed commit. The merge gate checks it again before merging."
+        case .decline: effect = "Declines the merge. Nothing is merged."
+        case .retry: effect = "Runs the stopped stage again."
+        case .skip: effect = "Skips the stopped stage and carries on without it."
+        case .restartFrom: effect = "Goes back to \(pending.stage ?? "that stage") and runs again from there."
+        case .recheck: effect = "Reads the issue again for an answer."
+        case .abort: effect = "Stops this run."
+        case .answer: effect = "Records your answer on the issue."
+        }
+        return [card.work, card.revision, effect].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    var answerSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Answer the question").font(.headline)
+            Text(card.work).font(.callout)
+            if let explanation = card.explanation { Text(explanation).font(.caption).foregroundStyle(.secondary).lineLimit(6) }
+            TextEditor(text: $answer)
+                .font(.body).frame(minHeight: 110)
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.3)))
+                .accessibilityLabel("Your answer")
+            Text("The answer is recorded on the issue and the run carries on.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel", role: .cancel) { answering = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Send Answer") {
+                    let text = answer
+                    answering = false
+                    Task { await app.attention?.perform(.answer, on: card, text: text) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 320, idealWidth: 440)
+        .presentationDetents([.medium, .large])
+    }
+
     /// A line of secondary text behind a small symbol, with wrapped lines aligned under the first.
     func line(_ symbol: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -131,12 +245,38 @@ struct ThreadAttentionBanner: View {
 
     var body: some View {
         let cards = app.attention?.cards(forThread: threadKey) ?? []
-        if !cards.isEmpty {
+        let outcome = app.attention?.outcome.flatMap { $0.threadKey == threadKey ? $0 : nil }
+        if !cards.isEmpty || outcome != nil {
             VStack(spacing: 8) {
+                if let outcome { ActionOutcomeView(outcome: outcome) { app.attention?.dismissOutcome() } }
                 ForEach(cards) { DecisionCardView(card: $0, showsOpenThread: false) }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider()
         }
+    }
+}
+
+/// What became of the last action a person took on a card, in the harness's own words.
+struct ActionOutcomeView: View {
+    let outcome: ProjectAttention.ActionOutcome
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: outcome.result == .done ? "checkmark.circle" : outcome.result == .refused ? "xmark.octagon" : "questionmark.circle")
+                .foregroundStyle(outcome.result == .done ? Color.green : Theme.attention)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(outcome.result == .done ? outcome.action.label : outcome.result == .refused ? "\(outcome.action.label): not done" : "\(outcome.action.label): outcome unknown")
+                    .font(.callout.weight(.medium))
+                Text(outcome.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
 }

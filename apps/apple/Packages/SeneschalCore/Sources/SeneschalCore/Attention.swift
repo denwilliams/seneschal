@@ -2,8 +2,47 @@ import Foundation
 import Observation
 
 // What in a project is waiting on a person, read from the routes the web console already has (`/tasks`, `/workflows`).
-// The app explains each one and says where it is decided. It decides nothing itself: approvals, retries and aborts keep
-// their existing paths, so nothing here can start, repeat or cancel work.
+// The app explains each one and says where it is decided. Where the operator turned the console's actions on, the harness
+// lists what may be done to a run now, and the app offers exactly those, through the same action routes the web console
+// uses: a person confirms each one, it is sent once and never repeated by the app, and the harness refuses a stale one.
+// Merge approval keeps its Slack verification. Reading and showing a card still starts nothing.
+
+/// Something the harness lets the console do to a run. The harness names which apply; the app never assumes one.
+public enum RunAction: String, Sendable, Hashable, CaseIterable {
+    case verifyApprover = "verify_approver"
+    case approve, decline, answer, retry, skip
+    case restartFrom = "restart_from"
+    case recheck, abort
+
+    public var label: String {
+        switch self {
+        case .verifyApprover: return "Verify in Slack"
+        case .approve: return "Approve Merge"
+        case .decline: return "Decline Merge"
+        case .answer: return "Answer"
+        case .retry: return "Retry"
+        case .skip: return "Skip Stage"
+        case .restartFrom: return "Go Back To"
+        case .recheck: return "Read Issue Again"
+        case .abort: return "Stop Run"
+        }
+    }
+
+    /// Ends or skips work, or turns something down.
+    public var isDestructive: Bool { self == .abort || self == .skip || self == .decline }
+}
+
+/// What the harness answered to an action: fixed words of its own, never text from the work.
+public struct ActionReceipt: Decodable, Sendable, Equatable {
+    public var message: String
+    public var runId: String?
+    public init(message: String, runId: String? = nil) { self.message = message; self.runId = runId }
+    enum CodingKeys: String, CodingKey { case message, runId }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = c.value(.message, or: "Done."); runId = c.optional(.runId)
+    }
+}
 
 private extension KeyedDecodingContainer {
     func value<T: Decodable>(_ key: Key, or fallback: T) -> T { ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback }
@@ -76,13 +115,26 @@ public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
     public struct PullRequest: Decodable, Sendable, Hashable { public var number: Int; public var url: String?; public var merged: Bool? }
     public struct Origin: Decodable, Sendable, Hashable { public var threadKey: String? }
     public struct Recovery: Decodable, Sendable, Hashable { public var stage: String; public var attempt: Int? }
+    /// Whether this app instance is verified as a Slack approver for the run's merge. `challenge` is shown while pending.
+    public struct MergeVerification: Decodable, Sendable, Hashable {
+        public var state: String
+        public var challenge: String?
+        public init(state: String, challenge: String? = nil) { self.state = state; self.challenge = challenge }
+    }
     public struct Guidance: Decodable, Sendable, Hashable {
         public var summary: String
         public var elsewhere: [String]
-        enum CodingKeys: String, CodingKey { case summary, elsewhere }
+        /// What the console may do now. Empty unless the operator turned console actions on. Unknown names are dropped.
+        public var actions: [RunAction]
+        public var mergeVerification: MergeVerification?
+        public var restartFrom: [String]
+        enum CodingKeys: String, CodingKey { case summary, elsewhere, actions, mergeVerification, restartFrom }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             summary = c.value(.summary, or: ""); elsewhere = c.value(.elsewhere, or: [])
+            let names: [String] = c.value(.actions, or: [])
+            actions = names.compactMap(RunAction.init(rawValue:))
+            mergeVerification = c.optional(.mergeVerification); restartFrom = c.value(.restartFrom, or: [])
         }
     }
     public struct Risk: Decodable, Sendable, Hashable { public var final: Int?; public var reason: String? }
@@ -156,12 +208,37 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
     public var threadKey: String?
     /// The pull request or issue, only when it is an https address.
     public var link: URL?
+    /// The run the actions apply to.
+    public var runId: String?
+    /// What the harness says may be done to the run now, in a fixed order. Empty when it offers nothing to this app.
+    public var actions: [RunAction] = []
+    public var verification: WorkflowRun.MergeVerification?
+    /// Earlier stages a failed run can go back to.
+    public var restartStages: [String] = []
 
     /// Whether replying in the thread is how this one is answered.
-    public var answeredByReply: Bool { kind == .question }
+    public var answeredByReply: Bool { kind == .question && !actions.contains(.answer) }
 
-    /// Where the decision is made. The app never makes it.
+    /// Whether anything about it can be decided from this app right now.
+    public var canDecideHere: Bool { runId != nil && !actions.isEmpty }
+
+    /// Where the decision is made, and what this app can and cannot do about it.
     public var whereDecided: String {
+        if kind == .merge, canDecideHere || verification?.state == "pending" {
+            switch verification?.state {
+            case "verified": return "You are verified as an approver for this run. Approving authorizes merging the reviewed commit only; the merge gate checks it again."
+            case "pending":
+                return "Waiting for you in Slack: confirm challenge \(verification?.challenge ?? "shown there") in the run's thread, and only if it matches this one. That does not approve the merge."
+            case "unverified": return "Approving needs a Slack approver. Verify first: the harness posts a challenge in the run's Slack thread for you to confirm."
+            default: return "Merge approval is decided in Slack. This app can only stop the run."
+            }
+        }
+        if canDecideHere {
+            switch kind {
+            case .deploy, .rounds: return "Decided by an approver in Slack. This app can only stop the run."
+            default: return "You can decide this here, in Slack or in the web console. The harness records the decision."
+            }
+        }
         switch kind {
         case .merge, .deploy, .rounds: return "Decided by an approver in Slack. This app cannot approve it."
         case .question: return "Answer by replying in its thread."
@@ -220,7 +297,12 @@ public enum Attention {
                 id: "run:\(run.runId)", kind: kind, title: title(of: run, kind), work: workName(of: run),
                 explanation: [run.guidance?.summary, run.reason].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " ").nilIfEmpty,
                 revision: revision, ways: run.guidance?.elsewhere ?? [], since: DisplayText.date(run.waiting?.since),
-                threadKey: run.by?.threadKey, link: httpsURL(run.pr?.url)))
+                threadKey: run.by?.threadKey, link: httpsURL(run.pr?.url), runId: run.runId,
+                actions: RunAction.allCases.filter { action in
+                    guard run.guidance?.actions.contains(action) == true else { return false }
+                    return action != .restartFrom || !(run.guidance?.restartFrom.isEmpty ?? true)
+                },
+                verification: run.guidance?.mergeVerification, restartStages: run.guidance?.restartFrom ?? []))
             if let key = run.by?.threadKey { coveredThreads.insert(key) }
         }
         for job in work.jobs where job.status == "needs_decision" {
@@ -259,13 +341,87 @@ public final class ProjectAttention {
     /// Set when the last read failed. The last good cards stay on screen, marked as possibly out of date.
     public private(set) var error: HarnessError?
 
+    /// Cards with an action on its way to the harness. A card takes one action at a time.
+    public private(set) var acting: Set<String> = []
+    /// What became of the last action, until dismissed or replaced.
+    public private(set) var outcome: ActionOutcome?
+
     @ObservationIgnored private let api: HarnessAPI
+    @ObservationIgnored private let verificationPoll: Duration
+    @ObservationIgnored private var verificationWatch: Task<Void, Never>?
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var again = false
     /// How many runs' own pages are read for their explanation. More than this still get cards, with less detail.
     static let detailLimit = 6
 
-    public init(channelId: String, api: HarnessAPI) { self.channelId = channelId; self.api = api }
+    public init(channelId: String, api: HarnessAPI, verificationPoll: Duration = .seconds(5)) {
+        self.channelId = channelId; self.api = api; self.verificationPoll = verificationPoll
+    }
+
+    public struct ActionOutcome: Sendable, Equatable {
+        public enum Result: Sendable, Equatable {
+            case done
+            /// The harness refused: the run moved on, someone else decided, or it is not allowed.
+            case refused
+            /// No answer came back. It may or may not have happened; the app does not send it again.
+            case unknown
+        }
+        public var cardId: String
+        public var threadKey: String?
+        public var action: RunAction
+        public var result: Result
+        public var message: String
+    }
+
+    public func dismissOutcome() { outcome = nil }
+
+    /// Carry out one action a person confirmed. It is sent once. Whatever comes back, the cards are read again, so
+    /// what is on screen is what the harness says now and not what the app expects.
+    public func perform(_ action: RunAction, on card: DecisionCard, text: String? = nil, stage: String? = nil) async {
+        // Only what the harness offered for this card as last read, and never two at once on one card.
+        guard let runId = card.runId, let current = cards.first(where: { $0.id == card.id }), current.actions.contains(action), !acting.contains(card.id) else { return }
+        var body: [String: String] = [:]
+        switch action {
+        case .answer:
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            body["text"] = String(text.prefix(4000))
+        case .restartFrom:
+            guard let stage, current.restartStages.contains(stage) else { return }
+            body["stage"] = stage
+        default: break
+        }
+        acting.insert(card.id)
+        defer { acting.remove(card.id) }
+        var result = ActionOutcome(cardId: card.id, threadKey: card.threadKey, action: action, result: .done, message: "")
+        do {
+            result.message = try await api.workflowAction(channelId: channelId, runId: runId, action: action, body: body).message
+        } catch let failure as HarnessError {
+            if failure.isUncertain {
+                result.result = .unknown
+                result.message = "No answer came back, so this may or may not have happened. It was not sent again. The cards show what the harness says now."
+            } else {
+                result.result = .refused
+                result.message = failure.userMessage
+            }
+        } catch { return }
+        outcome = result
+        await refresh()
+        if action == .verifyApprover, result.result == .done { watchVerification(cardId: card.id) }
+    }
+
+    /// After asking for verification, look again a bounded number of times so the card notices the Slack confirmation.
+    /// Reads only; it stops when the card is no longer pending, and after two minutes regardless.
+    private func watchVerification(cardId: String) {
+        verificationWatch?.cancel()
+        verificationWatch = Task { [weak self, verificationPoll] in
+            for _ in 0..<24 {
+                try? await Task.sleep(for: verificationPoll)
+                guard !Task.isCancelled, let self else { return }
+                guard self.cards.first(where: { $0.id == cardId })?.verification?.state == "pending" else { return }
+                await self.refresh()
+            }
+        }
+    }
 
     public func cards(forThread key: String) -> [DecisionCard] { cards.filter { $0.threadKey == key } }
 

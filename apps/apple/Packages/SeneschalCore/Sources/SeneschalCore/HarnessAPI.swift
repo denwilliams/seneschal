@@ -80,6 +80,8 @@ public protocol HarnessAPI: Sendable {
     func workOverview(channelId: String) async throws -> WorkOverview
     func workflows(channelId: String) async throws -> WorkflowsOverview
     func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage
+    /// Do one thing to a run through the console's action route. Never retried by the client: a second call is a second request.
+    func workflowAction(channelId: String, runId: String, action: RunAction, body: [String: String]) async throws -> ActionReceipt
 }
 
 public extension HarnessAPI {
@@ -91,6 +93,33 @@ public extension HarnessAPI {
     func workOverview(channelId: String) async throws -> WorkOverview { throw HarnessError.unsupported }
     func workflows(channelId: String) async throws -> WorkflowsOverview { throw HarnessError.unsupported }
     func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { throw HarnessError.unsupported }
+    func workflowAction(channelId: String, runId: String, action: RunAction, body: [String: String]) async throws -> ActionReceipt { throw HarnessError.unsupported }
+}
+
+/// The run-scoped merge verification the harness hands this app instance when it asks to be verified as an approver:
+/// the same short-lived value a browser holds as a cookie. Kept in memory only, so it ends with the app.
+final class MergeVerificationSession: @unchecked Sendable {
+    static let cookieName = "harness-merge-verification"
+    private let lock = NSLock()
+    private var value: String?
+
+    var cookie: String? {
+        lock.lock(); defer { lock.unlock() }
+        return value.map { "\(Self.cookieName)=\($0)" }
+    }
+
+    /// Takes the value from a `Set-Cookie` header, and nothing else from it.
+    func adopt(setCookie header: String?) {
+        guard let header else { return }
+        for part in header.components(separatedBy: CharacterSet(charactersIn: ";,")) {
+            let pair = part.trimmingCharacters(in: .whitespaces)
+            guard pair.hasPrefix(Self.cookieName + "=") else { continue }
+            let candidate = String(pair.dropFirst(Self.cookieName.count + 1))
+            guard candidate.count == 43, candidate.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { continue }
+            lock.lock(); value = candidate; lock.unlock()
+            return
+        }
+    }
 }
 
 /// The network seam, so tests run against canned responses and no socket.
@@ -152,6 +181,7 @@ public struct URLSessionTransport: HTTPTransport {
 public struct HTTPHarnessAPI: HarnessAPI {
     public let endpoint: HarnessEndpoint
     private let transport: HTTPTransport
+    private let mergeVerification = MergeVerificationSession()
 
     public init(endpoint: HarnessEndpoint, transport: HTTPTransport = URLSessionTransport()) {
         self.endpoint = endpoint; self.transport = transport
@@ -187,6 +217,7 @@ public struct HTTPHarnessAPI: HarnessAPI {
             request.setValue(token, forHTTPHeaderField: "cf-access-token")
             request.setValue(token, forHTTPHeaderField: "cf-access-jwt-assertion")
         }
+        if let cookie = mergeVerification.cookie { request.setValue(cookie, forHTTPHeaderField: "cookie") }
         return request
     }
 
@@ -247,6 +278,19 @@ public struct HTTPHarnessAPI: HarnessAPI {
             throw Self.error(status: response.statusCode, body: data)
         }
         do { return try JSONDecoder().decode(SendReceipt.self, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
+    }
+
+    public func workflowAction(channelId: String, runId: String, action: RunAction, body: [String: String]) async throws -> ActionReceipt {
+        var request = request(url(["channels", channelId, "workflows", runId, "actions", action.rawValue]), method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        // The header the harness requires of its own console, which a form on another site cannot send.
+        request.setValue("1", forHTTPHeaderField: "x-console-action")
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await transport.data(for: request)
+        if let asked = request.url, Self.leftHarness(response, asked: asked) { throw HarnessError.unauthorized }
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        if action == .verifyApprover { mergeVerification.adopt(setCookie: response.value(forHTTPHeaderField: "set-cookie")) }
+        do { return try JSONDecoder().decode(ActionReceipt.self, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
     }
 
     public func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error> {

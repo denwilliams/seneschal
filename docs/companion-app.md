@@ -33,10 +33,31 @@ What needs a person is read from the blocked conversations, blocked tasks and jo
 `/channels/:id/workflows`, and from `/workflows/:runId` for the guidance, reason and risk of a parked
 run (at most six detail reads per refresh). The app reads them again only when the tree reports a
 change for that project, never on a timer of its own. The approvals in the `/tasks` timeline are not
-used, because a request and its decision cannot be paired reliably there. Decision cards are read
-only: they say what is waiting, which work and reviewed revision it concerns, and where it is
-decided (Slack or the web console). The app has no route that approves, retries, skips or stops
-anything, so opening the app, reconnecting or drawing a card cannot start or repeat work.
+used, because a request and its decision cannot be paired reliably there. Showing a card
+reads only, so opening the app, reconnecting or drawing a card cannot start or repeat work.
+
+### Acting on a decision
+
+Decided by the owner on 2026-12-05: the app may act. It adds no route and no authority. It calls the
+console's existing action route (`POST /channels/:id/workflows/:runId/actions/:action`,
+`src/console2/actions.ts`), which the operator turns on with `webConsole.actions`, and it offers only
+the actions the harness lists for that run in `guidance.actions`. With actions off, cards stay read
+only.
+
+- Each action asks for confirmation that names the work and what will happen, and is then sent once.
+  The app never repeats it: a lost answer is shown as "outcome unknown" and the cards are read again.
+- The harness decides what is still valid. A stale action (the run moved on, someone decided in
+  Slack) is refused with its own words, which the app shows. Its own lock stops a double request.
+- Merge approval keeps its Slack verification. The app asks to be verified, shows the challenge, and
+  the person confirms it in the run's Slack thread as a current approver. Only then does the harness
+  offer approve and decline. The verification value is the one a browser holds as a cookie; the app
+  keeps it in memory only, takes it only from the answer to a verify request, and it lasts ten minutes.
+- Deploy approval and more review rounds are not console actions, so the app can only stop those runs.
+- Every action is written to the factory audit record as a console action with its remote address
+  and, behind Cloudflare Access, the verified account's email (`accessEmail`). The email grants nothing.
+- Not offered: starting a run, polling intake, and the stop and bump controls of task workflows.
+
+Who may act is whoever can reach the console, as for the web console. Access is the gate.
 
 A tool call card normally carries the tool's name and outcome only. The one exception is a settled,
 successful `spawn_thread` call: its card also carries `thread` (the new thread's key, checked against
@@ -156,4 +177,4 @@ one-time model download from Hugging Face. See `apps/apple/README.md`.
 ## Not supported yet
 
 Other identity options, editing anything in Context, Workspace or
-Scheduled, acting on a decision from the app, attachments, notifications, and search.
+Scheduled, attachments, notifications, and search.

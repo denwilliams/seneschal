@@ -33,13 +33,14 @@ final class AttentionCardTests: XCTestCase {
         XCTAssertEqual(card.revision, "Pull request 25, reviewed risk 2 of 5")
     }
 
-    func testNoCardOffersToDecide() throws {
+    func testAHarnessThatOffersNoActionsGetsNoControls() throws {
         let kinds = ["merge", "deploy", "rounds", "info", "failed", "decide"]
         let runs = kinds.enumerated().map { #"{"runId":"r\#($0.offset)","status":"waiting","current":"s","waiting":{"kind":"\#($0.element)"}}"# }.joined(separator: ",")
         let cards = Attention.cards(work: WorkOverview(), workflows: try decode(WorkflowsOverview.self, "{\"runs\":[\(runs)]}"))
         XCTAssertEqual(cards.map(\.kind), [.merge, .deploy, .rounds, .question, .recovery, .recovery])
         XCTAssertEqual(cards.filter(\.answeredByReply).map(\.kind), [.question], "only a question is answered from the app, by an ordinary reply")
         for card in cards where !card.answeredByReply { XCTAssertTrue(card.whereDecided.contains("cannot") || card.kind == .blocked) }
+        XCTAssertTrue(cards.allSatisfy { !$0.canDecideHere && $0.actions.isEmpty }, "the app never assumes an action the harness did not list")
     }
 
     func testBlockedConversationsJobsAndTasksAreCardsOncePerThread() throws {
@@ -129,5 +130,182 @@ final class AttentionModelTests: XCTestCase {
         await waitUntil("history") { app.mainConversation?.state.entries.count == 2 }
         XCTAssertEqual(app.threadTitle("1700.1"), "Build the skeleton")
         XCTAssertTrue(app.threadTitle("1600.5").hasPrefix("Thread"), "an unreferenced thread falls back to its label")
+    }
+}
+
+private func page(_ run: String, guidance: String) -> String { "{\"run\":" + run.dropLast() + ",\"guidance\":" + guidance + "}}" }
+
+private func mergePage(_ state: String, _ actions: String, challenge: String = "") -> String {
+    page(mergeRun, guidance: #"{"summary":"s","elsewhere":[],"actions":[\#(actions)],"mergeVerification":{"state":"\#(state)"\#(challenge.isEmpty ? "" : #","challenge":"\#(challenge)""#)}}"#)
+}
+
+@MainActor
+final class DecisionActionTests: XCTestCase {
+    private func model(_ api: StubAPI, runs: [String], pages: [String: String], poll: Duration = .milliseconds(10)) async -> ProjectAttention {
+        api.workflowsJSON = "{\"runs\":[\(runs.joined(separator: ","))]}"
+        for (id, json) in pages { api.setRunPage(id, json) }
+        let model = ProjectAttention(channelId: "C1", api: api, verificationPoll: poll)
+        await model.refresh()
+        return model
+    }
+
+    func testACardOffersExactlyWhatTheHarnessListsForTheRun() async throws {
+        let api = StubAPI()
+        let model = await model(api, runs: [mergeRun, failedRun], pages: [
+            "run_a": page(mergeRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["verify_approver","abort","launch_missiles"],"mergeVerification":{"state":"unverified"}}"#),
+            "run_b": page(failedRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["retry","abort","restart_from"],"restartFrom":[]}"#),
+        ])
+        let merge = try XCTUnwrap(model.cards.first { $0.id == "run:run_a" })
+        XCTAssertEqual(merge.actions, [.verifyApprover, .abort], "an action this app does not know is dropped; approve is not offered before verification")
+        XCTAssertTrue(merge.whereDecided.contains("Verify first"))
+        let failed = try XCTUnwrap(model.cards.first { $0.id == "run:run_b" })
+        XCTAssertEqual(failed.actions, [.retry, .abort], "going back needs a stage to go back to")
+        // Not offered means not sent, whatever a view asks for.
+        await model.perform(.approve, on: merge)
+        await model.perform(.skip, on: failed)
+        await model.perform(.restartFrom, on: failed, stage: "build")
+        XCTAssertEqual(api.actionCalls, [])
+        XCTAssertNil(model.outcome)
+    }
+
+    func testAConfirmedActionIsSentOnceAndTheCardsAreReadAgain() async throws {
+        let api = StubAPI()
+        let model = await model(api, runs: [failedRun], pages: ["run_b": page(failedRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["retry","skip","abort"]}"#)])
+        let card = try XCTUnwrap(model.cards.first)
+        api.onAction = { [api] _ in
+            api.workflowsJSON = #"{"runs":[{"runId":"run_b","status":"running","current":"test"}]}"#
+            return ActionReceipt(message: "Retrying.")
+        }
+        // Two taps land together: the card takes one action at a time.
+        async let first: Void = model.perform(.retry, on: card)
+        async let second: Void = model.perform(.retry, on: card)
+        _ = await (first, second)
+        XCTAssertEqual(api.actionCalls, [.init(runId: "run_b", action: .retry, body: [:])])
+        XCTAssertEqual(model.outcome?.result, .done)
+        XCTAssertEqual(model.outcome?.message, "Retrying.")
+        XCTAssertTrue(model.cards.isEmpty, "the run moved on, so its card is gone")
+        XCTAssertTrue(model.acting.isEmpty)
+        // The card on screen is stale now: acting on it again sends nothing.
+        await model.perform(.retry, on: card)
+        XCTAssertEqual(api.actionCalls.count, 1)
+        model.dismissOutcome()
+        XCTAssertNil(model.outcome)
+    }
+
+    func testARefusedOrLostActionIsReportedAndNeverSentAgain() async throws {
+        let api = StubAPI()
+        let model = await model(api, runs: [failedRun], pages: ["run_b": page(failedRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["retry","abort"]}"#)])
+        let card = try XCTUnwrap(model.cards.first)
+        api.onAction = { _ in throw HarnessError.conflict("Run run_b is running; that can no longer be done.") }
+        await model.perform(.abort, on: card)
+        XCTAssertEqual(model.outcome?.result, .refused)
+        XCTAssertEqual(model.outcome?.message, "Run run_b is running; that can no longer be done.")
+        api.onAction = { _ in throw HarnessError.transport("The network connection was lost.") }
+        await model.perform(.retry, on: card)
+        XCTAssertEqual(model.outcome?.result, .unknown)
+        XCTAssertTrue(model.outcome?.message.contains("not sent again") == true)
+        await settle()
+        XCTAssertEqual(api.actionCalls.map(\.action), [.abort, .retry], "one request each: an uncertain outcome is not retried by the app")
+        api.onAction = { _ in throw HarnessError.forbidden("Console actions are turned off. The operator turns them on with webConsole.actions.") }
+        await model.perform(.retry, on: card)
+        XCTAssertEqual(model.outcome?.result, .refused)
+    }
+
+    func testAnAnswerNeedsTextAndGoingBackNeedsAnOfferedStage() async throws {
+        let api = StubAPI()
+        let ask = #"{"runId":"run_q","repo":"o/r","issue":33,"status":"waiting","current":"plan","waiting":{"kind":"info"}}"#
+        let model = await model(api, runs: [ask, failedRun], pages: [
+            "run_q": page(ask, guidance: #"{"summary":"s","elsewhere":[],"actions":["answer","abort"]}"#),
+            "run_b": page(failedRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["retry","restart_from"],"restartFrom":["build"]}"#),
+        ])
+        let question = try XCTUnwrap(model.cards.first { $0.id == "run:run_q" })
+        XCTAssertFalse(question.answeredByReply, "with an answer action, the answer goes on the issue and not into the thread")
+        await model.perform(.answer, on: question, text: "  \n ")
+        await model.perform(.answer, on: question)
+        XCTAssertEqual(api.actionCalls, [])
+        await model.perform(.answer, on: question, text: "  Mondays at 9.  ")
+        let failed = try XCTUnwrap(model.cards.first { $0.id == "run:run_b" })
+        await model.perform(.restartFrom, on: failed, stage: "deploy")
+        await model.perform(.restartFrom, on: failed)
+        await model.perform(.restartFrom, on: failed, stage: "build")
+        XCTAssertEqual(api.actionCalls, [.init(runId: "run_q", action: .answer, body: ["text": "Mondays at 9."]), .init(runId: "run_b", action: .restartFrom, body: ["stage": "build"])])
+    }
+
+    func testMergeApprovalIsOnlyOfferedAfterSlackVerification() async throws {
+        let api = StubAPI()
+        let model = await model(api, runs: [mergeRun], pages: ["run_a": mergePage("unverified", #""verify_approver","abort""#)])
+        let card = try XCTUnwrap(model.cards.first)
+        api.onAction = { [api] call in
+            if call.action == .verifyApprover { api.setRunPage("run_a", mergePage("pending", #""abort""#, challenge: "amber-otter-42")) }
+            return ActionReceipt(message: "Verification requested.")
+        }
+        await model.perform(.verifyApprover, on: card)
+        let pending = try XCTUnwrap(model.cards.first)
+        XCTAssertEqual(pending.actions, [.abort])
+        XCTAssertTrue(pending.whereDecided.contains("amber-otter-42"))
+        await model.perform(.approve, on: pending)
+        XCTAssertEqual(api.actionCalls.map(\.action), [.verifyApprover], "pending is not verified")
+        // The person confirms in Slack; the card notices without being asked.
+        api.setRunPage("run_a", mergePage("verified", #""approve","decline","abort""#))
+        await waitUntil("the card to show the verification") { model.cards.first?.actions.contains(.approve) == true }
+        let reads = api.attentionReads.count
+        await settle()
+        XCTAssertEqual(api.attentionReads.count, reads, "once it is no longer pending, the app stops looking")
+        await model.perform(.approve, on: try XCTUnwrap(model.cards.first))
+        XCTAssertEqual(api.actionCalls.map(\.action), [.verifyApprover, .approve])
+    }
+}
+
+final class ActionWireTests: XCTestCase {
+    func testAnActionIsAPostToTheConsolesActionRouteWithItsHeader() async throws {
+        var transport = StubTransport()
+        transport.respond = { _ in (200, #"{"ok":true,"message":"Retrying.","runId":"run_b"}"#) }
+        let api = HTTPHarnessAPI(endpoint: HarnessEndpoint(baseURL: URL(string: "https://harness.example.test")!, token: "tok"), transport: transport)
+        let receipt = try await api.workflowAction(channelId: "C1", runId: "run_b", action: .restartFrom, body: ["stage": "build"])
+        XCTAssertEqual(receipt, ActionReceipt(message: "Retrying.", runId: "run_b"))
+        let request = try XCTUnwrap(transport.log.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/console2/api/v1/channels/C1/workflows/run_b/actions/restart_from")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-console-action"), "1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "content-type"), "application/json")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "cf-access-token"), "tok")
+        XCTAssertNil(request.value(forHTTPHeaderField: "cookie"))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody)), ["stage": "build"])
+    }
+
+    func testRefusalsKeepTheHarnessWords() async throws {
+        for (status, expected) in [(409, HarnessError.conflict("Already decided.")), (403, .forbidden("Already decided.")), (404, .notFound("Already decided."))] {
+            var transport = StubTransport()
+            transport.respond = { _ in (status, #"{"error":"Already decided."}"#) }
+            let api = HTTPHarnessAPI(endpoint: HarnessEndpoint(baseURL: URL(string: "http://127.0.0.1:1")!), transport: transport)
+            do { _ = try await api.workflowAction(channelId: "C1", runId: "r", action: .abort, body: [:]); XCTFail("expected a refusal") } catch let error as HarnessError { XCTAssertEqual(error, expected) }
+            XCTAssertEqual(transport.log.requests.count, 1, "a refused action is not sent again")
+        }
+    }
+
+    func testTheMergeVerificationIsKeptOnlyFromAVerifyAnswerAndSentBack() async throws {
+        let value = String(repeating: "a", count: 43)
+        var transport = StubTransport()
+        transport.respond = { _ in (200, #"{"ok":true,"message":"ok","run":{"runId":"r"}}"#) }
+        transport.headers = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/actions/verify_approver") { return ["Set-Cookie": "harness-merge-verification=\(value); Path=/console2/api/v1/; HttpOnly; SameSite=Strict; Max-Age=600"] }
+            // Anything else that tries to set it is ignored, as is a malformed value.
+            return ["Set-Cookie": "harness-merge-verification=\(String(repeating: "b", count: 43))"]
+        }
+        let api = HTTPHarnessAPI(endpoint: HarnessEndpoint(baseURL: URL(string: "http://127.0.0.1:1")!), transport: transport)
+        _ = try await api.workflowAction(channelId: "C1", runId: "r", action: .retry, body: [:])
+        _ = try await api.workflowRun(channelId: "C1", runId: "r")
+        XCTAssertTrue(transport.log.requests.allSatisfy { $0.value(forHTTPHeaderField: "cookie") == nil })
+        _ = try await api.workflowAction(channelId: "C1", runId: "r", action: .verifyApprover, body: [:])
+        _ = try await api.workflowRun(channelId: "C1", runId: "r")
+        _ = try await api.workflowAction(channelId: "C1", runId: "r", action: .approve, body: [:])
+        XCTAssertEqual(transport.log.requests.suffix(2).map { $0.value(forHTTPHeaderField: "cookie") }, ["harness-merge-verification=\(value)", "harness-merge-verification=\(value)"])
+
+        let session = MergeVerificationSession()
+        session.adopt(setCookie: "harness-merge-verification=short; Path=/")
+        session.adopt(setCookie: "other=\(value)")
+        session.adopt(setCookie: nil)
+        XCTAssertNil(session.cookie)
     }
 }

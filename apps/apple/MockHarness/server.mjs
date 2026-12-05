@@ -3,7 +3,7 @@
 // any real data. It serves the read routes the real console server has (`src/console2/api-types.ts`) and, unless
 // `--read-only`, the PROPOSED write contract in `docs/companion-app.md`: capabilities, and idempotent message submission.
 //
-//   node apps/apple/MockHarness/server.mjs [--port 4031] [--read-only] [--access]
+//   node apps/apple/MockHarness/server.mjs [--port 4031] [--read-only] [--access] [--actions]
 //
 // Everything here is synthetic. It is not a test of the harness and proves nothing about it.
 import { createServer } from "node:http";
@@ -14,6 +14,8 @@ const readOnly = args.includes("--read-only");
 // `--access` imitates a harness behind Cloudflare Access: every API request needs the session, and the app picks one up
 // through the sign-in page. The token is synthetic and unsigned; it only has the shape of one.
 const accessMode = args.includes("--access");
+// `--actions` imitates an operator who turned `webConsole.actions` on: runs list what may be done, and the action routes answer.
+const actionsOn = args.includes("--actions") && !args.includes("--read-only");
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const accessToken = `${b64({ alg: "none" })}.${b64({ email: "dennis@example.test", sub: "mock-user", exp: Math.floor(Date.now() / 1000) + 3600 })}.mock-signature`;
 const API = "/console2/api/v1";
@@ -65,7 +67,63 @@ const workflowRuns = [
     round: 0, risk: { scored: false }, stages: [], by: { source: "intake" }, origin: "intake", updates: { trusted: 0, untrusted: 0 }, startedAt: iso(-90), costUsd: 0.62, updatesReceived: [],
     reason: "The test stage timed out twice.",
     guidance: { summary: "Waiting for a decision on the failed test stage.", elsewhere: ["Reply retry, skip or abort on the run's post in Slack."] } },
+  { runId: "run_ask33", repo: "example/seneschal", issue: 33, issueTitle: "Add a weekly digest of scheduled runs", status: "waiting", current: "plan",
+    waiting: { kind: "info", since: iso(-12) }, round: 0, risk: { scored: false }, stages: [], by: { source: "intake" }, origin: "intake", updates: { trusted: 0, untrusted: 0 }, startedAt: iso(-40), costUsd: 0.21, updatesReceived: [],
+    reason: "Asked on the issue: which day should the digest go out?",
+    guidance: { summary: "Waiting for an answer on the issue.", elsewhere: ["Answer on the issue in GitHub."] } },
 ];
+
+// What the console may do to each run now, as the real harness derives it from the run's state. Merge approval needs the
+// run-scoped verification a browser gets as a cookie; here Slack "confirms" by itself a few seconds after it is asked.
+const MERGE_COOKIE = "harness-merge-verification";
+const verification = { state: "unverified", browser: undefined, challenge: undefined };
+const mergeBrowser = (req) => /(?:^|;\s*)harness-merge-verification=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie ?? "")?.[1];
+const parked = (run) => run.status === "waiting" || run.status === "needs_decision";
+function runView(run, req) {
+  if (!actionsOn || !parked(run)) return run;
+  const guidance = { ...run.guidance };
+  if (run.waiting.kind === "merge") {
+    const mine = verification.browser !== undefined && mergeBrowser(req) === verification.browser;
+    const state = mine ? verification.state : "unverified";
+    guidance.mergeVerification = { state, ...(state === "pending" ? { challenge: verification.challenge } : {}) };
+    guidance.actions = [...(state === "verified" ? ["approve", "decline"] : state === "unverified" ? ["verify_approver"] : []), "abort"];
+  } else if (run.waiting.kind === "info") guidance.actions = ["answer", "abort"];
+  else { guidance.actions = run.recovery.answers.concat("restart_from"); guidance.restartFrom = run.recovery.restartFrom; }
+  return { ...run, guidance };
+}
+function settle(run, status, threadState) {
+  run.status = status; delete run.waiting;
+  const thread = channels[0].threads.find((t) => t.id === run.by?.threadKey);
+  if (thread && threadState) thread.state = threadState;
+  publish("C0SENESCHAL", "main", { type: "tree" });
+}
+/** Returns the fixed words for a done action, or `{ status, error }` for a refusal. */
+function act(run, action, body, req) {
+  const offered = runView(run, req).guidance?.actions ?? [];
+  if (!parked(run)) return { status: 409, error: `Run ${run.runId} is ${run.status}; that can no longer be done.` };
+  if ((action === "approve" || action === "decline") && !offered.includes(action)) return { status: 403, error: "Verify this browser with a Slack approver for this run before approving or declining its merge." };
+  if (!offered.includes(action)) return { status: 409, error: "That does not apply to this run now." };
+  switch (action) {
+    case "verify_approver": {
+      verification.state = "pending"; verification.challenge = "amber-otter-42";
+      verification.browser = Buffer.from(Array.from({ length: 32 }, () => Math.floor(Math.random() * 256))).toString("base64url");
+      setTimeout(() => { if (verification.state === "pending") verification.state = "verified"; }, 6000);
+      return { message: "Verification requested. Confirm only your matching browser challenge in Slack, then return here to approve or decline.", cookie: verification.browser };
+    }
+    case "approve": run.pr.merged = true; settle(run, "done", "idle"); return { message: "Merge authorized for the reviewed commit. The merge gate will re-check it before merging." };
+    case "decline": settle(run, "declined", "idle"); return { message: "Merge declined." };
+    case "retry": settle(run, "running"); return { message: "Retrying." };
+    case "skip": settle(run, "running"); return { message: "Skipped." };
+    case "restart_from":
+      if (!run.recovery.restartFrom.includes(body.stage)) return { status: 409, error: "That stage cannot be gone back to." };
+      run.current = body.stage; settle(run, "running"); return { message: `Going back to ${body.stage}.` };
+    case "abort": settle(run, "aborted", "idle"); return { message: "Aborted." };
+    case "answer":
+      if (typeof body.text !== "string" || !body.text.trim()) return { status: 400, error: "Not understood: text is required" };
+      settle(run, "running"); return { message: "Answer recorded on the issue. The run carries on." };
+    default: return { status: 404, error: "Not found" };
+  }
+}
 
 // --- Seed history -----------------------------------------------------------------------------------------------------
 {
@@ -210,7 +268,7 @@ function surface(ch, name, query) {
       knowledgeBases: [{ name: "garden-manuals" }], knowledgeFiles: [] };
   }
   if (name === "workflows") {
-    return { channelId: ch.id, runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, ...summary }) => ({ ...summary, risk: { scored: true, final: summary.risk.final } })) : [] };
+    return { channelId: ch.id, runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, ...summary }) => ({ ...summary, risk: { scored: summary.risk.scored, ...(summary.risk.final ? { final: summary.risk.final } : {}) } })) : [] };
   }
   if (name === "tasks") {
     return { channelId: ch.id, jobs: [], active: [], recent: [], approvals: [], blocked: [], activity: [],
@@ -263,6 +321,22 @@ const server = createServer(async (req, res) => {
   if (req.method === "POST") {
     // What today's harness answers to a POST it has no route for.
     if (readOnly) { res.writeHead(405, { allow: "GET, HEAD" }); return res.end("Method not allowed"); }
+    if (parts.length === 6 && parts[0] === "channels" && parts[2] === "workflows" && parts[4] === "actions") {
+      if (!actionsOn) return json(res, 403, { error: "Console actions are turned off. The operator turns them on with webConsole.actions." });
+      if (String(req.headers["content-type"] ?? "").split(";")[0].trim() !== "application/json") return json(res, 415, { error: "Send application/json." });
+      if (req.headers["x-console-action"] !== "1") return json(res, 403, { error: "Missing the x-console-action header." });
+      const run = parts[1] === "C0SENESCHAL" ? workflowRuns.find((candidate) => candidate.runId === parts[3]) : undefined;
+      if (!run) return json(res, 404, { error: `There is no workflow run ${parts[3]} in this channel.` });
+      let raw = "";
+      for await (const chunk of req) { raw += chunk; if (raw.length > 16_384) return json(res, 413, { error: "That request is too large." }); }
+      let body;
+      try { body = raw.trim() ? JSON.parse(raw) : {}; } catch { return json(res, 400, { error: "That is not valid JSON." }); }
+      const done = act(run, parts[5], body, req);
+      if (done.error) return json(res, done.status, { error: done.error });
+      if (done.cookie) res.setHeader("set-cookie", `${MERGE_COOKIE}=${done.cookie}; Path=${API}/; HttpOnly; SameSite=Strict; Max-Age=600`);
+      console.log(`action ${parts[5]} on ${run.runId}`);
+      return json(res, 200, { ok: true, message: done.message, runId: run.runId });
+    }
     if (!(parts.length === 5 && parts[0] === "channels" && parts[2] === "threads" && parts[4] === "messages")) { res.writeHead(404); return res.end("Not found"); }
     const [, channelId, , threadKey] = parts;
     const ch = channels.find((x) => x.id === channelId);
@@ -310,7 +384,7 @@ const server = createServer(async (req, res) => {
     if (parts.length === 4 && parts[2] === "threads") return json(res, 200, transcript(ch.id, parts[3], url.searchParams));
     if (parts.length === 4 && parts[2] === "workflows") {
       const run = ch.id === "C0SENESCHAL" ? workflowRuns.find((candidate) => candidate.runId === parts[3]) : undefined;
-      return run ? json(res, 200, { channelId: ch.id, run }) : json(res, 404, { error: "No such run." });
+      return run ? json(res, 200, { channelId: ch.id, run: runView(run, req) }) : json(res, 404, { error: "No such run." });
     }
     if (parts.length === 3) {
       const body = surface(ch, parts[2], url.searchParams);

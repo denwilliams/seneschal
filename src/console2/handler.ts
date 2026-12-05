@@ -237,7 +237,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
   if (route.page === "secrets") return handleSecretAdmin(req, res, ctx);
   if (route.page === "action") {
     if (req.method !== "POST") { res.writeHead(405, { allow: "POST" }); return void res.end("Method not allowed"); }
-    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set() });
+    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set(), ...(ctx.identity?.email ? { accessEmail: ctx.identity.email } : {}) });
   }
   if (route.page === "companion-session") return handleCompanionSession(req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed }, query);
   if (route.page === "message") return handleCompanionMessage(route, req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter() });

@@ -95,7 +95,20 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
     }
     func workOverview(channelId: String) async throws -> WorkOverview { try decode(WorkOverview.self, workJSON, "tasks") }
     func workflows(channelId: String) async throws -> WorkflowsOverview { try decode(WorkflowsOverview.self, workflowsJSON, "workflows") }
-    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { try decode(WorkflowRunPage.self, runPagesJSON[runId], "run:\(runId)") }
+    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { try decode(WorkflowRunPage.self, locked { runPagesJSON[runId] }, "run:\(runId)") }
+
+    struct ActionCall: Equatable { var runId: String; var action: RunAction; var body: [String: String] }
+    private var _actions: [ActionCall] = []
+    var actionCalls: [ActionCall] { locked { _actions } }
+    /// What an action answers. Runs after the call is recorded, so it can also change what the next read returns.
+    var onAction: @Sendable (ActionCall) throws -> ActionReceipt = { _ in ActionReceipt(message: "Done.") }
+    func setRunPage(_ runId: String, _ json: String?) { locked { runPagesJSON[runId] = json } }
+    func workflowAction(channelId: String, runId: String, action: RunAction, body: [String: String]) async throws -> ActionReceipt {
+        let call = ActionCall(runId: runId, action: action, body: body)
+        locked { _actions.append(call) }
+        await Task.yield()
+        return try onAction(call)
+    }
 
     func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -138,12 +151,13 @@ struct StubTransport: HTTPTransport {
     }
     let log = Log()
     var respond: @Sendable (URLRequest) -> (Int, String) = { _ in (200, "{}") }
+    var headers: @Sendable (URLRequest) -> [String: String] = { _ in [:] }
     var streamLines: [String] = []
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         log.add(request)
         let (status, body) = respond(request)
-        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers(request))!)
     }
 
     func lines(for request: URLRequest) -> AsyncThrowingStream<String, Error> {

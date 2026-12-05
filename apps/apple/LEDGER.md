@@ -40,13 +40,21 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
    called, so a retried key is answered from the record after a restart, and a send interrupted by a
    restart is refused with its outcome marked unknown instead of being posted again.
 
+9. **Milestone 2, actions (owner decision 2026-12-05: "add actions").** A decision card offers what the
+   harness lists for its run: retry, skip, go back to a stage, stop, answer a question, read the issue
+   again, and merge approve or decline after Slack verification. Each is confirmed, sent once through
+   the console's existing action route, and the cards are read again whatever comes back. The harness
+   change is one audit field (the Access account's email).
+
 ## Verification
 
-- `swift test`: 81 tests, 0 failures. 75 are deterministic: conversations (wire decoding, SSE parsing,
+- `swift test`: 89 tests, 0 failures. 83 are deterministic: conversations (wire decoding, SSE parsing,
   duplicate and out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported,
   uncertain send), sign-in (callback checks, expired and refused sessions, relaunch, a session ending
   while open, sign out), dictation, the project panes and attention (card building, no card decides, one card per thread,
-  https links only, refresh only on a tree change, a failed read keeps the cards). 6 run against the real console server code
+  https links only, refresh only on a tree change, a failed read keeps the cards) and actions (only
+  what the harness offers, sent once, two taps send one, refused and lost answers, answer and stage
+  checks, merge only after verification, the action request on the wire, the verification value). 6 run against the real console server code
   when `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
 - Harness: `src/console2/console2.test.ts`, 63 tests pass, including the `spawn_thread` card.
 - Harness: `src/console2/companion.test.ts` and `src/slack/companion.test.ts`, 18 tests pass (off by
@@ -82,10 +90,12 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   route, and a schedule's enabled state is not reported), opening file contents, the database browser,
   instructions (not exposed separately), and editing memory. Schedule times are shown in the device's
   time zone beside the job's own zone.
-- **Milestone 2's gate is not met.** Decisions cannot be made from the app: no answer, approve, retry,
-  skip or stop. Doing that needs an owner decision on which existing workflow actions the app may
-  call and how they are authorized and audited. Timeline approvals are not shown. Cards follow tree
-  changes, so one can lag a decision made in Slack until the next tree update.
+- **Milestone 2 is not signed off.** Actions have only been run against the mock (`--actions`) and in
+  unit tests, not against a real factory run, real Slack verification or `webConsole.actions` on the
+  real harness. The audit email has no test of its own (the action tests run without Access).
+  Deploy and review-round approvals stay in Slack. Task workflow stop and bump, starting a run and
+  timeline approvals are not in the app. A card can lag a decision made in Slack until the next tree
+  update; acting on it then is refused by the harness.
 - On iPhone the main conversation can open one message short of the newest.
 - The Mac self-capture draws user bubbles, code blocks and task cards as blank white boxes; the
   iPhone screenshots show them properly.
@@ -98,8 +108,9 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 unreleased and is not advertised. The `spawn_thread` card field is internal to the console API and
 changes nothing a visitor or web console user sees, so the website is unchanged for slice 7. Slice 8
 is a reliability fix inside the existing `companion-send` capability; its card is still accurate.
+Slice 9 uses the console's existing actions from an unreleased client and adds one audit field, so
+there is no new harness capability to advertise.
 
 ## Next recommended slice
 
-A live check against the real harness behind Access, then the owner's decision on acting from a
-decision card.
+A live check against the real harness behind Access, with `webConsole.actions` on for one real run.
