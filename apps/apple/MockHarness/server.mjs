@@ -17,7 +17,7 @@ const accessMode = args.includes("--access");
 // `--actions` imitates an operator who turned `webConsole.actions` on: runs list what may be done, and the action routes answer.
 const actionsOn = args.includes("--actions") && !args.includes("--read-only");
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const accessToken = `${b64({ alg: "none" })}.${b64({ email: "dennis@example.test", sub: "mock-user", exp: Math.floor(Date.now() / 1000) + 3600 })}.mock-signature`;
+const accessToken = `${b64({ alg: "none" })}.${b64({ email: "owner@example.test", sub: "mock-user", exp: Math.floor(Date.now() / 1000) + 3600 })}.mock-signature`;
 const API = "/console2/api/v1";
 const t0 = Date.parse("2026-12-05T08:00:00Z");
 const iso = (minutes) => new Date(t0 + minutes * 60_000).toISOString();
@@ -131,27 +131,27 @@ function act(run, action, body, req) {
 // --- Seed history -----------------------------------------------------------------------------------------------------
 {
   const c = "C0SENESCHAL";
-  add(c, "main", "user", "<@U0DENNIS> says:\n\nMorning. What's the state of the scheduled-job titles work?", { at: iso(-180) });
+  add(c, "main", "user", "<@U0OWNER> says:\n\nMorning. What's the state of the scheduled-job titles work?", { at: iso(-180) });
   add(c, "main", "assistant", "It merged last night. Titles now show in the Scheduled list and in announcements:\n\n- `title` is optional on every job; older jobs fall back to the first line of the prompt\n- **Title-only announcements** are available for visible jobs\n- The console's Tasks tab shows the title beside the cron expression\n\nNothing is waiting on you there.", { at: iso(-179), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "a1", name: "factory_run_status", status: "ok" }] });
-  add(c, "main", "user", "<@U0DENNIS> says:\n\nNice. How does the web console read a transcript? I want the native app to use the same thing.", { at: iso(-120) });
+  add(c, "main", "user", "<@U0OWNER> says:\n\nNice. How does the web console read a transcript? I want the native app to use the same thing.", { at: iso(-120) });
   add(c, "main", "assistant", "It pages through one route and merges by entry key. Roughly:\n\n```ts\n// GET /console2/api/v1/channels/:id/threads/:key?before=<entry id>&limit=<n>\nexport interface TranscriptResponse {\n  channelId: string;\n  threadKey: string;\n  running: boolean;\n  entries: TranscriptEntry[];\n  /** Pass back as `before` for the page of older entries. */\n  nextBefore?: number;\n}\n```\n\nLive activity comes from a server-sent event stream opened per thread. After a reconnect the client **re-reads the newest page** instead of trusting what it remembered, so nothing is shown twice.\n\n> Tool arguments and results are never copied out. Only the tool's name and whether it failed.", { at: iso(-119), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "b1", name: "read", status: "ok" }, { callId: "b2", name: "grep", status: "ok" }, { callId: "b3", name: "read", status: "error" }] });
-  add(c, "main", "user", "<@U0DENNIS> says:\n\nOK. Build the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-6) });
+  add(c, "main", "user", "<@U0OWNER> says:\n\nOK. Build the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-6) });
   add(c, "main", "assistant", "That is a build task, so I started a thread for it: **Build the companion app skeleton**. I'll keep the details there and tell you here when it needs you.", { at: iso(-5), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "c1", name: "spawn_thread", status: "ok", thread: "1796450000.000100", title: "Build the companion app skeleton" }] });
 
   const t = "1796450000.000100";
-  add(c, t, "user", "<@U0DENNIS> says:\n\nBuild the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-5), inherited: true });
+  add(c, t, "user", "<@U0OWNER> says:\n\nBuild the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-5), inherited: true });
   add(c, t, "assistant", "Starting with the shared package so both apps exercise the same client.\n\n1. `SeneschalCore`: wire types, HTTP client, event stream\n2. Conversation state with reconnect and idempotent send\n3. Mac target, then a compiling iPhone target", { at: iso(-4), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "t1", name: "bash", status: "ok" }, { callId: "t2", name: "write", status: "ok" }, { callId: "t3", name: "bash", status: "pending" }] });
   conversation(c, t).running = true;
 
   const a = "1796440000.000200";
   add(c, a, "assistant", "The reviewer passed PR 25 at revision `adb9423`. Merging needs a decision from an approver.\n\nThis app cannot approve a merge: that decision is verified through Slack today.", { at: iso(-55), model: "anthropic/claude-fable-5-2" });
 
-  add("C0HOME", "main", "user", "<@U0DENNIS> says:\n\nRemind me what the irrigation plan was.", { at: iso(-1500) });
+  add("C0HOME", "main", "user", "<@U0OWNER> says:\n\nRemind me what the irrigation plan was.", { at: iso(-1500) });
   add("C0HOME", "main", "assistant", "Front beds on Monday and Thursday at 6:00, twelve minutes each. The veggie patch runs daily at 6:30 while it is over 28°.", { at: iso(-1499), model: "anthropic/claude-fable-5-2" });
 
   // A long history, for paging and scrolling.
   for (let i = 1; i <= 1200; i++) {
-    add("C0RESEARCH", "main", "user", `<@U0DENNIS> says:\n\nQuestion ${i}: what did source ${i} conclude?`, { at: iso(-3000 + i) });
+    add("C0RESEARCH", "main", "user", `<@U0OWNER> says:\n\nQuestion ${i}: what did source ${i} conclude?`, { at: iso(-3000 + i) });
     add("C0RESEARCH", "main", "assistant", `Source ${i} concluded that result ${i} holds under the stated assumptions.\n\n- Sample size: ${i * 7}\n- Confidence: ${(90 + (i % 10)).toFixed(0)}%`, { at: iso(-3000 + i), model: "anthropic/claude-fable-5-2" });
   }
   add("D0DIRECT", "main", "user", undefined, { redacted: true });
@@ -318,7 +318,7 @@ const server = createServer(async (req, res) => {
     if (!/^[A-Za-z0-9-]{16,64}$/.test(state)) { res.writeHead(400); return res.end("Bad state"); }
     if (req.method === "POST") { res.writeHead(303, { location: `seneschal-companion://access-session?state=${state}&token=${encodeURIComponent(accessToken)}` }); return res.end(); }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    return res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in the Seneschal app?</title><body style="font: 16px -apple-system, sans-serif; max-width: 26rem; margin: 15vh auto; padding: 0 1.25rem; line-height: 1.45"><h1 style="font-size: 1.25rem">Sign in the Seneschal app?</h1><p>The Seneschal companion app on this device will be able to read this harness and send messages as <strong>dennis@example.test</strong>, until your Access session ends.</p><p>Only continue if you just asked the app to sign in.</p><form method="post"><button style="font: inherit; padding: 0.6rem 1.2rem">Continue</button></form>`);
+    return res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in the Seneschal app?</title><body style="font: 16px -apple-system, sans-serif; max-width: 26rem; margin: 15vh auto; padding: 0 1.25rem; line-height: 1.45"><h1 style="font-size: 1.25rem">Sign in the Seneschal app?</h1><p>The Seneschal companion app on this device will be able to read this harness and send messages as <strong>owner@example.test</strong>, until your Access session ends.</p><p>Only continue if you just asked the app to sign in.</p><form method="post"><button style="font: inherit; padding: 0.6rem 1.2rem">Continue</button></form>`);
   }
   if (accessMode && req.headers["cf-access-jwt-assertion"] !== accessToken) { res.writeHead(401, { "content-type": "text/plain" }); return res.end("A valid Cloudflare Access session is required."); }
 
@@ -372,7 +372,7 @@ const server = createServer(async (req, res) => {
     const c = conversation(channelId, threadKey);
     const receipt = { requestId: idempotencyKey, status: "accepted", disposition: c.running ? "queued" : "started" };
     admitted.set(idempotencyKey, receipt);
-    add(channelId, threadKey, "user", `<@U0DENNIS> says:\n\n${text}`, { requestId: idempotencyKey });
+    add(channelId, threadKey, "user", `<@U0OWNER> says:\n\n${text}`, { requestId: idempotencyKey });
     runTurn(channelId, threadKey, text);
     return json(res, 202, receipt);
   }
