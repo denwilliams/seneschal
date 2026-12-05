@@ -100,7 +100,7 @@ const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => 
 
 function page(res: ServerResponse, status: number, title: string, body: string): void {
   res.writeHead(status, {
-    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin",
     "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' seneschal-companion:; frame-ancestors 'none'; base-uri 'none'",
   });
   res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>`
@@ -120,12 +120,17 @@ export async function handleCompanionSession(req: IncomingMessage, res: ServerRe
   const state = query.get("state") ?? "";
   if (!STATE.test(state)) return page(res, 400, "The app cannot be signed in", "<p>This link is incomplete. Start again from the app.</p>");
   if (req.method === "GET") {
-    return page(res, 200, "Sign in the Seneschal app?", `<p>The Seneschal companion app on this device will be able to read this harness and send messages as <strong>${escapeHtml(ctx.identity?.email ?? "you")}</strong>, until your Access session ends.</p>`
+    return page(res, 200, "Sign in the Seneschal app?", `<p>The Seneschal companion app on this device will be able to read this harness and send messages as <!--email_off--><strong>${escapeHtml(ctx.identity?.email ?? "you")}</strong><!--/email_off-->, until your Access session ends.</p>`
       + `<p>Only continue if you just asked the app to sign in.</p><form method="post"><button style="font: inherit; padding: 0.6rem 1.2rem">Continue</button></form>`);
   }
   // The click must come from this page: a form on another site, or a script, is refused.
+  // A browser may send `Origin: null` for a form post (it does under a no-referrer policy, or with privacy settings).
+  // Then the browser's own Sec-Fetch-Site, which a page cannot set, has to say the post is same-origin.
   const origin = req.headers.origin;
-  if (typeof origin !== "string" || !ctx.originAllowed(origin) || (typeof req.headers["sec-fetch-site"] === "string" && req.headers["sec-fetch-site"] !== "same-origin")) {
+  const fetchSite = req.headers["sec-fetch-site"];
+  const named = typeof origin === "string" && origin !== "null";
+  const sameOrigin = named ? ctx.originAllowed(origin) && (typeof fetchSite !== "string" || fetchSite === "same-origin") : fetchSite === "same-origin";
+  if (!sameOrigin) {
     return page(res, 403, "The app cannot be signed in", "<p>That request did not come from this page. Start again from the app.</p>");
   }
   const token = accessAssertion(req);

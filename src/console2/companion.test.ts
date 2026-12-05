@@ -222,6 +222,10 @@ test("session handoff: only a listed person, only after a click on the page itse
       assert.equal(refused.location, null);
       assert.doesNotMatch(refused.text, new RegExp(mine.slice(0, 40)));
     }
+    // Safari posts a form with `Origin: null` under some referrer and privacy settings; its Sec-Fetch-Site still vouches.
+    assert.equal((await raw("POST", url, { origin: "null", "sec-fetch-site": "same-origin" }, mine)).status, 303);
+    assert.equal((await raw("POST", url, { origin: "null" }, mine)).status, 403);
+    assert.equal((await raw("POST", url, { origin: "null", "sec-fetch-site": "cross-site" }, mine)).status, 403);
     const ok = await raw("POST", url, { origin: "http://console.test", "sec-fetch-site": "same-origin" }, mine);
     assert.equal(ok.status, 303);
     assert.equal(ok.location, `seneschal-companion://access-session?state=abcdefghijklmnop-1234&token=${encodeURIComponent(mine)}`);
