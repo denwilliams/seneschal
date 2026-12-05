@@ -90,6 +90,30 @@ test("unsupported shapes and aliases require Raw YAML without coercion or alias 
   assert.match(patchOperatorConfig(unrelated, [{ path, value: "UTC" }]), /other: \*shared/);
 });
 
+test("timezone and history-backfill edits share the draft without losing either inspection contract", () => {
+  const text = original + "channels:\n  example:\n    context:\n      dmBackfill: 3 # channel override\n";
+  const changed = patchOperatorConfig(text, [
+    { path, value: "Australia/Sydney" },
+    { path: ["defaults", "context", "channelBackfill"], value: 0 },
+    { path: ["channels", "example", "context", "threadBackfill"], value: 12 },
+  ]);
+  const form = inspectOperatorConfig(changed);
+  assert.equal(form.schedules.timezone, "Australia/Sydney");
+  assert.equal(form.contextDefaults.channelBackfill, 0);
+  assert.deepEqual(form.defaults.context.values, { channelBackfill: 0 });
+  assert.deepEqual(form.channels[0]!.context.values, { dmBackfill: 3, threadBackfill: 12 });
+  assert.match(changed, /preferences: \$\{EXAMPLE_PREFERENCES\} # keep reference/);
+  assert.match(changed, /maxPerChannel: 7 # sibling comment/);
+  assert.match(changed, /dmBackfill: 3 # channel override/);
+  const removed = inspectOperatorConfig(patchOperatorConfig(changed, [
+    { path: ["defaults", "context", "channelBackfill"], remove: true },
+    { path, remove: true },
+  ]));
+  assert.equal(removed.schedules.present, false);
+  assert.deepEqual(removed.defaults.context.values, {});
+  assert.equal(removed.channels[0]!.context.values.threadBackfill, 12);
+});
+
 test("save/reopen preserves state, backups, restart warnings and stale-revision checks", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "operator-timezone-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

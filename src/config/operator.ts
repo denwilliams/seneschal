@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { Document, isMap, isNode, isScalar, parse as parseYaml, parseDocument } from "yaml";
+import { Document, isAlias, isMap, isNode, isScalar, parse as parseYaml, parseDocument, visit } from "yaml";
 import { parseConfigText } from "./load.ts";
-import { RecentConversationsSchema } from "./schema.ts";
+import { ContextSchema, RecentConversationsSchema } from "./schema.ts";
 import { assertWritable, audit, backUp, replaceAtomically, serialised, type ReloadResult } from "./edit.ts";
 import { expectedTree, normalizeTree, patchText, type TextEdit } from "./edit-text.ts";
 
@@ -63,6 +63,34 @@ function validTimezone(value: unknown): value is string {
   catch { return false; }
 }
 const fields = ["model", "thinkingLevel", "description", "preferences"] as const;
+const contextDefaults = ContextSchema.parse({});
+const contextFields = Object.keys(contextDefaults);
+function validContextValue(key: string, value: unknown): boolean {
+  return contextFields.includes(key) && value !== undefined && ContextSchema.safeParse({ [key]: value }).success;
+}
+/** Never descend through references/aliases or rewrite a flow map's comments/anchors. */
+function safeContextPath(doc: Document, path: string[]): boolean {
+  for (let depth = 0; depth <= path.length; depth++) {
+    const node = nodeAtStringPath(doc, path.slice(0, depth));
+    if (isAlias(node) || isNode(node) && node.anchor) return false;
+    if (depth < path.length && node != null && !(isScalar(node) && node.value == null) && !isMap(node)) return false;
+    if (isMap(node) && node.flow) {
+      if (depth === 0) return false;
+      let unsafe = false;
+      visit(node, { Node(_key, child) {
+        if (isAlias(child) || child.anchor || child.comment || child.commentBefore) unsafe = true;
+      } });
+      if (unsafe) return false;
+    }
+  }
+  return true;
+}
+function contextValues(v: unknown, doc: Document, path: string[]) {
+  const data = record(v) ? v.context : undefined;
+  const entries = Object.fromEntries(contextFields.flatMap((key) => record(data) && Object.hasOwn(data, key) ? [[key, data[key]]] : []));
+  return { basic: (data == null || record(data)) && safeContextPath(doc, path), values: entries,
+    unsupported: Object.keys(entries).filter((key) => !validContextValue(key, entries[key]) || !safeContextPath(doc, [...path, key])) };
+}
 const recentDefaults = RecentConversationsSchema.parse({});
 const recentFields = Object.keys(recentDefaults);
 function validRecentValue(key: string, value: unknown): boolean {
@@ -122,9 +150,11 @@ export function inspectOperatorConfig(text: string) {
         && (!present || isScalar(zone) && !zone.anchor && typeof value === "string" && !value.includes("${"));
       return { basic, present, ...(typeof value === "string" ? { timezone: value } : {}), defaultTimezone: "UTC" };
     })(),
+    contextDefaults,
     recentConversationDefaults: recentDefaults,
-    defaults: values(raw.defaults),
-    channels: Object.entries(record(raw.channels) ? raw.channels : {}).map(([key, value]) => ({ key, ...values(value) })),
+    defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]) },
+    channels: Object.entries(record(raw.channels) ? raw.channels : {}).map(([key, value]) => ({ key, ...values(value),
+      context: contextValues(value, doc, ["channels", key, "context"]) })),
   };
 }
 
@@ -180,7 +210,19 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
       if (recentPath && recentFields.includes(p.at(-1)!) && !edit.remove && !validRecentValue(p.at(-1)!, edit.value)) {
         throw new OperatorConfigError(422, "recentConversations." + p.at(-1) + " requires " + (p.at(-1) === "enabled" ? "a boolean." : p.at(-1) === "model" ? "a string." : "a positive integer."));
       }
-      const allowed = timezonePath || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
+      const contextPath = p.length === 3 && p[0] === "defaults" && p[1] === "context"
+        || p.length === 4 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && p[2] === "context";
+      const contextField = contextPath && contextFields.includes(p.at(-1)!);
+      if (contextField) {
+        if (!edit.remove && !validContextValue(p.at(-1)!, edit.value)) {
+          throw new OperatorConfigError(422, "context." + p.at(-1) + " requires a numeric nonnegative integer (0 disables backfill); unset the field to inherit.");
+        }
+        const context = p[0] === "defaults" ? form.defaults.context : form.channels.find((c) => c.key === p[1])!.context;
+        if (!context.basic || context.unsupported.includes(p.at(-1)!)) {
+          throw new OperatorConfigError(422, "This context mapping, reference or YAML alias cannot be edited safely in Basic settings. Edit it explicitly in Raw YAML; the draft is unchanged.");
+        }
+      }
+      const allowed = timezonePath || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
         || scalar && (p.length === 2 && p[0] === "defaults" && ["model", "thinkingLevel", "preferences"].includes(p[1]!)
         || p.length === 3 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && fields.some((field) => field === p[2]))
         || entry && !!connector && edit.remove

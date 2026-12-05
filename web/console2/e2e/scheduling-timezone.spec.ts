@@ -67,6 +67,34 @@ test("default/explicit display, add/change/remove, mode retention, validation an
   await save(page);
 });
 
+test("timezone and history backfill retain simultaneous edits through save and reopen", async ({ page }) => {
+  await basic(page);
+  await override(page).check();
+  await zone(page).fill("Europe/London");
+  await page.getByLabel("Default channel backfill explicit override", { exact: true }).check();
+  await page.getByLabel("Default channel backfill", { exact: true }).fill("12");
+  await raw(page);
+  const changed = await rawText(page);
+  const config = parse(changed);
+  expect(config.schedules.timezone).toBe("Europe/London");
+  expect(config.defaults.context.channelBackfill).toBe(12);
+  await basic(page);
+  await save(page);
+  await reopen(page, changed);
+  await expect(zone(page)).toHaveValue("Europe/London");
+  await expect(page.getByLabel("Default channel backfill", { exact: true })).toHaveValue("12");
+  await override(page).uncheck();
+  await page.getByLabel("Default channel backfill explicit override", { exact: true }).uncheck();
+  await save(page);
+  await raw(page);
+  const removed = await rawText(page);
+  expect(parse(removed).schedules?.timezone).toBeUndefined();
+  expect(parse(removed).defaults.context?.channelBackfill).toBeUndefined();
+  await reopen(page, removed);
+  await expect(override(page)).not.toBeChecked();
+  await expect(page.getByLabel("Default channel backfill explicit override", { exact: true })).not.toBeChecked();
+});
+
 test("invalid values block patch/save and mode switching without losing the pending draft", async ({ page }) => {
   await basic(page);
   await override(page).check();

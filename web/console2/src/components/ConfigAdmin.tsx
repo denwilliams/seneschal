@@ -1,14 +1,15 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ConnectorSettings, type ConnectorForm } from "./ConnectorSettings";
 import { RecentConversationSettings, type RecentForm } from "./RecentConversationSettings";
+import { ContextSettings, type ContextForm } from "./ContextSettings";
 import { SecretAdmin } from "./SecretAdmin";
 import { Button } from "@/components/ui/button";
 import { apiUrl, ApiError } from "@/lib/api";
 
 const YamlEditor = lazy(() => import("@/components/YamlEditor").then((module) => ({ default: module.YamlEditor })));
 
-type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm };
-interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields; channels: (Fields & { key: string })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown> }
+type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm; context: ContextForm };
+interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields; channels: (Fields & { key: string })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
 interface Edit { path: string[]; value?: unknown; remove?: boolean; yaml?: string; create?: boolean }
 interface Snapshot { text: string; revision: string }
 interface Saved { saved: boolean; applied: boolean; revision: string; warnings: string[] }
@@ -82,6 +83,12 @@ export function ConfigAdmin({ active }: { active: boolean }) {
     const pending = [...edits, ...(connectorYaml === undefined ? [] : [{ path: ["connectors", connector], yaml: connectorYaml }]), ...extra];
     if (!pending.length) return text;
     const typed = pending.map((edit) => {
+      if (edit.path.at(-2) === "context" && !edit.remove) {
+        if (!(typeof edit.value === "number" || typeof edit.value === "string" && /^\d+$/.test(edit.value)) || !Number.isSafeInteger(Number(edit.value)) || Number(edit.value) < 0) {
+          throw new Error("context." + edit.path.at(-1) + " must be a nonnegative integer (0 disables backfill). Clear or uncheck the override to inherit.");
+        }
+        return { ...edit, value: Number(edit.value) };
+      }
       if (edit.path.at(-2) !== "recentConversations" || !["debounceSeconds", "maxThreads", "maxTranscriptChars"].includes(edit.path.at(-1)!) || edit.remove) return edit;
       if (!(typeof edit.value === "number" || typeof edit.value === "string" && /^\d+$/.test(edit.value)) || !Number.isSafeInteger(Number(edit.value)) || Number(edit.value) <= 0) {
         throw new Error("recentConversations." + edit.path.at(-1) + " must be a positive integer.");
@@ -131,6 +138,16 @@ export function ConfigAdmin({ active }: { active: boolean }) {
     setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
     const update = (fields: Fields): Fields => ({ ...fields, recentConversations: { ...fields.recentConversations,
       values: { ...fields.recentConversations.values, [key]: value }, unsupported: fields.recentConversations.unsupported.filter((k) => k !== key) } });
+    setForm((previous) => previous && (scope[0] === "defaults" ? { ...previous, defaults: update(previous.defaults) }
+      : { ...previous, channels: previous.channels.map((c) => c.key === scope[1] ? { ...c, ...update(c) } : c) }));
+  }
+  function changeContext(scope: string[], key: string, value?: string) {
+    setMessage(""); setError("");
+    // Clearing means removal, never Number("") === 0.
+    if (value === "") value = undefined;
+    const path = [...scope, "context", key];
+    setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
+    const update = (fields: Fields): Fields => ({ ...fields, context: { ...fields.context, values: { ...fields.context.values, [key]: value } } });
     setForm((previous) => previous && (scope[0] === "defaults" ? { ...previous, defaults: update(previous.defaults) }
       : { ...previous, channels: previous.channels.map((c) => c.key === scope[1] ? { ...c, ...update(c) } : c) }));
   }
@@ -200,6 +217,8 @@ export function ConfigAdmin({ active }: { active: boolean }) {
             <Field label="Default thinking level" value={form.defaults.thinkingLevel} fallback="medium" choices={thinking} onChange={(v) => change(["defaults", "thinkingLevel"], v)} />
           </div>
           <Field label="Default preferences" value={form.defaults.preferences} multiline onChange={(v) => change(["defaults", "preferences"], v)} />
+          <ContextSettings label="Default" data={form.defaults.context} builtins={form.contextDefaults}
+            change={(key, value) => changeContext(["defaults"], key, value)} />
           <RecentConversationSettings label="Default" data={form.defaults.recentConversations} builtins={form.recentConversationDefaults}
             change={(key, value) => changeRecent(["defaults"], key, value)} />
           <h2 className="font-semibold">Existing channels</h2>
@@ -210,6 +229,8 @@ export function ConfigAdmin({ active }: { active: boolean }) {
             <Field label="Description" value={selected.description} multiline onChange={(v) => change(["channels", channel, "description"], v)} />
             <Field label="Preferences" value={selected.preferences} fallback={form.defaults.preferences} multiline onChange={(v) => change(["channels", channel, "preferences"], v)} />
           </div>
+            <ContextSettings label="Channel" data={selected.context} inherited={form.defaults.context} builtins={form.contextDefaults}
+              change={(key, value) => changeContext(["channels", channel], key, value)} />
             <RecentConversationSettings label="Channel" data={selected.recentConversations} inherited={form.defaults.recentConversations} builtins={form.recentConversationDefaults}
               change={(key, value) => changeRecent(["channels", channel], key, value)} />
           </> : <p className="text-sm text-muted-foreground">No configured channels. Add them in raw YAML.</p>}
