@@ -12,6 +12,7 @@ channels:
     preferences: Summarise decisions.
   project-x:
     description: Software factory
+    respondToRootMessages: false
     admin: true
 webConsole:
   enabled: true
