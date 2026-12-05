@@ -33,7 +33,11 @@ struct ConversationView: View {
     private var composerUnavailableReason: String? {
         if let sendUnavailableReason { return sendUnavailableReason }
         if model.state.redacted { return "Direct messages are shown as hidden and cannot be answered from the app." }
-        // A project whose store is closed is not locked: the harness opens the store for the next message, here as in Slack.
+        // A main conversation whose store is closed is not locked: the harness opens the store for the next message, here
+        // as in Slack. A thread the harness cannot read is one it will not take a reply for (an old scheduled run, say).
+        if model.state.loadedOnce && !model.state.available && target.thread != nil {
+            return "The harness no longer has this conversation, so it cannot take a reply here. Write in the main conversation, or reply in its Slack thread."
+        }
         return nil
     }
 
