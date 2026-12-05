@@ -24,7 +24,7 @@ function store() {
   return new ScheduleStore(mkdtempSync(join(tmpdir(), "sched-")));
 }
 
-const base = { channelId: "C1", prompt: "check the backups", createdBy: "U1" };
+const base = { title: "Backup check", channelId: "C1", prompt: "check the backups", createdBy: "U1" };
 
 test("creates a recurring schedule and reports its next run", () => {
   const s = store();
@@ -218,6 +218,7 @@ test("a schedule honours its own timezone", () => {
 
 const catchUpTask: ScheduledTask = {
   id: "catchup",
+  title: "Backup check",
   channelId: "C1",
   prompt: "check the backups",
   cron: "0 8 * * *",

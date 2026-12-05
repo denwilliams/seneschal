@@ -4,6 +4,7 @@ import {
   ScheduleError,
   describeSchedule,
   nextRunOf,
+  normalizeScheduleTitle,
   type ScheduledTask,
   type ScheduledThread,
   type UpdateScheduleInput,
@@ -22,6 +23,7 @@ import {
 export interface ScheduleService {
   create(input: {
     channelId: string;
+    title: string;
     prompt: string;
     cron?: string;
     runAt?: string;
@@ -55,6 +57,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
     label: "Schedule task",
     description:
       "Schedule work to run later in this channel, either once or on a repeating schedule. " +
+      "Supply a short single-line title for display, separate from the execution prompt. " +
       "The prompt is what you will be asked to do when it fires, so write it as a standalone " +
       "instruction. By default the task starts a new channel post; for one-shot check-backs " +
       "from the current Slack thread, pass in_thread: true. Use quiet: true for polling tasks " +
@@ -62,6 +65,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
       "after the harness was offline for a scheduled time, use run_if_missed: true. Use this when someone asks for " +
       "a reminder, a recurring check, or a follow-up.",
     parameters: Type.Object({
+      title: Type.String({ description: "Required display title: 1–80 Unicode code points, single line, no control characters. Surrounding spaces are trimmed." }),
       prompt: Type.String({
         description:
           "What to do when this fires, as a complete standalone instruction. E.g. 'Check whether the backup ran last night and report the result.'",
@@ -105,6 +109,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
     execute: async (
       _id,
       params: {
+        title: string;
         prompt: string;
         cron?: string;
         runAt?: string;
@@ -132,6 +137,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
         }
         const task = ctx.service.create({
           channelId: ctx.channelId,
+          title: normalizeScheduleTitle(params.title),
           prompt: params.prompt,
           ...(params.cron ? { cron: params.cron } : {}),
           ...(params.runAt ? { runAt: params.runAt } : {}),
@@ -155,6 +161,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
           ],
           details: {
             id: task.id,
+            title: task.title,
             next: next?.toISOString(),
             quiet: task.quiet === true,
             runIfMissed: task.runIfMissed === true,
@@ -204,6 +211,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
       "Thread-targeted tasks cannot become recurring or quiet. A timezone-only edit does not move a one-shot's absolute time.",
     parameters: Type.Object({
       id: Type.String({ description: "The task id, as shown by list_scheduled_tasks." }),
+      title: Type.Optional(Type.String({ description: "Replacement display title: 1–80 Unicode code points, single line, no control characters." })),
       prompt: Type.Optional(Type.String({ description: "Replacement standalone instructions for the task." })),
       cron: Type.Optional(Type.String({ description: "Replacement recurring cron expression; replaces any one-shot runAt." })),
       runAt: Type.Optional(Type.String({ description: "Replacement one-shot ISO 8601 timestamp; replaces any cron expression." })),
@@ -223,6 +231,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
     }),
     execute: async (_id, params: {
       id: string;
+      title?: string;
       prompt?: string;
       cron?: string;
       runAt?: string;
@@ -231,6 +240,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
       run_if_missed?: boolean;
     }) => {
       const patch: UpdateScheduleInput = {
+        ...(params.title !== undefined ? { title: normalizeScheduleTitle(params.title) } : {}),
         ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
         ...(params.cron !== undefined ? { cron: params.cron } : {}),
         ...(params.runAt !== undefined ? { runAt: params.runAt } : {}),
@@ -239,7 +249,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
         ...(params.run_if_missed !== undefined ? { runIfMissed: params.run_if_missed } : {}),
       };
       if (Object.keys(patch).length === 0) {
-        throw new Error("Provide at least one of `prompt`, `cron`, `runAt`, `timezone`, `quiet`, or `run_if_missed`.");
+        throw new Error("Provide at least one of `title`, `prompt`, `cron`, `runAt`, `timezone`, `quiet`, or `run_if_missed`.");
       }
       try {
         const task = ctx.service.update(ctx.channelId, params.id, patch);
@@ -258,6 +268,7 @@ export function createScheduleTools(ctx: ScheduleToolsContext): ToolDefinition[]
           ],
           details: {
             id: task.id,
+            title: task.title,
             prompt: task.prompt,
             ...(task.cron ? { cron: task.cron } : {}),
             ...(task.runAt ? { runAt: task.runAt } : {}),

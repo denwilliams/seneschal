@@ -129,10 +129,11 @@ export function TasksTab({
                 {t.schedules.map((s) => (
                   <li key={s.id} className="space-y-1 rounded-md border px-3 py-2 text-sm">
                     <div className="flex items-start gap-2">
-                      <span className="min-w-0 flex-1 break-words">{s.prompt || <em className="text-muted-foreground">content hidden</em>}</span>
+                      <span className="min-w-0 flex-1 break-words">{s.title || <em className="text-muted-foreground">content hidden</em>}</span>
                       {s.reminder && <Badge variant="outline">reminder</Badge>}
                       {s.quiet && <Badge variant="outline">quiet</Badge>}
                     </div>
+                    {s.prompt && <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Execution prompt</summary><p className="whitespace-pre-wrap break-words pt-1">{s.prompt}</p></details>}
                     <p className="font-mono text-[11px] text-muted-foreground">{s.heartbeat ? `heartbeat every ${s.heartbeat.intervalMinutes} min (${s.heartbeat.enabled ? "enabled" : "paused"})` : s.cron ?? (s.runAt ? `once at ${clock(s.runAt)}` : "")} · {s.timezone}</p>
                     <p className="text-[11px] text-muted-foreground">next {s.nextRun ? `${clock(s.nextRun)} (${relativeTime(s.nextRun, now)})` : "none"} · last {relativeTime(s.lastRun, now)} · {s.runCount} runs</p>
                     {s.lastError && <p className="text-xs text-destructive">{s.lastError}</p>}

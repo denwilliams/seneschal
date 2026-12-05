@@ -541,6 +541,7 @@ The console is off by default because it shows harness internals that static art
 
 - **Raw YAML** edits the complete persisted file the harness was started with (including `HARNESS_CONFIG` when set), never an arbitrary client-supplied path. Raw text may include **literal secrets already in that file**. Environment references remain references; the API never returns expanded runtime configuration, credential stores or env-file contents. Do not paste resolved credentials into the editor; use existing environment references.
 - **Basic settings** patches the same draft: global model/thinking defaults, existing channels' description, preferences, model/thinking overrides, and shared **connector definitions**. Uncheck **Explicit override** to inherit (or leave description unset). Forms preserve unrelated text, comments and references; a flow map containing an edited field may be reformatted. Shared YAML aliases that would change another field are refused; edit them explicitly in full raw mode.
+- **Default scheduling timezone** edits only `schedules.timezone`, the global fallback for schedules that do not specify a timezone. Unset uses built-in `UTC`; enable **Explicit override** to add/change a runtime-supported timezone (for example `Australia/Sydney`), or uncheck it to remove the override. Basic edits validate this field server-side before patching. Existing tasks and their explicit timezones are not rewritten or retimed; timer changes may require a restart. References such as `${SCHEDULE_TIMEZONE}`, aliases/anchors, flow mappings and unsupported types stay untouched and direct you to Raw YAML; use a block mapping with a literal timezone to enable the control. No other scheduling controls or agent permissions are added.
 - **Connectors** lists the account catalogue and supports adding unique names, editing and confirmed removal. The supported transports are **stdio** (command, argument rows and environment entries) and **HTTP** (URL and header entries). Click **Add environment/header entry** to include a new name/value row in the draft. **Connector YAML** edits only the selected definition, including advanced settings such as `oauth`, `description` and `allowTools`; basic edits never replace those settings. Valid changes follow you between connector form, connector YAML and full-config Raw YAML. Malformed YAML stays available to correct and blocks switching/saving rather than partially applying edits. Definitions do not grant channel access, and removing one never rewrites channel references or private connector definitions. All operations are draft-only until **Validate and save**, using the same loader validation, revision check, backup and reload flow. Other sections remain editable in full raw mode.
 - Switching modes retains edits. Drafts survive navigating within the console but are **memory-only**, not local-storage or server drafts; closing/reloading the browser warns when unsaved changes exist. Copy your draft before reloading the persisted file after a conflict.
 - **Validate** runs the authoritative startup parser, environment expansion, schema and cross-reference checks without writing. **Validate and save** repeats validation, compares the loaded SHA-256 revision, creates a private backup under the running data directory's `config-backups/` (last 30), and atomically replaces the real file while preserving its permissions and any config-path symlink. Operator and agent saves share one queue. A metadata-only audit entry records the save without configuration values.
@@ -2915,7 +2916,13 @@ The agent can schedule its own follow-up work straight from a conversation —
 "remind me Friday", "check the backups every morning", "chase that PR in an
 hour". It has four tools: `schedule_task`, `list_scheduled_tasks`,
 `update_scheduled_task` and `cancel_scheduled_task`, taking either a cron
-expression or a one-off timestamp.
+expression or a one-off timestamp. Creation also requires an explicit `title`, separate
+from the execution `prompt`: 1–80 Unicode code points after trimming surrounding
+spaces, on one line, with no control characters. The same rules apply to title edits.
+Visible automatic announcements show only this title, with formatting/mentions
+and link expansion disabled, never the execution prompt. Quiet tasks stay quiet.
+The authenticated console shows the title and a separately expandable prompt;
+there is no console schedule creation/editing form.
 
 When a task fires, it normally posts a new message in the channel and answers
 in that thread, so each run is its own conversation and everyone can see it.
@@ -2923,7 +2930,7 @@ For one-off “check back here later” work, `schedule_task` also accepts
 `in_thread: true` with `runAt`; that resumes the Slack thread where it was
 created instead of starting a new channel post.
 
-Use `update_scheduled_task` with an existing `id` to edit `prompt`,
+Use `update_scheduled_task` with an existing `id` to edit `title`, `prompt`,
 `cron`, `runAt`, `timezone`, `quiet` or `run_if_missed` in place.
 Omitted settings, attribution, run history and compatible thread targeting stay
 unchanged. Supplying `cron` replaces a one-shot's `runAt`; supplying
@@ -2974,7 +2981,16 @@ The minimum interval exists because an agent asked for "check often" will
 happily reach for `* * * * *`, which on a metered API is an expensive mistake.
 
 Definitions live in `data/channels/<id>/schedules.json`, so they survive
-restarts and can be edited or deleted by hand.
+restarts and can be edited or deleted by hand. On first read, jobs without a
+`title` receive a persisted title from their prompt: collapse whitespace and control
+characters to single spaces, trim, then take at most 80 Unicode code points
+(79 plus `…` when longer). Blank legacy prompts use `Scheduled job`. This only
+adds the missing field: it does not modify prompts, IDs, timing, flags or history,
+and does not itself execute jobs. Later reads/restarts never regenerate an existing
+title, even after prompt edits. Replace a migrated prefix with a meaningful title
+using `update_scheduled_task`. Back up schedule files with normal channel data;
+rolling back code leaves the extra title field harmlessly stored (old code resumes
+its old full-prompt announcement behavior).
 
 ## Models
 

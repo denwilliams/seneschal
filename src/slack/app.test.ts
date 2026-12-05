@@ -375,7 +375,7 @@ test("a scheduled failure before channel resolution is retained in task history"
       async resolveBackgroundChannel() { return { rejected: "not configured" }; },
     };
     const result = await (HarnessApp.prototype as any).runScheduledTask.call(harness, {
-      id: "task-1", channelId: "C1", prompt: "check https://example.test/report?token=secret", createdBy: "U1",
+      id: "task-1", channelId: "C1", title: "Status check", prompt: "check https://example.test/report?token=secret", createdBy: "U1",
     });
     assert.deepEqual(result, { status: "failed", error: "Channel unavailable: not configured." });
     assert.equal(taskStore.all()[0]!.status, "failed");
@@ -476,7 +476,7 @@ test("a visible scheduled Slack-post failure creates exactly one failed record",
       async resolveBackgroundChannel() { return { channel: { ref: { id: "C1" }, schedulesEnabled: true, configKey: "ops", tools: [], envSources: [] } }; },
       async post() { throw new Error("chat.postMessage failed"); },
     };
-    const result = await (HarnessApp.prototype as any).runScheduledTask.call(harness, { id: "task-1", channelId: "C1", prompt: "check CI", createdBy: "U1" });
+    const result = await (HarnessApp.prototype as any).runScheduledTask.call(harness, { id: "task-1", channelId: "C1", title: "Status check", prompt: "check CI", createdBy: "U1" });
     assert.deepEqual(result, { status: "failed", error: "chat.postMessage failed" });
     assert.equal(taskStore.all().length, 1);
     assert.equal(taskStore.all()[0]!.status, "failed");
@@ -497,7 +497,7 @@ test("a visible scheduled task uses its Slack thread key for later continuation"
         return { status: "completed" };
       },
     };
-    await (HarnessApp.prototype as any).runScheduledTask.call(harness, { id: "task-1", channelId: "C1", prompt: "check CI", createdBy: "U1" });
+    await (HarnessApp.prototype as any).runScheduledTask.call(harness, { id: "task-1", channelId: "C1", title: "Status check", prompt: "check CI", createdBy: "U1" });
     assert.equal(taskStore.all()[0]!.threadKey, "123.456");
     assert.equal(taskStore.all()[0]!.status, "waiting");
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -550,7 +550,7 @@ for (const mode of ["visible", "thread", "quiet"] as const) {
         },
       };
       const task = {
-        id: "task-1", channelId: "C1", prompt: "Report today's appointments and tomorrow's.",
+        id: "task-1", channelId: "C1", title: "Status check", prompt: "Report today's appointments and tomorrow's.",
         timezone: "Asia/Kathmandu", createdBy: "U1", createdAt: "2020-01-01T00:00:00Z",
         cron: "0 9 * * *", runIfMissed: true,
         ...(mode === "quiet" ? { quiet: true } : {}),
@@ -1022,5 +1022,45 @@ test("postToChannel tells the model how to fix a bot that is not in the channel"
     await assert.rejects(() => h.post({ target: "C2", allowed: [{ channel: "C2" }] }), /chat:write\.public/);
   } finally {
     h.cleanup();
+  }
+});
+
+test("scheduled announcements contain only the title; execution still receives the prompt, while quiet/thread jobs do not announce", async (t) => {
+  const sessions = mkdtempSync(join(tmpdir(), "announcement-title-"));
+  t.after(() => rmSync(sessions, { recursive: true, force: true }));
+  for (const mode of ["visible", "quiet", "thread"] as const) {
+    const messages: any[] = [];
+    const executions: string[] = [];
+    const client = { chat: {
+      async postMessage(payload: any) { messages.push(payload); return { ts: "123.456" }; },
+      async getPermalink() { return {}; },
+    } };
+    const harness = {
+      app: { client },
+      async resolveBackgroundChannel() { return { channel: { schedulesEnabled: true, tools: [], envSources: [], paths: { sessions } } }; },
+      post: HarnessApp.prototype.post,
+      activityOf() { return undefined; },
+      async scheduledOutputPermalink() { return undefined; },
+      async runAgent(_client: unknown, _channel: unknown, _key: string, _ts: string, _message: unknown, prompt: string) {
+        executions.push(prompt); return { status: "completed" };
+      },
+      async runQuietScheduledTask(_channel: unknown, task: any) { executions.push(task.prompt); return { status: "completed" }; },
+    };
+    const task = { id: "example", channelId: "C1", createdBy: "U1", title: "*Digest* & <@U123> <!channel> <https://example.com|link>",
+      prompt: "SYNTHETIC EXECUTION INSTRUCTIONS THAT MUST NOT BE ANNOUNCED", timezone: "UTC",
+      ...(mode === "quiet" ? { quiet: true } : {}), ...(mode === "thread" ? { thread: { threadKey: "old", threadTs: "123.4" } } : {}),
+    };
+    const result = await (HarnessApp.prototype as any).runScheduledTask.call(harness, task);
+    assert.equal(result.status, "completed", result.error);
+    assert.deepEqual(executions, [task.prompt]);
+    assert.equal(messages.length, mode === "visible" ? 1 : 0);
+    if (mode === "visible") {
+      assert.equal(messages[0].text, "⏰ Scheduled — *Digest* &amp; &lt;@U123&gt; &lt;!channel&gt; &lt;https://example.com|link&gt;");
+      assert.equal(messages[0].mrkdwn, false);
+      assert.equal(messages[0].parse, "none");
+      assert.equal(messages[0].unfurl_links, false);
+      assert.equal(messages[0].unfurl_media, false);
+      assert.ok(!JSON.stringify(messages).includes(task.prompt));
+    }
   }
 });

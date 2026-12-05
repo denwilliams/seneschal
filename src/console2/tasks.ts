@@ -72,7 +72,7 @@ export async function buildTasks(source: Console2Source, channel: ChannelRecord)
   const direct = isDirect(channel);
   const overview = channelOverview(source, channel, 25);
   const schedules: ScheduleView[] = source.schedules.list(channel.id).map((task) => ({
-    id: task.id, prompt: direct ? "" : task.prompt, ...(task.cron ? { cron: task.cron } : {}), ...(task.runAt ? { runAt: task.runAt } : {}),
+    id: task.id, title: direct ? "" : task.title, prompt: direct ? "" : task.prompt, ...(task.cron ? { cron: task.cron } : {}), ...(task.runAt ? { runAt: task.runAt } : {}),
     ...(task.heartbeat ? { heartbeat: { intervalMinutes: task.intervalMinutes!, enabled: task.enabled === true } } : {}),
     timezone: task.timezone, quiet: task.quiet === true, reminder: (task as { reminder?: unknown }).reminder !== undefined,
     ...(nextRunOf(task) ? { nextRun: nextRunOf(task)!.toISOString() } : {}),

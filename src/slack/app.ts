@@ -1756,10 +1756,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     channelId: string;
     text: string;
     threadTs?: string;
+    /** Disable formatting, mentions and link expansion for user-provided display text. */
+    plainText?: boolean;
   }): Promise<{ ts: string; permalink?: string }> {
     const res = await this.app.client.chat.postMessage({
       channel: input.channelId,
-      text: toMrkdwn(input.text),
+      text: input.plainText ? escapeSlack(input.text) : toMrkdwn(input.text),
+      ...(input.plainText ? { mrkdwn: false, parse: "none" as const, unfurl_links: false, unfurl_media: false } : {}),
       ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
     });
     const ts = res.ts as string;
@@ -3308,7 +3311,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         return scheduledRunResult(result, slackOutputUrl);
       }
 
-      const posted = await this.post({ channelId: task.channelId, text: `:alarm_clock: *Scheduled* — ${task.prompt}` });
+      const posted = await this.post({ channelId: task.channelId, text: `⏰ Scheduled — ${task.title}`, plainText: true });
       const threadTs = posted.ts;
       // Replies to a visible scheduled post are the continuation boundary for
       // wait/block tasks, so replace the pre-post synthetic key immediately.
