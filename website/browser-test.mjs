@@ -43,6 +43,9 @@ try {
       const folder = resolve(root, '../docs/screenshots/website');
       await mkdir(folder, { recursive: true });
       await page.screenshot({ path: resolve(folder, `features-${name}.png`) });
+      await page.goto(base + 'features.html#context-compaction');
+      await page.locator('#context-compaction').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: resolve(folder, `compaction-${name}.png`) });
       await page.goto(base + 'features.html#admin');
       await page.locator('#admin').scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(folder, `admin-${name}.png`) });

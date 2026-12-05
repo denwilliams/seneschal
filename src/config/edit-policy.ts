@@ -69,6 +69,7 @@ export const TOP_LEVEL: Record<string, "allow" | { deny: string }> = {
 
 /** Account defaults every channel inherits, the admin channel included. Only the harmless ones. */
 export const DEFAULTS: Record<string, "allow" | { deny: string }> = {
+  compaction: { deny: "sets context retention and summarization spend across every channel" },
   slackProfile: { deny: "profile writes are enabled on individual channels on the host" },
   model: "allow", thinkingLevel: "allow", models: "allow", preferences: "allow", context: "allow", recentConversations: "allow", interactiveComponents: "allow",
   tools: { deny: "would change what every channel can do, the admin channel too" },

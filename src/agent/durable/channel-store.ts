@@ -7,7 +7,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   Harness, createRegistry, defineDoc, defineDocFamily, defineExtension, section,
-  type InputEntry, type Conversation, type ConversationId, type HarnessInspection,
+  type CompactionHooks, type InputEntry, type Conversation, type ConversationId, type HarnessInspection,
   type AnyTask, type Cursor, type TaskId, type ModelRef, type Submission, type ToolRegistration, type UserInput,
 } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -17,6 +17,8 @@ import { digest } from "./identity.ts";
 import { parsePointer, readPath, stateBytes, type StateJson, type StateObject, type StateOp, type StateRead } from "./state.ts";
 import { AppStateDoc, applyStateUpdate, type StateChange, type StateWriter } from "./state-doc.ts";
 import { modelPolicy } from "./model-policy.ts";
+import { compactionSettings, DEFAULT_BACKGROUND_FRACTION, validateBackgroundFraction } from "./compaction-policy.ts";
+import { CompactionAudienceDoc, CompactionAttemptDoc, CompactionNoticeFamily, type CompactionNotice, type CompactionNoticeState } from "./compaction-notices.ts";
 import { emptyDecision, emptyRun, isJobTaskKind, JobDecisionFamily, JobRunFamily, type JobRunData, type JobStarter } from "../../jobs/docs.ts";
 import type { JobDefinition } from "../../jobs/definition.ts";
 import type { JobTask } from "../../jobs/task.ts";
@@ -118,6 +120,8 @@ export interface ChannelStoreOptions {
   /** Dispatching tool registrations; every one is forced to replay "unsafe". */
   tools?: readonly ToolRegistration[];
   thinkingLevel?: ModelThinkingLevel;
+  compactionBackgroundFraction?: number;
+  onCompactionChange?: () => void;
   /** The job task kind to register, so the store can run and resume jobs. Absent: this store has no jobs. */
   jobTask?: JobTask;
   /**
@@ -217,6 +221,7 @@ export class DurableChannelStore {
 
   static async open(opts: ChannelStoreOptions): Promise<DurableChannelStore> {
     if (!opts.channelId) throw new Error("channelId is required");
+    const fraction = validateBackgroundFraction(opts.compactionBackgroundFraction ?? DEFAULT_BACKGROUND_FRACTION);
     const storageDir = resolve(opts.storageDir);
     const workspace = await realpath(opts.workspace);
     await mkdir(storageDir, { recursive: true, mode: 0o700 });
@@ -241,6 +246,28 @@ export class DurableChannelStore {
       });
       const extension = defineExtension({
         name: "slack-channel",
+        hooks: [{ task: "pi.compaction", handlers: {
+          beforeCompact: async (compaction, api, ctx) => {
+            const task = await harness!.getTask(api.taskId, ctx);
+            // After range selection, before summarization: not merely task admission.
+            const declined = await harness!.commit(async tx => {
+              const previous = await tx.doc(CompactionAttemptDoc, api.conversationId);
+              // Don't retry the same prefix without progress. Blocking/overflow safety is exempt;
+              // replay of the SAME task is allowed to finish after recovery.
+              if (!task?.owner && compaction.reason === "threshold" && previous.firstKept === compaction.firstKept && previous.taskId !== api.taskId) return true;
+              previous.firstKept = compaction.firstKept;
+              previous.taskId = api.taskId;
+              const audience = await tx.doc(CompactionAudienceDoc, api.conversationId);
+              if (audience.visible) await tx.doc(CompactionNoticeFamily, String(api.taskId), {
+                taskId: api.taskId, conversationId: api.conversationId, threadTs: audience.threadTs,
+                ts: "", intended: false, rendered: "", done: false,
+              });
+              return false;
+            }, ctx);
+            try { opts.onCompactionChange?.(); } catch { /* presentation cannot fail compaction */ }
+            return declined ? { kind: "decline" as const } : undefined;
+          },
+        } satisfies CompactionHooks }],
         tools,
         sections: [...(opts.sections ?? [])],
         ...(opts.jobTask || opts.runTasks?.length ? { tasks: [...(opts.jobTask ? [opts.jobTask as unknown as AnyTask] : []), ...(opts.runTasks ?? [])] } : {}),
@@ -253,7 +280,8 @@ export class DurableChannelStore {
       storage = await SqliteStorage.open(database);
       harness = await Harness.open(storage, {
         models: policy.models, registry,
-        settings: { extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time" },
+        settings: () => ({ extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time",
+          compaction: compactionSettings(opts.models, opts.allowedModels, fraction) }),
         // No NodeExecutionEnv: file/shell access is supplied only by host-bound tools.
       }, context);
       const boundOpts = {
@@ -544,6 +572,8 @@ export class DurableChannelStore {
             coordinator.key = targetKey;
             (await tx.doc(PostRouteFamily, record.sourceTs, { key: record.sourceKey, continued: true })).continued = true;
             (await tx.doc(DestinationFamily, record.sourceKey, { threadTs: record.rootTs })).threadTs = record.rootTs;
+            // Future compactions of the still-running source follow its visible handoff too.
+            (await tx.doc(CompactionAudienceDoc, source.id)).threadTs = record.rootTs;
             // Recovery must never edit a previously streamed channel message as a thread reply.
             const delivery = await tx.doc(DeliveryFamily, record.sourceRequestId, emptyDelivery(record.sourceRequestId, record.sourceKey));
             if (delivery.state !== "delivered") Object.assign(delivery, { threadTs: record.rootTs, ts: "", partsSent: 0, state: "intended", updatedAt: Date.now() });
@@ -1620,6 +1650,49 @@ export class DurableChannelStore {
     return out.sort((a, b) => JSON.parse(a.messageJson).ts.localeCompare(JSON.parse(b.messageJson).ts, "en", { numeric: true }));
   }
 
+  /** Pending notice identities survive observer loss, turn completion and process restart. */
+  async compactionNotices(): Promise<CompactionNotice[]> {
+    const out: CompactionNotice[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind: "slack.compaction-notice" }, 200, cursor, context);
+      for (const entry of page.items) {
+        if (!entry.key) continue;
+        const doc = await this.harness.snapshot(CompactionNoticeFamily, entry.key, context);
+        if (doc && !doc.done) out.push({ ...doc });
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out;
+  }
+
+  async recordCompactionNotice(taskId: TaskId, change: Partial<Pick<CompactionNotice, "ts" | "intended" | "rendered" | "done">>): Promise<void> {
+    const seed = await this.harness.snapshot(CompactionNoticeFamily, String(taskId), context);
+    if (!seed) throw new Error("Unknown compaction notice");
+    await this.harness.commit(async tx => {
+      const doc = await tx.doc(CompactionNoticeFamily, String(taskId), seed);
+      if (!doc.done) Object.assign(doc, change);
+    }, context);
+  }
+
+  /** Task success alone can mean no summary, or a queued background write. Verify placement too. */
+  async compactionNoticeState(notice: CompactionNotice): Promise<CompactionNoticeState> {
+    const task = await this.harness.getTask(notice.taskId, context);
+    if (!task || task.kind !== "pi.compaction" || task.conversationId !== notice.conversationId) return "unverified";
+    if (task.state.status !== "terminal") return "running";
+    const outcome = task.state.outcome;
+    if (outcome.status === "aborted") return "aborted";
+    if (outcome.status !== "completed") return "failed";
+    const result = outcome.result as { entryId?: number; submissionId?: number };
+    if (result.entryId !== undefined) return "completed";
+    if (result.submissionId !== undefined) {
+      const write = await this.storage.submissionByRequest(notice.conversationId, `compaction:${notice.taskId}`, context);
+      if (!write || write.id !== result.submissionId || write.type !== "write") return "unverified";
+      return write.status === "done" ? "completed" : write.status === "queued" ? "running" : "failed";
+    }
+    return "unchanged";
+  }
+
   async deliveryState(requestId: string): Promise<DeliveryRecord | undefined> {
     const record = await this.harness.snapshot(DeliveryFamily, requestId, context);
     return record && record.updatedAt > 0 ? { ...record } : undefined;
@@ -1633,6 +1706,11 @@ export class DurableChannelStore {
       const record = await tx.doc(DeliveryFamily, requestId, {
         ...emptyDelivery(requestId, threadKey), ...(sourceConversationId ? { sourceConversationId } : {}),
       });
+      if (record.sourceConversationId && change.threadTs !== undefined) {
+        const audience = await tx.doc(CompactionAudienceDoc, record.sourceConversationId);
+        audience.visible = true;
+        audience.threadTs = change.threadTs;
+      }
       // Delivered is terminal: a late or repeated write must never move it backwards.
       if (record.state !== "delivered") Object.assign(record, change);
       else if (change.state === "delivered") Object.assign(record, change);

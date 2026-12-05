@@ -129,6 +129,7 @@ import type { OperatorConfig } from "../config/operator.ts";
 import { appSubagentHost, ensureChannelLabels, factoryRunProblem } from "./factory-wiring.ts";
 import { TaskWorkflowPresence } from "./task-workflow-presence.ts";
 import { FactoryPresence } from "./factory-presence.ts";
+import { CompactionPresence } from "./compaction-presence.ts";
 import { decideFactoryRunClick, FACTORY_CHANGES_VIEW, submitFactoryRunChanges } from "./factory-clicks.ts";
 import { FACTORY_ACTION_PREFIX } from "./factory-render.ts";
 import { appendFactoryAudit, createFactoryRunService, workflowProblem } from "../factory/workflow/service.ts";
@@ -675,6 +676,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   readonly postAs: PostAsService;
   /** Each workflow run's status post and thread in Slack. */
   private readonly factoryPresence: FactoryPresence;
+  private readonly compactionPresence: CompactionPresence;
   private readonly taskWorkflowPresence: TaskWorkflowPresence;
   private readonly consoleMergeApprovals: ConsoleMergeApprovals;
   /** One poll loop per factory channel with issue intake on: new issues get runs, changed issues send updates to theirs. */
@@ -719,7 +721,11 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         // A finished run frees a slot: look for an issue that was queued for one.
         if (isTerminalRun(run.status)) this.intakeLoop?.pollNow(channel.ref.id);
       },
-      gate: async (runtime) => { await this.recoverInterruptedWork(runtime); },
+      onCompactionChange: (channel) => { void this.compactionPresence?.sync(channel.ref.id); },
+      gate: async (runtime) => {
+        if (this.compactionPresence) runtime.disposers.push(this.compactionPresence.watch(runtime.channel.ref.id, runtime.store));
+        await this.recoverInterruptedWork(runtime);
+      },
       onFailed: (channelId) => this.reopenFailedStore(channelId),
     });
     this.registry = new ChannelRegistry(opts.dataDir);
@@ -798,6 +804,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       socketMode: true,
       logLevel: (process.env.SLACK_LOG_LEVEL as any) ?? undefined,
     });
+    this.compactionPresence = new CompactionPresence(this.app.client);
     this.factoryPresence = new FactoryPresence({
       store: (channelId) => this.runtimes.peek(channelId)?.store,
       slack: {
@@ -3276,8 +3283,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
             if (publishingTools.has(event.toolName) && !event.isError) postedDirectly = true;
             if (showTools) stream.setStatus("thinking…", progress);
             break;
+          // Compaction notices have their own persistent lifecycle, separate from this response.
           case "compaction_start":
-            stream.setStatus("summarising earlier conversation…");
             break;
           default:
             break;

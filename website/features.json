@@ -72,6 +72,17 @@
         ]
       },
       {
+        "id": "context-compaction",
+        "title": "Earlier context compaction",
+        "description": "Long conversations summarize around half the selected model’s context window, with a global configurable fraction and conservative small-window fallback. Recent context and original transcripts stay available. One Slack notice shows start and completion or failure in the affected conversation; quiet work stays quiet.",
+        "sources": [
+          "src/agent/durable/compaction-policy.ts",
+          "src/agent/durable/channel-store.ts",
+          "src/slack/compaction-presence.ts",
+          "docs/compaction.md"
+        ]
+      },
+      {
         "id": "dreams",
         "title": "Nightly memory maintenance",
         "description": "The dream pass revisits a channel’s conversations, consolidates repeated facts, captures missed learnings and archives forgotten entries. Journals and run logs make the pass inspectable.",
