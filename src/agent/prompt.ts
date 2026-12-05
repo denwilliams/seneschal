@@ -43,6 +43,7 @@ export function buildSystemPrompt(
     slackChannelLabel: string;
     botUserId: string;
     canPost?: boolean;
+    canRouteThreads?: boolean;
     /** Enables the safe canned-response button tool for this live Slack turn. */
     canUseInteractiveComponents?: boolean;
     canUpload?: boolean;
@@ -435,12 +436,24 @@ export function buildSystemPrompt(
     );
   }
 
+  if (opts.canRouteThreads) {
+    sections.push([
+      "## Channel coordinator and deliberate threads",
+      "",
+      "When the channel's respondToRootMessages setting is enabled, eligible new channel posts are answered in-channel by default. When disabled or absent, eligible posts (such as mentions) are answered in a thread beneath the user's post. Existing thread replies stay in their own conversation; this placement does not broaden eligibility.",
+      "Use `spawn_thread` for separate work: give a short public task summary and a self-contained prompt including relevant findings. Its worker inherits the source history through a complete user-input boundary, not the current pending tool calls. Do not do that work a second time here.",
+      "Use `continue_in_thread` when this current channel discussion should continue beneath its originating user post. Your active work and context stay intact; remaining output goes into that thread. Prior Slack messages are not moved or deleted, and unrelated channel posts can continue independently.",
+      "Neither tool changes permissions, runs a factory workflow, authorizes a merge/deploy, or grants a retry of an existing worker. Use the existing factory and subagent tools and their approval gates for that work. Do not spawn duplicate workers for work a workflow already owns.",
+      "Visible scheduled tasks have their own root and thread; quiet tasks stay quiet. To schedule an explicit in-thread follow-up from the coordinator, first continue the discussion in its thread.",
+    ].join("\n"));
+  }
+
   if (opts.canPost) {
     sections.push(
       [
         "## Replying vs posting",
         "",
-        "Your normal reply goes into the thread you are working in — that is how you answer people.",
+        "Your normal reply goes to the current conversation: in-channel for the channel coordinator, or into its thread for a threaded discussion.",
         "`post_message` publishes a new top-level message to the channel instead, which everyone sees without opening a thread.",
         "- Use `post_message` when the job is to publish something: an announcement, a scheduled update, a summary the channel should see.",
         "- Do not use it to answer the person you are talking to; your reply already reaches them.",
@@ -715,11 +728,11 @@ export function buildSystemPrompt(
         "The channel heartbeat is an opt-in, persistent monitoring loop, independent of ordinary reminders. Its current cadence is in runtime context.",
         "- For requests like ‘keep an eye out for an email from John’, read_heartbeat first, then update_heartbeat to add that watch, preserving all unrelated watches. Change/remove only the requested watch later.",
         "- Replacing the prompt requires expected_prompt with the exact saved text; if it changed, re-read and merge your edit. Omitted interval/enabled settings stay unchanged.",
-        "- Choose an explicit interval_minutes when first configuring it (e.g. 15 or 60); do not enable heartbeats everywhere. enabled:false pauses and retains instructions.",
+        "- Choose an explicit title (1–80 Unicode code points, single line) and interval_minutes when first configuring it (e.g. 15 or 60); do not enable heartbeats everywhere. enabled:false pauses and retains instructions.",
         "- Heartbeats always run quietly. Only explicitly publish a warranted notification; never announce runs or routine completions. Keep checks within this channel’s existing connector access and safety boundaries.",
         "- Use the exact idle prompt ‘nothing to do’ to skip the model. Other short prompts still pay full context/tool costs; actual heartbeat tokens are visible in the web console.",
         "",
-        "You can schedule your own follow-up work in this channel with `schedule_task` — one-shot or recurring.",
+        "You can schedule your own follow-up work in this channel with `schedule_task` — one-shot or recurring. Supply a short single-line title (1–80 Unicode code points) separately from the full execution prompt.",
         "- Use it when someone asks for a reminder, a recurring check, or a follow-up later.",
         "- By default scheduled work starts a new channel post. For a one-shot check-back in this Slack thread, pass `in_thread: true` with `runAt`.",
         "- The prompt you save is what you will be asked to do when it fires. Write it as a complete standalone instruction; include enough context in the prompt, even for in-thread check-backs.",

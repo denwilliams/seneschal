@@ -3,11 +3,11 @@ import { mkdir, realpath } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   Harness, createRegistry, defineDoc, defineDocFamily, defineExtension, section,
-  type InputEntry, type Conversation, type ConversationId, type HarnessInspection,
+  type CompactionHooks, type InputEntry, type Conversation, type ConversationId, type HarnessInspection,
   type AnyTask, type Cursor, type TaskId, type ModelRef, type Submission, type ToolRegistration, type UserInput,
 } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -17,6 +17,8 @@ import { digest } from "./identity.ts";
 import { parsePointer, readPath, stateBytes, type StateJson, type StateObject, type StateOp, type StateRead } from "./state.ts";
 import { AppStateDoc, applyStateUpdate, type StateChange, type StateWriter } from "./state-doc.ts";
 import { modelPolicy } from "./model-policy.ts";
+import { compactionSettings, DEFAULT_BACKGROUND_FRACTION, validateBackgroundFraction } from "./compaction-policy.ts";
+import { CompactionAudienceDoc, CompactionAttemptDoc, CompactionNoticeFamily, type CompactionNotice, type CompactionNoticeState } from "./compaction-notices.ts";
 import { emptyDecision, emptyRun, isJobTaskKind, JobDecisionFamily, JobRunFamily, type JobRunData, type JobStarter } from "../../jobs/docs.ts";
 import type { JobDefinition } from "../../jobs/definition.ts";
 import type { JobTask } from "../../jobs/task.ts";
@@ -34,6 +36,7 @@ import {
 } from "../../factory/workflow/intake-docs.ts";
 import { TaskWorkflowFamily, type TaskWorkflow } from "../../tasks/workflow.ts";
 import { logger } from "../../util/log.ts";
+import { CoordinatorDoc, PostRouteFamily, ReplyPostFamily, ReplyInputFamily, TurnOriginFamily, DestinationFamily, ThreadTransitionFamily, isCoordinatorKey, type PostRoute, type ReplyInput, type ThreadTransition } from "./thread-routing-docs.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -66,6 +69,8 @@ const ThreadFamily = defineDocFamily<
 export type DeliveryState = "intended" | "sent" | "delivered";
 export type DeliveryRecord = {
   requestId: string; threadKey: string;
+  /** Captured once with intent, before sending. A thread key can later point at a reset conversation. */
+  sourceConversationId?: ConversationId;
   /** Where in Slack the reply goes (differs from the thread key for a visible scheduled run). */
   threadTs: string; state: DeliveryState;
   /** Slack ts of the reply message once it exists. */
@@ -115,6 +120,8 @@ export interface ChannelStoreOptions {
   /** Dispatching tool registrations; every one is forced to replay "unsafe". */
   tools?: readonly ToolRegistration[];
   thinkingLevel?: ModelThinkingLevel;
+  compactionBackgroundFraction?: number;
+  onCompactionChange?: () => void;
   /** The job task kind to register, so the store can run and resume jobs. Absent: this store has no jobs. */
   jobTask?: JobTask;
   /**
@@ -214,6 +221,7 @@ export class DurableChannelStore {
 
   static async open(opts: ChannelStoreOptions): Promise<DurableChannelStore> {
     if (!opts.channelId) throw new Error("channelId is required");
+    const fraction = validateBackgroundFraction(opts.compactionBackgroundFraction ?? DEFAULT_BACKGROUND_FRACTION);
     const storageDir = resolve(opts.storageDir);
     const workspace = await realpath(opts.workspace);
     await mkdir(storageDir, { recursive: true, mode: 0o700 });
@@ -238,6 +246,28 @@ export class DurableChannelStore {
       });
       const extension = defineExtension({
         name: "slack-channel",
+        hooks: [{ task: "pi.compaction", handlers: {
+          beforeCompact: async (compaction, api, ctx) => {
+            const task = await harness!.getTask(api.taskId, ctx);
+            // After range selection, before summarization: not merely task admission.
+            const declined = await harness!.commit(async tx => {
+              const previous = await tx.doc(CompactionAttemptDoc, api.conversationId);
+              // Don't retry the same prefix without progress. Blocking/overflow safety is exempt;
+              // replay of the SAME task is allowed to finish after recovery.
+              if (!task?.owner && compaction.reason === "threshold" && previous.firstKept === compaction.firstKept && previous.taskId !== api.taskId) return true;
+              previous.firstKept = compaction.firstKept;
+              previous.taskId = api.taskId;
+              const audience = await tx.doc(CompactionAudienceDoc, api.conversationId);
+              if (audience.visible) await tx.doc(CompactionNoticeFamily, String(api.taskId), {
+                taskId: api.taskId, conversationId: api.conversationId, threadTs: audience.threadTs,
+                ts: "", intended: false, rendered: "", done: false,
+              });
+              return false;
+            }, ctx);
+            try { opts.onCompactionChange?.(); } catch { /* presentation cannot fail compaction */ }
+            return declined ? { kind: "decline" as const } : undefined;
+          },
+        } satisfies CompactionHooks }],
         tools,
         sections: [...(opts.sections ?? [])],
         ...(opts.jobTask || opts.runTasks?.length ? { tasks: [...(opts.jobTask ? [opts.jobTask as unknown as AnyTask] : []), ...(opts.runTasks ?? [])] } : {}),
@@ -250,7 +280,8 @@ export class DurableChannelStore {
       storage = await SqliteStorage.open(database);
       harness = await Harness.open(storage, {
         models: policy.models, registry,
-        settings: { extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time" },
+        settings: () => ({ extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time",
+          compaction: compactionSettings(opts.models, opts.allowedModels, fraction) }),
         // No NodeExecutionEnv: file/shell access is supplied only by host-bound tools.
       }, context);
       const boundOpts = {
@@ -369,6 +400,215 @@ export class DurableChannelStore {
     })().finally(() => this.forking.delete(threadKey));
     this.forking.set(threadKey, created);
     return created;
+  }
+
+  /** Existing source routes win over a changed default, including on event replay. */
+  async incomingThreadKey(sourceTs: string, threadTs?: string, defaultThreaded = false): Promise<string> {
+    const post = await this.harness.snapshot(PostRouteFamily, threadTs || sourceTs, context);
+    if (threadTs) {
+      const reply = await this.harness.snapshot(ReplyPostFamily, threadTs, context);
+      if (reply) {
+        if (!(await this.hasThread(threadTs))) await this.forkReplyThread({ ...reply, continued: false }, threadTs, reply.conversationId);
+        return threadTs;
+      }
+      if (post?.continued) return post.key;
+      // A person can deliberately open a thread beneath an ordinary coordinator post too.
+      if (post && !(await this.hasThread(threadTs))) await this.forkReplyThread(post, threadTs);
+      return threadTs;
+    }
+    if (post) return post.key;
+    if (defaultThreaded) {
+      // Select before starting work or emitting Slack output. The source post is already
+      // the root: no transition, coordinator handoff, or rerun is needed. `continued`
+      // makes subsequent replies use this same independent conversation after restart.
+      return this.harness.commit(async (tx) => (await tx.doc(PostRouteFamily, sourceTs, {
+        key: sourceTs, continued: true,
+      })).key, context);
+    }
+    return (await this.harness.snapshot(CoordinatorDoc, context))?.key ?? "coordinator";
+  }
+
+  async coordinatorPostOrigin(rootTs: string): Promise<{ key: string; userId: string; requestId: string } | undefined> {
+    const post = await this.harness.snapshot(PostRouteFamily, rootTs, context);
+    if (!post || post.continued) return undefined;
+    const origin = await this.harness.snapshot(TurnOriginFamily, post.key, context);
+    return origin?.sourceTs === rootTs ? { key: post.key, userId: origin.userId, requestId: origin.requestId } : undefined;
+  }
+
+  private async forkReplyThread(post: PostRoute, targetKey: string, sourceId?: ConversationId): Promise<void> {
+    const source = sourceId ? await this.harness.conversation(sourceId, context) : await this.conversation(post.key, false);
+    if (!source) throw new Error("Reply source conversation is missing");
+    let requestId = post.requestId;
+    if (sourceId && requestId) {
+      // A streaming response is already a valid anchor. Wait for committed source context, never
+      // copy its pending tool calls/tasks or submit its work again. Later coordinator turns are excluded.
+      const originalId = requestId;
+      for (;;) {
+        await this.awaitRequest(source.id, requestId);
+        const receipt = await this.harness.snapshot(RequestDoc, source.id, originalId, context);
+        const lastId = receipt?.steeringIds?.at(-1) ?? originalId;
+        if (lastId === requestId) break;
+        requestId = lastId;
+      }
+    }
+    // A reply to an older post must not inherit unrelated coordinator turns admitted since then.
+    const request = requestId ? await this.storage.submissionByRequest(source.id, requestId, context) : undefined;
+    const view = post.requestId ? undefined : await source.context(context);
+    const boundary = request?.type === "input"
+      ? request.answer ?? request.entry
+      : view?.entries.slice().reverse().find((entry) => entry.model?.some((message) => message.role === "user"))?.id;
+    if (boundary === undefined) throw new Error("No safe reply context boundary");
+    try {
+      await source.fork(boundary, {
+        ownership: { kind: "ownerless" },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        init: async (tx, conversationId) => {
+          const thread = await tx.doc(ThreadFamily, targetKey, {
+            conversationId, forkedFromEntry: boundary, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
+          });
+          if (thread.conversationId !== conversationId) throw new Error("THREAD_EXISTS");
+          const route = await tx.doc(RouteDoc, conversationId);
+          route.kind = "thread"; route.threadKey = targetKey;
+        },
+      }, context);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "THREAD_EXISTS") throw error;
+    }
+  }
+
+  async threadDestination(key: string): Promise<string> {
+    return (await this.harness.snapshot(DestinationFamily, key, context))?.threadTs ?? (isCoordinatorKey(key) ? "" : key);
+  }
+
+  /** Called at FIFO admission, not arrival: a preceding handoff may have rotated the coordinator. */
+  async recordTurnOrigin(key: string, input: { sourceTs: string; requestId: string; userId: string; threadTs: string }): Promise<string> {
+    if (!input.threadTs) {
+      const current = await this.incomingThreadKey(input.sourceTs);
+      if (current !== key) return current;
+    }
+    const conversation = await this.conversation(key);
+    // Native submission/delivery deduplication happens later. A previously admitted
+    // request must not replace a newer turn's origin or pre-request fork boundary.
+    const receipt = await this.harness.snapshot(RequestDoc, conversation.id, input.requestId, context);
+    if (receipt?.admitted) return key;
+    const tail = (await conversation.entries({}, 1, undefined, context)).items[0];
+    if (!tail) throw new Error("Conversation has no fork boundary");
+    return this.harness.commit(async (tx) => {
+      if (!input.threadTs) {
+        const coordinator = await tx.doc(CoordinatorDoc);
+        const post = await tx.doc(PostRouteFamily, input.sourceTs, { key: coordinator.key, continued: false, requestId: input.requestId });
+        if (post.key !== key) return post.key;
+      }
+      const origin = await tx.doc(TurnOriginFamily, key, { ...input, boundary: tail.id });
+      // A redelivery must retain the original pre-request boundary.
+      if (origin.requestId !== input.requestId) Object.assign(origin, input, { boundary: tail.id });
+      return key;
+    }, context);
+  }
+
+  async threadTransition(id: string): Promise<ThreadTransition | undefined> {
+    const value = await this.harness.snapshot(ThreadTransitionFamily, id, context);
+    return value ? { ...value } : undefined;
+  }
+
+  /** Persist the outbox before any Slack effect. Forks inherit history, never running tool tasks. */
+  async intendThreadTransition(input: { requestId?: string; id: string; kind: "spawn" | "continue"; sourceKey: string; userId: string; summary: string; prompt: string }): Promise<ThreadTransition> {
+    const origin = await this.harness.snapshot(TurnOriginFamily, input.sourceKey, context);
+    if (!origin || origin.userId !== input.userId) throw new Error("No interactive Slack turn owns this transition");
+    if (input.requestId && origin.requestId !== input.requestId) throw new Error("SOURCE_TURN_CHANGED");
+    // Equivalent calls in the same request share one receipt, even when admitted concurrently with different tool IDs.
+    const id = `${input.kind}:${digest(JSON.stringify([origin.requestId, input.kind === "spawn" ? input.summary : "", input.kind === "spawn" ? input.prompt : ""]))}`;
+    const prior = await this.threadTransition(id);
+    if (prior) return prior;
+    if (input.kind === "continue" && (!isCoordinatorKey(input.sourceKey) || origin.threadTs)) {
+      throw new Error("continue_in_thread is only available for a channel coordinator post");
+    }
+    const source = await this.conversation(input.sourceKey, false);
+    // The last user entry is a complete context boundary, before the current assistant's pending tool calls.
+    const view = await source.context(context);
+    const forkAt = [...view.entries].reverse().find((entry) => entry.model?.some((message) => message.role === "user"))?.id;
+    if (!forkAt) throw new Error("No safe source context boundary");
+    const record: ThreadTransition = {
+      id, kind: input.kind, sourceKey: input.sourceKey, userId: input.userId, summary: input.summary, prompt: input.prompt,
+      sourceTs: origin.sourceTs, sourceRequestId: origin.requestId, boundary: origin.boundary, forkAt,
+      rootTs: input.kind === "continue" ? origin.sourceTs : "", rootAttempted: false, childKey: "", state: "intended",
+    };
+    return this.harness.commit(async (tx) => ({ ...await tx.doc(ThreadTransitionFamily, id, record) }), context);
+  }
+
+  async recordRootAttempt(id: string): Promise<void> {
+    const existing = await this.threadTransition(id);
+    if (!existing) throw new Error("Unknown thread transition");
+    await this.harness.commit(async (tx) => {
+      (await tx.doc(ThreadTransitionFamily, id, existing)).rootAttempted = true;
+    }, context);
+  }
+
+  async recordThreadRoot(id: string, rootTs: string): Promise<void> {
+    const existing = await this.threadTransition(id);
+    if (!existing) throw new Error("Unknown thread transition");
+    await this.harness.commit(async (tx) => {
+      const record = await tx.doc(ThreadTransitionFamily, id, existing);
+      if (record.rootTs && record.rootTs !== rootTs) throw new Error("Thread root changed");
+      record.rootTs = rootTs;
+    }, context);
+  }
+
+  /** Atomically register a native fork and publish its route. No worker exists before the root does. */
+  async completeThreadTransition(id: string): Promise<ThreadTransition> {
+    const record = await this.threadTransition(id);
+    if (!record?.rootTs) throw new Error("Thread root has not been confirmed");
+    if (record.state === "ready") return record;
+    const source = await this.conversation(record.sourceKey, false);
+    const targetKey = record.kind === "spawn" ? record.rootTs : `coordinator-${digest(id).slice(0, 24)}`;
+    const at = record.kind === "spawn" ? record.forkAt : record.boundary;
+    try {
+      await source.fork(at as never, {
+        ownership: { kind: "ownerless" },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        init: async (tx, conversationId) => {
+          const transition = await tx.doc(ThreadTransitionFamily, id, record);
+          if (transition.state === "ready") throw new Error("TRANSITION_EXISTS");
+          const thread = await tx.doc(ThreadFamily, targetKey, {
+            conversationId, forkedFromEntry: at, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
+          });
+          if (thread.conversationId !== conversationId) throw new Error("Thread key already occupied");
+          const route = await tx.doc(RouteDoc, conversationId);
+          route.kind = "thread"; route.threadKey = targetKey;
+          if (record.kind === "continue") {
+            const coordinator = await tx.doc(CoordinatorDoc);
+            if (coordinator.key !== record.sourceKey) throw new Error("Coordinator already handed off");
+            coordinator.key = targetKey;
+            (await tx.doc(PostRouteFamily, record.sourceTs, { key: record.sourceKey, continued: true })).continued = true;
+            (await tx.doc(DestinationFamily, record.sourceKey, { threadTs: record.rootTs })).threadTs = record.rootTs;
+            // Future compactions of the still-running source follow its visible handoff too.
+            (await tx.doc(CompactionAudienceDoc, source.id)).threadTs = record.rootTs;
+            // Recovery must never edit a previously streamed channel message as a thread reply.
+            const delivery = await tx.doc(DeliveryFamily, record.sourceRequestId, emptyDelivery(record.sourceRequestId, record.sourceKey));
+            if (delivery.state !== "delivered") Object.assign(delivery, { threadTs: record.rootTs, ts: "", partsSent: 0, state: "intended", updatedAt: Date.now() });
+          }
+          transition.childKey = record.kind === "spawn" ? targetKey : record.sourceKey;
+          transition.state = "ready";
+        },
+      }, context);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "TRANSITION_EXISTS") throw error;
+    }
+    return (await this.threadTransition(id))!;
+  }
+
+  async threadTransitions(): Promise<ThreadTransition[]> {
+    const out: ThreadTransition[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind: "slack.thread-transition" }, 200, cursor, context);
+      for (const doc of page.items) if (doc.key) {
+        const value = await this.threadTransition(doc.key);
+        if (value) out.push(value);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out;
   }
 
   /** The conversation behind a thread, forking from the trunk first if `create`. */
@@ -1137,13 +1377,14 @@ export class DurableChannelStore {
    * Record where a run shows in Slack. Written from outside the task, in its own commit, and only these fields: the task's own
    * writes never touch `slack`, so the two cannot overwrite each other. `event` is appended to the keys already said.
    */
-  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; decision?: RunSlack["decision"] }): Promise<void> {
+  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }): Promise<void> {
     await this.harness.commit(async (tx) => {
       const run = (await tx.doc(FactoryRunFamily, runId, emptyFactoryRun(runId))) as unknown as FactoryRunData;
       const slack = { ...emptyRunSlack(), ...(run.slack ?? {}) };
       if (change.channel !== undefined) slack.channel = change.channel;
       if (change.ts !== undefined) slack.ts = change.ts;
       if (change.posts !== undefined) slack.posts = change.posts;
+      if (change.pin !== undefined) slack.pin = change.pin && { ...change.pin };
       if (change.decision !== undefined) slack.decision = { ...change.decision };
       if (change.event !== undefined && !slack.events.includes(change.event)) slack.events = [...slack.events, change.event].slice(-MAX_RUN_SLACK_EVENTS);
       run.slack = slack;
@@ -1369,15 +1610,117 @@ export class DurableChannelStore {
     return marked ? this.harness.abortTask(live.taskId, context) : "terminal";
   }
 
+  /** Register every ordinary channel response part, including replacements and reconciled sends.
+   * Only a persisted top-level coordinator delivery can grant this routing eligibility.
+   */
+  async recordReplyPost(requestId: string, ts: string): Promise<boolean> {
+    const delivery = await this.deliveryState(requestId);
+    if (!delivery || delivery.threadTs !== "" || !isCoordinatorKey(delivery.threadKey) || !requestId.startsWith("slack:")) return false;
+    // Never resolve the mutable thread mapping here: Slack may reveal an uncertain part only
+    // after !reset. Older/unattributed deliveries fail closed instead of borrowing current context.
+    const conversationId = delivery.sourceConversationId;
+    if (!conversationId) return false;
+    await this.harness.commit(async (tx) => {
+      const post = await tx.doc(ReplyPostFamily, ts, { key: delivery.threadKey, requestId, conversationId });
+      if (post.key !== delivery.threadKey || post.requestId !== requestId || post.conversationId !== conversationId) throw new Error("Reply post provenance changed");
+    }, context);
+    return true;
+  }
+
+  async hasReplyPost(ts: string): Promise<boolean> {
+    return !!(await this.harness.snapshot(ReplyPostFamily, ts, context));
+  }
+
+  async retainReplyInput(requestId: string, messageJson: string): Promise<ReplyInput> {
+    return this.harness.commit(async (tx) => ({ ...await tx.doc(ReplyInputFamily, requestId, { requestId, messageJson, done: false }) }), context);
+  }
+
+  async completeReplyInput(requestId: string): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const input = await tx.doc(ReplyInputFamily, requestId, { requestId, messageJson: "", done: true });
+      input.done = true;
+      input.messageJson = "";
+    }, context);
+  }
+
+  async pendingReplyInputs(): Promise<ReplyInput[]> {
+    const out: ReplyInput[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments(
+        { scope: { kind: "session" }, at: "current", kind: "slack.reply-input" }, 200, cursor, context,
+      );
+      for (const record of page.items) {
+        if (!record.key) continue;
+        const input = await this.harness.snapshot(ReplyInputFamily, record.key, context);
+        if (input && !input.done) out.push({ ...input });
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out.sort((a, b) => JSON.parse(a.messageJson).ts.localeCompare(JSON.parse(b.messageJson).ts, "en", { numeric: true }));
+  }
+
+  /** Pending notice identities survive observer loss, turn completion and process restart. */
+  async compactionNotices(): Promise<CompactionNotice[]> {
+    const out: CompactionNotice[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind: "slack.compaction-notice" }, 200, cursor, context);
+      for (const entry of page.items) {
+        if (!entry.key) continue;
+        const doc = await this.harness.snapshot(CompactionNoticeFamily, entry.key, context);
+        if (doc && !doc.done) out.push({ ...doc });
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out;
+  }
+
+  async recordCompactionNotice(taskId: TaskId, change: Partial<Pick<CompactionNotice, "ts" | "intended" | "rendered" | "done">>): Promise<void> {
+    const seed = await this.harness.snapshot(CompactionNoticeFamily, String(taskId), context);
+    if (!seed) throw new Error("Unknown compaction notice");
+    await this.harness.commit(async tx => {
+      const doc = await tx.doc(CompactionNoticeFamily, String(taskId), seed);
+      if (!doc.done) Object.assign(doc, change);
+    }, context);
+  }
+
+  /** Task success alone can mean no summary, or a queued background write. Verify placement too. */
+  async compactionNoticeState(notice: CompactionNotice): Promise<CompactionNoticeState> {
+    const task = await this.harness.getTask(notice.taskId, context);
+    if (!task || task.kind !== "pi.compaction" || task.conversationId !== notice.conversationId) return "unverified";
+    if (task.state.status !== "terminal") return "running";
+    const outcome = task.state.outcome;
+    if (outcome.status === "aborted") return "aborted";
+    if (outcome.status !== "completed") return "failed";
+    const result = outcome.result as { entryId?: number; submissionId?: number };
+    if (result.entryId !== undefined) return "completed";
+    if (result.submissionId !== undefined) {
+      const write = await this.storage.submissionByRequest(notice.conversationId, `compaction:${notice.taskId}`, context);
+      if (!write || write.id !== result.submissionId || write.type !== "write") return "unverified";
+      return write.status === "done" ? "completed" : write.status === "queued" ? "running" : "failed";
+    }
+    return "unchanged";
+  }
+
   async deliveryState(requestId: string): Promise<DeliveryRecord | undefined> {
     const record = await this.harness.snapshot(DeliveryFamily, requestId, context);
     return record && record.updatedAt > 0 ? { ...record } : undefined;
   }
 
   /** Update one delivery record. The record is created (as `intended`) on first use. */
-  async recordDelivery(requestId: string, threadKey: string, change: Partial<Omit<DeliveryRecord, "requestId" | "threadKey">>): Promise<DeliveryRecord> {
+  async recordDelivery(requestId: string, threadKey: string, change: Partial<Omit<DeliveryRecord, "requestId" | "threadKey" | "sourceConversationId">>): Promise<DeliveryRecord> {
+    const sourceConversationId = await this.threadId(threadKey);
     return this.harness.commit(async (tx) => {
-      const record = await tx.doc(DeliveryFamily, requestId, emptyDelivery(requestId, threadKey));
+      // Seed only: later writes, including retries after reset, cannot reattribute this delivery.
+      const record = await tx.doc(DeliveryFamily, requestId, {
+        ...emptyDelivery(requestId, threadKey), ...(sourceConversationId ? { sourceConversationId } : {}),
+      });
+      if (record.sourceConversationId && change.threadTs !== undefined) {
+        const audience = await tx.doc(CompactionAudienceDoc, record.sourceConversationId);
+        audience.visible = true;
+        audience.threadTs = change.threadTs;
+      }
       // Delivered is terminal: a late or repeated write must never move it backwards.
       if (record.state !== "delivered") Object.assign(record, change);
       else if (change.state === "delivered") Object.assign(record, change);

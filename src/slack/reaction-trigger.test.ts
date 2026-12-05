@@ -33,6 +33,14 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}) {
     config, opts: { dataDir }, registry: new ChannelRegistry(dataDir), channelNames: new Map(),
     botUserId: "UBOT", dreamer: { register() {} },
     runAgent: async (...args: any[]) => { calls.push(args); },
+    // Event/auth tests stop at dispatch; persistent routing is exercised by coordinator.test.ts.
+    runtimes: { acquire: async () => ({ release() {}, runtime: { store: {
+      hasReplyPost: async () => false,
+      hasThread: async () => true,
+      coordinatorPostOrigin: async () => undefined,
+      incomingThreadKey: async (_sourceTs: string, threadTs?: string) => threadTs ?? "coordinator",
+      threadDestination: async (key: string) => key === "coordinator" ? "" : key,
+    } } }) },
   });
   return { harness, client, calls, reads, actorReads, target, dataDir, config,
     react: (e = event, id = "Ev1") => harness.handleReaction(client, e, id) };

@@ -52,6 +52,23 @@ test("root-message boolean add, change and removal preserve unrelated YAML exact
   }
 });
 
+test("root-message and scheduling timezone edits coexist in the shared patch allowlist", () => {
+  const changed = patchOperatorConfig(original, [
+    { path, value: true },
+    { path: ["schedules", "timezone"], value: "Europe/London" },
+  ]);
+  const form = inspectOperatorConfig(changed);
+  assert.deepEqual(form.channels[0]!.respondToRootMessages, { basic: true, value: true });
+  assert.equal(form.schedules.timezone, "Europe/London");
+  assert.match(changed, /preferences: \$\{EXAMPLE_PREFERENCES\} # keep reference/);
+  const removed = inspectOperatorConfig(patchOperatorConfig(changed, [
+    { path: ["schedules", "timezone"], remove: true },
+    { path, remove: true },
+  ]));
+  assert.deepEqual(removed.channels[0]!.respondToRootMessages, { basic: true });
+  assert.equal(removed.schedules.present, false);
+});
+
 test("root-message patches and schema reject coercion and unsupported paths", () => {
   for (const value of ["false", "true", 0, 1, null, [], {}, undefined]) {
     assert.throws(() => patchOperatorConfig(original, [{ path, value }]), /requires a boolean/);

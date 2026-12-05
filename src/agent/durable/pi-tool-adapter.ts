@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { enforceJail, type JailConfig } from "../jail.ts";
 
 /**

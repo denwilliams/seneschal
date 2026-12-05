@@ -12,7 +12,7 @@ const limits: ScheduleLimits = {
   defaultTimezone: "UTC",
 };
 
-const base = { channelId: "C1", prompt: "check the backups", createdBy: "U1" };
+const base = { title: "Backup check", channelId: "C1", prompt: "check the backups", createdBy: "U1" };
 
 test("startup runs one missed cron execution when opted in", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "sched-live-"));

@@ -147,6 +147,10 @@ shortcuts:
 
 # Applied to every channel unless the channel overrides them.
 defaults:
+  # Global context-window-relative background compaction target (0 < fraction < 1).
+  # Small/unknown windows keep SDK defaults; blocking/overflow safety is unchanged.
+  compaction:
+    backgroundFraction: 0.5
   # API-key providers: deepseek-v4-pro, openai/gpt-5.4, anthropic/claude-opus-5
   # Subscription providers (see authPath above): openai-codex/gpt-6-luna,
   #   github-copilot/claude-sonnet-5

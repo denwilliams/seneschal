@@ -3,7 +3,7 @@
 Self-hosted AI agents for Slack: one agent per channel, each with its own
 memory, skills and tools.
 
-Mention `@seneschal` in a thread and talk to it like a colleague. Behind that,
+Mention `@seneschal` in a channel and talk to it like a colleague. Behind that,
 every channel gets its own agent with its own workspace, and nothing crosses a
 channel boundary unless the configuration says it should. Seneschal runs on a
 Raspberry Pi or in Docker, keeps its state in plain files, and needs no cloud
@@ -132,6 +132,15 @@ Click *15 min* and it carries on where it stopped. The grant lapses by itself.
 > **you** @seneschal anything waiting on me in the repo?
 > **seneschal** _running `bash`…_
 > Three PRs need your review — #212 (config schema, 2 days), #209 (docs), #204 (dependency bump, CI red on an unrelated flake).
+
+## Context compaction
+
+Long conversations start background summarization around half the selected model's
+context window, retaining recent context and the original transcript. Slack shows
+one start-to-finish notice in the affected conversation; quiet work stays quiet.
+Set `defaults.compaction.backgroundFraction` to tune the global policy. Small or
+unknown windows retain conservative SDK behavior and blocking/overflow protection
+is unchanged. See [compaction policy and notices](docs/compaction.md).
 
 ## Channel-topic usage indicator
 
@@ -320,6 +329,43 @@ The channel agent's tools (offered only to such a channel, never to a subagent):
 | `create_factory_issue` | Files a GitHub issue for a request that has none yet, and optionally starts a run on it. Offered only when the factory turns it on (see below) |
 
 Who may decide is **checked by the harness, not the model**: the speaking Slack user, as the session knows them, must be one of the factory's `approvers` (the repository's own list over the factory's, else the channel's `allowUsers`). An approval is for the commit the reviewer looked at, which the run records; if the pull request has moved, the run goes back to review. A run ends `completed`, `rejected` (a decision not to proceed) or `aborted` (a person stopped it). A stage that fails does **not** end the run: see [When a stage fails](#when-a-stage-fails).
+
+**Pinned factory status posts.** With announcements enabled, the existing run status
+post is automatically pinned while running, waiting for approval/information, or
+awaiting recovery after a failed/interrupted stage. Waiting cards label human
+action explicitly and keep the same authorized controls. Completed, rejected,
+terminal failed and aborted runs lose only their automation-owned pin, not their
+post or thread. A legitimate resume re-pins the same post.
+
+Add **`pins:read` and `pins:write` bot OAuth scopes** in the Slack app's
+**OAuth & Permissions → Bot Token Scopes**, then **Reinstall to Workspace** and
+approve the updated scopes. If reinstall issues a new bot token, update the local
+secret and restart the harness; never commit the token. Invite the bot to each
+intended factory channel yourself if necessary; this feature does not join
+channels or grant approval/merge/deploy permissions. `factory.announce: false`
+does not create status posts or acquire pins; terminal cleanup still retires
+previously owned pins.
+
+Ownership is durable and tied to the status message and Slack pin creator/time.
+Pre-existing pins (even ones made by the bot elsewhere) are never adopted. A
+manually removed/re-pinned status post is left pinned when the replacement pin's
+identity differs. Slack has no atomic conditional pin removal: do not manually
+change a pin concurrently with terminal cleanup. If an add succeeds but its
+result/ownership cannot be recorded (including a crash), reconciliation
+conservatively leaves that pin unmanaged rather than risk removing a manual pin;
+an operator can remove such a leftover pin. Slack pin identities have second-level
+time resolution, so same-creator re-pins in the same second are indistinguishable.
+
+Pin errors never fail factory work. Logs name missing scopes/access checks; no
+extra Slack error posts are made. Each lifecycle reconciliation retries at most
+three times after the initial failure, honors Slack's Retry-After, then waits at
+least five minutes for a later status update (or a process restart). Each pin API
+request times out after 10 seconds and disables SDK retries. Restart catch-up
+reconciles existing active cards and terminal owned pins, in batches of 20,
+without duplicate cards or re-running stages. A
+deleted card follows the existing replacement path and its replacement is pinned.
+To roll back, revert the change and remove any remaining automation pins manually;
+no run execution data or history needs deleting.
 
 **In Slack.** Each run has its own place in the channel, so nobody has to ask the agent where it is:
 
@@ -541,6 +587,7 @@ The console is off by default because it shows harness internals that static art
 
 - **Raw YAML** edits the complete persisted file the harness was started with (including `HARNESS_CONFIG` when set), never an arbitrary client-supplied path. Raw text may include **literal secrets already in that file**. Environment references remain references; the API never returns expanded runtime configuration, credential stores or env-file contents. Do not paste resolved credentials into the editor; use existing environment references.
 - **Basic settings** patches the same draft: global model/thinking defaults, existing channels' description, preferences, model/thinking overrides, and shared **connector definitions**. Uncheck **Explicit override** to inherit (or leave description unset). Forms preserve unrelated text, comments and references; a flow map containing an edited field may be reformatted. Shared YAML aliases that would change another field are refused; edit them explicitly in full raw mode.
+- **Default scheduling timezone** edits only `schedules.timezone`, the global fallback for schedules that do not specify a timezone. Unset uses built-in `UTC`; enable **Explicit override** to add/change a runtime-supported timezone (for example `Australia/Sydney`), or uncheck it to remove the override. Basic edits validate this field server-side before patching. Existing tasks and their explicit timezones are not rewritten or retimed; timer changes may require a restart. References such as `${SCHEDULE_TIMEZONE}`, aliases/anchors, flow mappings and unsupported types stay untouched and direct you to Raw YAML; use a block mapping with a literal timezone to enable the control. No other scheduling controls or agent permissions are added.
 - **Connectors** lists the account catalogue and supports adding unique names, editing and confirmed removal. The supported transports are **stdio** (command, argument rows and environment entries) and **HTTP** (URL and header entries). Click **Add environment/header entry** to include a new name/value row in the draft. **Connector YAML** edits only the selected definition, including advanced settings such as `oauth`, `description` and `allowTools`; basic edits never replace those settings. Valid changes follow you between connector form, connector YAML and full-config Raw YAML. Malformed YAML stays available to correct and blocks switching/saving rather than partially applying edits. Definitions do not grant channel access, and removing one never rewrites channel references or private connector definitions. All operations are draft-only until **Validate and save**, using the same loader validation, revision check, backup and reload flow. Other sections remain editable in full raw mode.
 - Switching modes retains edits. Drafts survive navigating within the console but are **memory-only**, not local-storage or server drafts; closing/reloading the browser warns when unsaved changes exist. Copy your draft before reloading the persisted file after a conflict.
 - **Validate** runs the authoritative startup parser, environment expansion, schema and cross-reference checks without writing. **Validate and save** repeats validation, compares the loaded SHA-256 revision, creates a private backup under the running data directory's `config-backups/` (last 30), and atomically replaces the real file while preserving its permissions and any config-path symlink. Operator and agent saves share one queue. A metadata-only audit entry records the save without configuration values.
@@ -626,11 +673,19 @@ The rules are mechanical — there is no judgement call about whether a message
 | Channel, reply in a thread the bot is already in | Yes, no mention needed |
 | Reaction in a DM, active bot thread, or on a bot message | Yes, as a reaction event |
 | Configured read-trigger reaction on an accessible post | Yes, when explicitly enabled (below) |
+| Channel, unmentioned root post with `respondToRootMessages: true` | Yes |
 | Channel, anything else | Never |
 
-So it stays quiet in normal channel chatter, and you only need to tag it to
-start a conversation. Once it has replied in a thread, keep talking normally.
-Emoji reactions in that conversation are delivered to the agent too.
+Unless root-message responses are enabled for the channel, it stays quiet in
+normal channel chatter and you only need to tag it to start a conversation.
+With `respondToRootMessages: true`, eligible channel posts receive in-channel
+replies from the channel coordinator. With the setting false or absent, eligible
+posts (including mentions) receive replies in a thread beneath your post instead.
+Plain follow-ups in that active thread need no further mention; unmentioned new
+channel posts remain ineligible. Ask it to `spawn_thread` for separate work or,
+from a coordinator discussion, `continue_in_thread` to continue beneath your post.
+Replies inside those threads stay there, without another mention. Emoji reactions in that conversation are delivered too.
+See [the coordinator/thread model](docs/channel-coordinator.md).
 
 ### Ask the assistant to read a post with a reaction
 
@@ -822,29 +877,38 @@ bookkeeping — you can see exactly which threads the bot is in by listing that
 directory. The marker only records *participation*; the conversation itself
 lives in the channel's conversation store (below).
 
-**Each channel has a main conversation, and each thread is a fork of it.** Three
-layers matter here:
+**Each channel has a shared trunk, an in-channel coordinator, and independent
+thread conversations.** These layers matter here:
 
 | | Scope | What it holds |
 |---|---|---|
 | Channel main conversation | the channel's shared context | instructions, one-line digests of what recent threads did |
-| Thread | a fork of the main conversation | what was said in that thread, in order |
+| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies when root-message responses are enabled |
+| Thread | a native fork or a continued coordinator generation | what was said in that thread, in order |
 | Channel | the isolation boundary | memory, skills, connectors, tools, files, model |
 
 Conversations are stored in a per-channel [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable)
-store at `data/channels/<id>/durable/` (SQLite). A thread starts as a *fork* of
-the channel's main conversation at that moment: it sees what the channel knew
-when the thread began (including digests of recent threads), then continues on
-its own. Two threads in `#general` cannot see each other's messages, and
+store at `data/channels/<id>/durable/` (SQLite). A new ordinary thread starts as a
+*fork* of the shared trunk; explicit thread tools and replies beneath coordinator
+posts inherit their source conversation's context instead. Each then continues
+on its own. Two sibling threads cannot see each other's subsequent messages, and
 nothing a thread says is written into the main conversation — only short
 digests are, by the harness. They share that channel's memory, tools and
 workspace. Continuity across threads comes from memory (`remember` / `recall`)
 and those digests, which is why the agent is told to save things worth knowing
 next week rather than chat trivia.
 
-A new top-level mention starts a new thread (a new fork). Replying inside an
-existing thread continues that one, even days later: an idle-evicted
-conversation reloads exactly where it left off. `!reset` re-forks the thread
+With root-message responses enabled, a new top-level mention goes to the channel
+coordinator, not an incidental thread. Otherwise, it opens an independent discussion
+beneath that source user post, forked from the shared trunk. The selected route is
+persisted: config reloads do not redirect streaming responses or replays; new incoming
+roots use the updated default. Existing threads stay in their own conversation.
+`spawn_thread` forks relevant context into separate work under a new
+root; `continue_in_thread` retains the running discussion beneath its source
+post and forks an idle coordinator away, without rerunning the work. A person
+choosing Reply on the current coordinator post also takes that discussion into
+its thread. Replying inside an existing thread continues that one, even days
+later: an idle-evicted conversation reloads exactly where it left off. `!reset` re-forks the thread
 from the main conversation's current tail (the old fork is kept) and leaves
 memory alone.
 
@@ -1650,7 +1714,9 @@ Set `channels.<channel>.slackProfile: { user: U01234567, team: T01234567 }` to e
 
 Replying and posting are different things, and the agent has both:
 
-- Its **reply** goes into the thread it is working in — how it answers people.
+- Its **reply** goes to the current conversation: in-channel for the coordinator
+  when root-message responses are enabled, or into the discussion thread (the
+  default for eligible new channel posts when that setting is false or absent).
 - **`post_message`** publishes a new top-level message to the channel, which
   everyone sees without opening a thread.
 
@@ -2915,7 +2981,13 @@ The agent can schedule its own follow-up work straight from a conversation —
 "remind me Friday", "check the backups every morning", "chase that PR in an
 hour". It has four tools: `schedule_task`, `list_scheduled_tasks`,
 `update_scheduled_task` and `cancel_scheduled_task`, taking either a cron
-expression or a one-off timestamp.
+expression or a one-off timestamp. Creation also requires an explicit `title`, separate
+from the execution `prompt`: 1–80 Unicode code points after trimming surrounding
+spaces, on one line, with no control characters. The same rules apply to title edits.
+Visible automatic announcements show only this title, with formatting/mentions
+and link expansion disabled, never the execution prompt. Quiet tasks stay quiet.
+The authenticated console shows the title and a separately expandable prompt;
+there is no console schedule creation/editing form.
 
 When a task fires, it normally posts a new message in the channel and answers
 in that thread, so each run is its own conversation and everyone can see it.
@@ -2923,7 +2995,7 @@ For one-off “check back here later” work, `schedule_task` also accepts
 `in_thread: true` with `runAt`; that resumes the Slack thread where it was
 created instead of starting a new channel post.
 
-Use `update_scheduled_task` with an existing `id` to edit `prompt`,
+Use `update_scheduled_task` with an existing `id` to edit `title`, `prompt`,
 `cron`, `runAt`, `timezone`, `quiet` or `run_if_missed` in place.
 Omitted settings, attribution, run history and compatible thread targeting stay
 unchanged. Supplying `cron` replaces a one-shot's `runAt`; supplying
@@ -2974,7 +3046,16 @@ The minimum interval exists because an agent asked for "check often" will
 happily reach for `* * * * *`, which on a metered API is an expensive mistake.
 
 Definitions live in `data/channels/<id>/schedules.json`, so they survive
-restarts and can be edited or deleted by hand.
+restarts and can be edited or deleted by hand. On first read, jobs without a
+`title` receive a persisted title from their prompt: collapse whitespace and control
+characters to single spaces, trim, then take at most 80 Unicode code points
+(79 plus `…` when longer). Blank legacy prompts use `Scheduled job`. This only
+adds the missing field: it does not modify prompts, IDs, timing, flags or history,
+and does not itself execute jobs. Later reads/restarts never regenerate an existing
+title, even after prompt edits. Replace a migrated prefix with a meaningful title
+using `update_scheduled_task`. Back up schedule files with normal channel data;
+rolling back code leaves the extra title field harmlessly stored (old code resumes
+its old full-prompt announcement behavior).
 
 ## Models
 

@@ -913,6 +913,7 @@ test("privacy: nothing a direct message said appears in any API response", async
     const memory = (await get(`/console2/api/v1/channels/${f.channelId}/memory`)).json();
     assert.equal(memory.files[0].redacted, true);
     const tasks = (await get(`/console2/api/v1/channels/${f.channelId}/tasks`)).json();
+    assert.equal(tasks.schedules[0].title, "");
     assert.equal(tasks.schedules[0].prompt, "");
     assert.equal(tasks.schedules[0].lastError, "failed", "an error string can carry what was asked");
     assert.ok(tasks.active.every((t: { links?: unknown }) => t.links === undefined), "link labels come from what was asked");
@@ -931,6 +932,9 @@ test("non-DM channels show content, but never tool arguments or results", async 
     assert.ok(!text.includes("output "), "tool results");
     const tools = (await get(`/console2/api/v1/channels/${f.channelId}/tools`)).text;
     assert.ok(!tools.includes(SECRET), "env values never appear");
+    const tasks = (await get(`/console2/api/v1/channels/${f.channelId}/tasks`)).json();
+    assert.equal(tasks.schedules[0].title, `Daily ${SECRET}`);
+    assert.equal(tasks.schedules[0].prompt, `daily ${SECRET}`);
   } finally { await f.server.stop(); }
 });
 

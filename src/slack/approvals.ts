@@ -19,6 +19,7 @@ export interface ApprovalPayload {
   minutes: number;
   requestedBy: string;
   threadTs: string;
+  threadKey?: string;
 }
 
 export function encodePayload(payload: ApprovalPayload): string {
@@ -48,6 +49,7 @@ export interface BuildApprovalOptions {
   reason: string;
   requestedBy: string;
   threadTs: string;
+  threadKey?: string;
   /** Offered durations in minutes; 0 means until revoked. */
   durations: number[];
   approvers: string[];
@@ -86,6 +88,7 @@ export function buildApprovalBlocks(opts: BuildApprovalOptions): KnownBlock[] {
             minutes,
             requestedBy: opts.requestedBy,
             threadTs: opts.threadTs,
+            ...(opts.threadKey ? { threadKey: opts.threadKey } : {}),
           }),
         })),
         {
@@ -99,6 +102,7 @@ export function buildApprovalBlocks(opts: BuildApprovalOptions): KnownBlock[] {
             minutes: 0,
             requestedBy: opts.requestedBy,
             threadTs: opts.threadTs,
+            ...(opts.threadKey ? { threadKey: opts.threadKey } : {}),
           }),
         },
       ],

@@ -293,3 +293,90 @@ test("a later part that reached Slack before the crash (never recorded) is not p
   const posted = s.thread.slice(before).map((m) => (m.metadata as { event_payload: { part: number } } | undefined)?.event_payload.part);
   assert.ok(!posted.includes(1), "part 1 was already in the thread and is not duplicated");
 });
+
+
+test("channel delivery reconciles every history page after an unrecorded send, and never guesses on incomplete history", async (t) => {
+  const s = slack(); const f = await stores(t); const store = await f.open();
+  const requestId = "slack:C1:channel-post";
+  await store.recordDelivery(requestId, "coordinator", { state: "intended", threadTs: "" });
+  const cursors: unknown[] = [];
+  s.client.conversations.history = (async (args: any) => {
+    cursors.push(args.cursor);
+    return args.cursor ? { messages: [{ ts: "old-root-reply", metadata: { event_type: REPLY_EVENT_TYPE, event_payload: { request_id: requestId, part: 0 } } }] }
+      : { messages: [], has_more: true, response_metadata: { next_cursor: "page-two" } };
+  }) as any;
+  const ledger = storeLedger({ store, client: s.client, channel: "C1", threadKey: "coordinator", threadTs: "", requestId });
+  assert.deepEqual(await ledger.begin(), { delivered: false, ts: "old-root-reply", partsSent: 0, fresh: false });
+  assert.deepEqual(cursors, [undefined, "page-two"]);
+  const uncertain = "slack:C1:uncertain-channel-post";
+  await store.recordDelivery(uncertain, "coordinator", { state: "intended", threadTs: "" });
+  s.client.conversations.history = (async () => ({ messages: [], has_more: true })) as any;
+  const stream = new SlackResponseStream({ client: s.client, channel: "C1", threadTs: "", anchorTs: "1.2", ackEmoji: "hourglass" });
+  await stream.open();
+  await assert.rejects(stream.attachLedger(storeLedger({ store, client: s.client, channel: "C1", threadKey: "coordinator", threadTs: "", requestId: uncertain })), /incomplete/);
+  await stream.fail("Must not publish a second message or an error notice while the first send is uncertain");
+  assert.equal(s.thread.length, 0); assert.equal((await store.deliveryState(uncertain))?.state, "intended");
+});
+
+
+test("delivery source identity is immutable through reset, ledger updates, reconciliation and restart", async (t) => {
+  const s = slack(), f = await stores(t); let store = await f.open();
+  const requestId = "slack:C1:immutable";
+  const sourceId = await store.conversationIdFor("coordinator");
+  const ledger = () => storeLedger({ store, client: s.client, channel: "C1", threadTs: "", threadKey: "coordinator", requestId });
+  await ledger().begin();
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, sourceId);
+  await store.resetThread("coordinator");
+  assert.notEqual(await store.conversationIdFor("coordinator"), sourceId);
+  await f.close(store); store = await f.open();
+  const tail = "uncertain-tail";
+  s.thread.push({ ts: tail, text: "Tail", metadata: { event_type: REPLY_EVENT_TYPE, event_payload: { request_id: requestId, part: 1 } } });
+  s.client.conversations.history = (async () => ({ messages: s.thread })) as any;
+  assert.equal(await ledger().findPart(1), tail);
+  await ledger().posted("replacement");
+  await ledger().partSent(2);
+  await ledger().delivered("Answer");
+  // A repeated terminal update also cannot replace source identity.
+  await ledger().delivered("Answer");
+  await f.close(store); store = await f.open();
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, sourceId);
+  assert.equal(await store.hasReplyPost(tail), true);
+  assert.equal(await store.hasReplyPost("replacement"), true);
+});
+
+test("unattributed delivery never borrows a coordinator created later", async (t) => {
+  const f = await stores(t), store = await f.open();
+  const requestId = "slack:C1:unattributed";
+  await store.recordDelivery(requestId, "coordinator", { state: "intended", threadTs: "" });
+  await store.conversationIdFor("coordinator");
+  await store.recordDelivery(requestId, "coordinator", { state: "sent", ts: "unknown-source" });
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, undefined);
+  assert.equal(await store.recordReplyPost(requestId, "unknown-source"), false);
+  assert.equal(await store.hasReplyPost("unknown-source"), false);
+});
+
+test("recovered channel multipart sends register every new and uncertain part as an answer anchor", async (t) => {
+  const s = slack(), f = await stores(t); let store = await f.open();
+  const requestId = "slack:C1:200.1";
+  await store.recordTurnOrigin("coordinator", { sourceTs: "200.1", requestId, userId: "U1", threadTs: "" });
+  // The ledger is used independently of live streams during recovery.
+  (s.client.conversations as any).history = async () => ({ messages: s.thread });
+  const ledger = () => storeLedger({ store, client: s.client, channel: "C1", threadTs: "", threadKey: "coordinator", requestId });
+  const real = ledger();
+  const crashing = { ...real, posted: async (ts: string, part = 0) => {
+    if (part === 1) throw new Error("crash after later part send");
+    return real.posted(ts, part);
+  } };
+  const text = "word ".repeat(2100);
+  await assert.rejects(deliverAnswer({ client: s.client, ledger: crashing, channel: "C1", threadTs: "", text }), /crash after later part send/);
+  assert.equal(s.thread.length, 2);
+  assert.equal(await store.hasReplyPost(s.thread[0]!.ts), true);
+  assert.equal(await store.hasReplyPost(s.thread[1]!.ts), false);
+  await f.close(store); store = await f.open();
+  await deliverAnswer({ client: s.client, ledger: ledger(), channel: "C1", threadTs: "", text });
+  assert.ok(s.thread.length > 2);
+  for (const part of s.thread) assert.equal(await store.hasReplyPost(part.ts), true);
+  const count = s.thread.length;
+  assert.equal(await deliverAnswer({ client: s.client, ledger: ledger(), channel: "C1", threadTs: "", text }), "already-delivered");
+  assert.equal(s.thread.length, count);
+});

@@ -1,3 +1,6 @@
+import { ensureThreadRoot, spawnedRequestId } from "./thread-conversations.ts";
+import { isCoordinatorKey, type ThreadTransition } from "../agent/durable/thread-routing-docs.ts";
+import type { ThreadToolInput } from "../agent/thread-tools.ts";
 import { TurnSteering, steeringText } from "../agent/steering.ts";
 import { isSubagentRunKey } from "../agent/durable/channel-store.ts";
 import { approvalCapabilities } from "../workspace/subagents.ts";
@@ -11,7 +14,7 @@ import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import pkg from "@slack/bolt";
 const { App } = pkg;
-import type { WebClient } from "@slack/web-api";
+import { WebClient } from "@slack/web-api";
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
 import type { ModelRuntime, PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { DelegationTargetConfig, HarnessConfig, PermissionsConfig } from "../config/schema.ts";
@@ -36,7 +39,7 @@ import {
 import { ChannelRuntimes, channelStoreDir, type ChannelRuntime } from "../agent/channel-runtime.ts";
 import { recoverChannel, type RecoveryOutcome } from "../agent/recovery.ts";
 import { storeTranscriptSource } from "../agent/transcripts.ts";
-import { deliverRecoveredRequest, reconcileDeliveries, storeLedger } from "./delivery.ts";
+import { deliverRecoveredRequest, reconcileDeliveries, storeLedger, REPLY_EVENT_TYPE } from "./delivery.ts";
 import { assistantText, type TurnEvent } from "../agent/turn-events.ts";
 import { Scheduler, type ScheduledTaskRunResult } from "./scheduler.ts";
 import { scheduledPrompt, quietScheduledPrompt } from "./scheduled-prompts.ts";
@@ -126,6 +129,7 @@ import type { OperatorConfig } from "../config/operator.ts";
 import { appSubagentHost, ensureChannelLabels, factoryRunProblem } from "./factory-wiring.ts";
 import { TaskWorkflowPresence } from "./task-workflow-presence.ts";
 import { FactoryPresence } from "./factory-presence.ts";
+import { CompactionPresence } from "./compaction-presence.ts";
 import { decideFactoryRunClick, FACTORY_CHANGES_VIEW, submitFactoryRunChanges } from "./factory-clicks.ts";
 import { FACTORY_ACTION_PREFIX } from "./factory-render.ts";
 import { appendFactoryAudit, createFactoryRunService, workflowProblem } from "../factory/workflow/service.ts";
@@ -672,12 +676,19 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   readonly postAs: PostAsService;
   /** Each workflow run's status post and thread in Slack. */
   private readonly factoryPresence: FactoryPresence;
+  private readonly compactionPresence: CompactionPresence;
   private readonly taskWorkflowPresence: TaskWorkflowPresence;
   private readonly consoleMergeApprovals: ConsoleMergeApprovals;
   /** One poll loop per factory channel with issue intake on: new issues get runs, changed issues send updates to theirs. */
   private readonly intakeLoop: IntakeLoop;
   /** Keeps each factory's GitHub labels in existence: at startup, after a reload, and when something fails on a missing one. */
   private readonly factoryLabels = new LabelKeeper({ now: () => Date.now(), audit: (channelId, event, fields) => { const channel = this.channelNow(channelId); if (channel) appendFactoryAudit(channel, event, fields); } });
+  private threadRoutingStopped = false;
+  private threadDestinations = new Map<string, string>();
+  private routingStreams = new Map<string, { stream: SlackResponseStream; requestId: string }>();
+  private threadDispatches = new Set<string>();
+  private coordinatorHandoffs = new Map<string, { promise: Promise<void>; resolve(): void }>();
+
   /** Per conversation, serialize whole responses; incoming Slack follow-ups can steer the owner. */
   private readonly turnQueue = new Map<string, Promise<AgentRunResult>>();
   private turnSteering = new Map<string, ActiveSlackTurn>();
@@ -710,7 +721,11 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         // A finished run frees a slot: look for an issue that was queued for one.
         if (isTerminalRun(run.status)) this.intakeLoop?.pollNow(channel.ref.id);
       },
-      gate: async (runtime) => { await this.recoverInterruptedWork(runtime); },
+      onCompactionChange: (channel) => { void this.compactionPresence?.sync(channel.ref.id); },
+      gate: async (runtime) => {
+        if (this.compactionPresence) runtime.disposers.push(this.compactionPresence.watch(runtime.channel.ref.id, runtime.store));
+        await this.recoverInterruptedWork(runtime);
+      },
       onFailed: (channelId) => this.reopenFailedStore(channelId),
     });
     this.registry = new ChannelRegistry(opts.dataDir);
@@ -789,6 +804,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       socketMode: true,
       logLevel: (process.env.SLACK_LOG_LEVEL as any) ?? undefined,
     });
+    this.compactionPresence = new CompactionPresence(this.app.client);
+    const pinClient = new WebClient(opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 });
     this.factoryPresence = new FactoryPresence({
       store: (channelId) => this.runtimes.peek(channelId)?.store,
       slack: {
@@ -808,6 +825,12 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           await this.app.client.chat.update({ channel, ts, text, blocks: blocks as any, link_names: false, parse: "none" });
         },
         permalink: async ({ channel, ts }) => (await this.app.client.chat.getPermalink({ channel, message_ts: ts })).permalink,
+        // Pin failures must be bounded here, not held in the WebClient's automatic rate-limit/retry queue.
+        listPins: async (channel) => (await pinClient.pins.list({ channel })).items
+          ?.filter((item) => item.type === "message" && item.channel === channel && !!item.message?.ts)
+          .map((item) => ({ ts: item.message!.ts!, by: item.created_by ?? "", at: item.created ?? 0 })) ?? [],
+        addPin: async ({ channel, ts }) => { await pinClient.pins.add({ channel, timestamp: ts }); return { by: this.botUserId }; },
+        removePin: async ({ channel, ts }) => { await pinClient.pins.remove({ channel, timestamp: ts }); },
       },
     });
     this.taskWorkflowPresence = new TaskWorkflowPresence({
@@ -1083,12 +1106,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       if (!m.user || m.user === this.botUserId) return;
       if (this.ignoreOwnPostAsMessage(m)) return;
 
-      // The thread's session directory is the record of participation, so this
-      // survives restarts without any separate bookkeeping.
+      // Participation and persisted ordinary response provenance both survive restart.
+      // Unknown roots require verified bot metadata tied to an existing delivery, never the current turn.
       const isDm = m.channel_type === "im";
       const inActiveThread =
         m.thread_ts !== undefined &&
-        isThreadActive(this.opts.dataDir, m.channel, m.thread_ts);
+        (isThreadActive(this.opts.dataDir, m.channel, m.thread_ts) ||
+          (!isDm && await this.isReplyPost(client, m.channel, m.user, m.thread_ts)));
       const mentionsBot = typeof m.text === "string" && m.text.includes(`<@${this.botUserId}>`);
       const isRootMessage = m.thread_ts === undefined;
       const respondToRootMessages =
@@ -1722,8 +1746,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       logger.debug("could not update the approval message", err);
     }
 
-    if (approve && payload.threadTs) {
-      await this.resumeAfterGrant(client, payload.channelId, payload.threadTs, payload.capability);
+    if (approve && (payload.threadTs || payload.threadKey)) {
+      if (payload.threadKey) await this.resumeAfterGrant(client, payload.channelId, payload.threadTs, payload.capability, payload.threadKey, payload.requestedBy);
+      else await this.resumeAfterGrant(client, payload.channelId, payload.threadTs, payload.capability);
     }
   }
 
@@ -1733,6 +1758,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     channelId: string,
     threadTs: string,
     capability: Capability,
+    threadKey = threadTs,
+    userId = this.botUserId,
   ): Promise<void> {
     const { channel } = await this.resolveBackgroundChannel(channelId);
     if (!channel) return;
@@ -1740,9 +1767,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     await this.runAgent(
       client,
       channel,
+      threadKey,
       threadTs,
-      threadTs,
-      { channelId, userId: this.botUserId, text: "", ts: threadTs },
+      { channelId, userId, text: "", ts: threadTs },
       `${describeCapability(capability)} has just been approved. Continue what you were doing, without asking again.`,
     );
   }
@@ -1756,10 +1783,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     channelId: string;
     text: string;
     threadTs?: string;
+    /** Disable formatting, mentions and link expansion for user-provided display text. */
+    plainText?: boolean;
   }): Promise<{ ts: string; permalink?: string }> {
     const res = await this.app.client.chat.postMessage({
       channel: input.channelId,
-      text: toMrkdwn(input.text),
+      text: input.plainText ? escapeSlack(input.text) : toMrkdwn(input.text),
+      ...(input.plainText ? { mrkdwn: false, parse: "none" as const, unfurl_links: false, unfurl_media: false } : {}),
       ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
     });
     const ts = res.ts as string;
@@ -2267,6 +2297,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     capability: Capability;
     reason: string;
     minutes?: number;
+    userId?: string;
+    threadKey?: string;
+    threadTs?: string;
   }): Promise<void> {
     const permissions = this.permissionsFor(input.channelId);
     const cap = permissions.maxMinutes;
@@ -2277,10 +2310,11 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       // A request for a specific duration puts it first, if it is allowed.
       .sort((a, b) => (a === input.minutes ? -1 : b === input.minutes ? 1 : 0));
 
-    const threadTs = this.pendingThread.get(input.channelId) ?? "";
+    const threadTs = input.threadTs ?? this.pendingThread.get(input.channelId) ?? "";
+    const requestedBy = input.userId ?? this.pendingUser.get(input.channelId) ?? this.botUserId;
     this.timelineOf(input.channelId, input.channelId.startsWith("D")).record({
       kind: "approval.requested", actor: "channel", ...(threadTs ? { threadKey: threadTs } : {}),
-      userId: this.pendingUser.get(input.channelId) ?? this.botUserId,
+      userId: requestedBy,
       title: `Asked for approval: ${describeCapability(input.capability)}`, detail: redactTaskUrls(input.reason),
     });
     const sent = await this.app.client.chat.postMessage({
@@ -2291,8 +2325,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         capability: input.capability,
         channelId: input.channelId,
         reason: input.reason,
-        requestedBy: this.pendingUser.get(input.channelId) ?? this.botUserId,
+        requestedBy,
         threadTs,
+        ...(input.threadKey ? { threadKey: input.threadKey } : {}),
         durations: offered.length > 0 ? offered : [60],
         approvers: permissions.approvers,
       }),
@@ -2391,13 +2426,40 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     });
   }
 
-  private async handle(client: WebClient, msg: IncomingMessage, requestId?: string): Promise<void> {
+  /** Resolve an uncertain send before message eligibility/routing. Metadata alone grants no authority. */
+  private async isReplyPost(client: WebClient, channelId: string, userId: string, rootTs: string): Promise<boolean> {
+    const name = await this.channelName(client, channelId);
+    const { channel, rejected } = resolveChannel(this.config, this.opts.dataDir,
+      { id: channelId, ...(name ? { name } : {}), isDm: false }, this.registry);
+    if (!channel || rejected || (channel.allowUsers && !channel.allowUsers.includes(userId))) return false;
+    return withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+      if (await store.hasReplyPost(rootTs)) return true;
+      if (await store.hasThread(rootTs)) return false;
+      try {
+        const result = await client.conversations.replies({ channel: channelId, ts: rootTs, limit: 1, include_all_metadata: true });
+        const root = result.messages?.find((message) => message.ts === rootTs);
+        const metadata = root?.metadata as { event_type?: string; event_payload?: { request_id?: string } } | undefined;
+        if (root?.user !== this.botUserId || (root.thread_ts && root.thread_ts !== rootTs) || metadata?.event_type !== REPLY_EVENT_TYPE) return false;
+        const requestId = metadata.event_payload?.request_id;
+        return typeof requestId === "string" && await store.recordReplyPost(requestId, rootTs);
+      } catch (error) {
+        logger.warn(`could not resolve reply provenance: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    });
+  }
+
+  private replyInputs?: Map<string, Promise<void>>;
+
+  private async handle(client: WebClient, msg: IncomingMessage, requestId?: string, admittedReply = false): Promise<void> {
     // Capture arrival BEFORE asynchronous channel/history/workflow lookups. A slow lookup
     // must not turn pre-response input into an apparent reaction after completion.
     const arrivalKey = (msg.channelType === "im" || msg.channelId.startsWith("D")) && !msg.threadTs
       ? "dm" : msg.threadTs ?? msg.ts;
-    msg.steeringTarget = this.turnSteering?.get(msg.channelId + ":" + arrivalKey);
-    msg.arrivalRecorded = true;
+    if (!admittedReply) {
+      msg.steeringTarget = this.turnSteering?.get(msg.channelId + ":" + arrivalKey);
+      msg.arrivalRecorded = true;
+    }
     if (msg.files?.length) {
       logger.debug(
         `message in ${msg.channelId} has ${msg.files.length} attachment(s): ` +
@@ -2424,12 +2486,48 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       return;
     }
 
+    // Persist the input BEFORE waiting on a streaming source. Recovery re-enters here under
+    // current policies; stable Slack request IDs and the delivery ledger make replay harmless.
+    const replyPost = !isDm && msg.threadTs && await this.isReplyPost(client, msg.channelId, msg.userId, msg.threadTs);
+    if (replyPost && !admittedReply) {
+      const id = requestId ?? `slack:${channel.ref.id}:${msg.ts}`;
+      const { steeringTarget: _owner, ...input } = msg;
+      const retained = await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) =>
+        store.retainReplyInput(id, JSON.stringify(input)));
+      if (retained.done) return;
+      this.replyInputs ??= new Map();
+      const active = this.replyInputs.get(id);
+      if (active) return active;
+      const run = (async () => {
+        await this.handle(client, { ...JSON.parse(retained.messageJson), steeringTarget: msg.steeringTarget }, id, true);
+        await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(id));
+      })();
+      this.replyInputs.set(id, run);
+      try { await run; } finally { this.replyInputs.delete(id); }
+      return;
+    }
+
     // A channel first spoken to today should still consolidate tonight; the
     // dreamer only saw the channels the registry knew about at startup.
     if (channel.dreamsEnabled) this.dreamer.register(channel.ref.id);
 
-    const threadTs = msg.threadTs ?? msg.ts;
-    const threadKey = threadTs;
+    // Select and persist channel placement before work starts. DMs retain their
+    // existing semantics; a saved route wins over config changes on redelivery.
+    const route = isDm ? { key: msg.threadTs ?? msg.ts, threadTs: msg.threadTs ?? msg.ts }
+      : await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+      // A person choosing Reply is also an explicit request to take this discussion into its source thread.
+      const source = msg.threadTs ? await store.coordinatorPostOrigin(msg.threadTs) : undefined;
+      if (source) try {
+        await this.transitionThread(channel, { id: `user-thread:${source.requestId}`, requestId: source.requestId, kind: "continue",
+          sourceKey: source.key, userId: source.userId, summary: "", prompt: "" });
+      } catch (error) {
+        // The source finished and another root entered while routing awaited I/O: open an independent reply fork instead.
+        if (!(error instanceof Error) || error.message !== "SOURCE_TURN_CHANGED") throw error;
+      }
+      const key = await store.incomingThreadKey(msg.ts, msg.threadTs, !channel.respondToRootMessages);
+      return { key, threadTs: await store.threadDestination(key) };
+    });
+    const { key: threadKey, threadTs } = route;
     // Synthetic reaction prompts already frame their source as quoted data;
     // stripping mentions here would silently edit the post being read.
     const prompt = requestId?.startsWith("slack-reaction:") ? msg.text : promptForIncomingMessage({
@@ -2441,7 +2539,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
     // Join the thread so plain replies keep reaching the agent, even for a
     // bang-command that never starts an agent session.
-    markThreadActive(channel.paths.sessions, threadKey);
+    markThreadActive(channel.paths.sessions, msg.threadTs ?? msg.ts);
 
     if (!prompt && (msg.files?.length ?? 0) === 0) return;
 
@@ -2460,7 +2558,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         userId: msg.userId,
         connectorOAuth: this.connectorOAuth,
         privateReply: async (text) => {
-          await client.chat.postEphemeral({ channel: msg.channelId, thread_ts: threadTs, user: msg.userId, text });
+          await client.chat.postEphemeral({ channel: msg.channelId, ...(threadTs ? { thread_ts: threadTs } : {}), user: msg.userId, text });
         },
         feedback: {
           announceResolved: this.config.feedback.announceResolved,
@@ -2482,7 +2580,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       });
       await client.chat.postMessage({
         channel: msg.channelId,
-        thread_ts: threadTs,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
         text: reply,
       });
       return;
@@ -2494,7 +2592,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     if (!requirements.ok && requirements.onMissing === "fail") {
       await client.chat.postMessage({
         channel: msg.channelId,
-        thread_ts: threadTs,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
         text:
           `:warning: This channel is missing required tooling, so I can't run here:\n` +
           `${describeMissing(requirements)}\n\nInstall it on the host (or in the container) and try again.`,
@@ -2563,6 +2661,67 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     }
   }
 
+  private async transitionThread(channel: ResolvedChannel, input: ThreadToolInput): Promise<{ rootTs: string }> {
+    return withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+      const active = this.routingStreams?.get(`${channel.ref.id}:${input.sourceKey}`);
+      const record = await store.intendThreadTransition({ ...input, requestId: input.requestId ?? active?.requestId });
+      await ensureThreadRoot(store, this.app.client, channel.ref.id, record);
+      const key = `${channel.ref.id}:${input.sourceKey}`;
+      const complete = async () => {
+        const ready = await store.completeThreadTransition(record.id);
+        this.threadDestinations ??= new Map();
+        this.threadDestinations.set(key, ready.rootTs);
+        this.coordinatorHandoffs?.get(key)?.resolve();
+        return storeLedger({ store, client: this.app.client, channel: channel.ref.id, threadKey: ready.sourceKey,
+          threadTs: ready.rootTs, requestId: ready.sourceRequestId,
+          onDelivered: (text, id, ts) => this.recordReplyActivity(channel.ref.id, text, id, ts) });
+      };
+      if (record.kind === "continue") {
+        const active = this.routingStreams?.get(key);
+        if (active) await active.stream.redirectToThread(record.rootTs, complete);
+        else await complete();
+      } else {
+        const ready = await store.completeThreadTransition(record.id);
+        this.dispatchThread(channel, ready);
+      }
+      markThreadActive(channel.paths.sessions, record.kind === "continue" ? record.sourceTs : (await store.threadTransition(record.id))!.rootTs);
+      return { rootTs: (await store.threadTransition(record.id))!.rootTs };
+    });
+  }
+
+  /** Independent FIFO/lease and stable request identity; replay never starts the work a second time. */
+  private dispatchThread(channel: ResolvedChannel, record: ThreadTransition): void {
+    if (this.threadRoutingStopped || record.kind !== "spawn" || record.state !== "ready") return;
+    this.threadDispatches ??= new Set();
+    const key = `${channel.ref.id}:${record.id}`;
+    if (this.threadDispatches.has(key)) return;
+    this.threadDispatches.add(key);
+    markThreadActive(channel.paths.sessions, record.rootTs);
+    void this.runAgent(this.app.client, channel, record.childKey, record.rootTs,
+      { channelId: channel.ref.id, channelType: "channel", userId: record.userId, ts: record.sourceTs, threadTs: record.rootTs, text: record.prompt },
+      record.prompt, { requestId: spawnedRequestId(record.id) })
+      .catch((err) => logger.warn(`thread work failed: ${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => this.threadDispatches.delete(key));
+  }
+
+  private async resumeThreadTransitions(channel: ResolvedChannel): Promise<void> {
+    if (this.threadRoutingStopped) return;
+    await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+      for (const record of await store.threadTransitions()) {
+        if (record.kind === "spawn" && (await store.deliveryState(spawnedRequestId(record.id)))?.state === "delivered") continue;
+        if (record.kind === "continue" && record.state === "ready") continue;
+        try {
+          await ensureThreadRoot(store, this.app.client, channel.ref.id, record);
+          const ready = await store.completeThreadTransition(record.id);
+          if (ready.kind === "spawn") this.dispatchThread(channel, ready);
+          else this.threadDestinations.set(`${channel.ref.id}:${ready.sourceKey}`, ready.rootTs);
+        } catch (err) {
+          logger.warn(`thread transition ${record.id} awaits reconciliation: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    });
+  }
+
   private async runAgent(
     client: WebClient,
     channel: ResolvedChannel,
@@ -2610,16 +2769,25 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     const inbox = new TurnSteering();
     options = { ...options, requestId: options?.requestId ?? `internal:${randomUUID()}`, steering: inbox };
     const previous = this.turnQueue.get(queueKey);
+    this.coordinatorHandoffs ??= new Map();
+    if (interactive && isCoordinatorKey(threadKey) && !this.coordinatorHandoffs.has(queueKey)) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      this.coordinatorHandoffs.set(queueKey, { promise, resolve });
+    }
+    const handoff = interactive && isCoordinatorKey(threadKey) && !msg.threadTs ? this.coordinatorHandoffs.get(queueKey) : undefined;
+    const sourceAlias = interactive && isCoordinatorKey(threadKey) ? `${channel.ref.id}:${msg.ts}` : undefined;
     const publishOwner = () => {
       this.turnSteering.set(queueKey, owner);
       if (dmAlias) this.turnSteering.set(dmAlias, owner);
+      if (sourceAlias) this.turnSteering.set(sourceAlias, owner);
     };
-    const run = (previous ?? Promise.resolve())
+    const ready = previous && handoff ? Promise.race([previous.catch(() => undefined), handoff.promise]) : previous ?? Promise.resolve();
+    const run = ready
       .catch(() => undefined)
       .then(async (): Promise<AgentRunResult> => {
         // The FIFO tail is not the active steering target. Publish queued work only
         // when it actually starts; the first owner is also published synchronously below.
-        publishOwner();
         // Never start a queued turn with the config captured when it arrived.
         // Resolve synchronously with the snapshot used by session construction;
         // acquire its lease before the first await (e.g. Slack/connector setup).
@@ -2638,6 +2806,23 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           return { status: "failed", error: error ?? "Channel unavailable." };
         }
         channel = currentChannel;
+        if (!options?.scheduled && (isCoordinatorKey(threadKey) || msg.threadTs || (!channel.ref.isDm && threadTs)) && (options?.requestId?.startsWith("slack:") || options?.requestId?.startsWith("spawn:"))) {
+          const actualKey = await withChannelRuntime(this.baseSessionOptions(channel, turnConfig), async (runtime) => {
+            return runtime.store.recordTurnOrigin(threadKey, { sourceTs: msg.ts, requestId: options!.requestId!, userId: msg.userId,
+              threadTs: msg.threadTs ?? threadTs });
+          });
+          if (actualKey !== threadKey) {
+            return this.runAgent(client, channel, actualKey, "", msg, prompt, options);
+          }
+        }
+        if (isCoordinatorKey(threadKey)) {
+          threadTs = await withChannelRuntime(this.baseSessionOptions(channel, turnConfig), (runtime) => runtime.store.threadDestination(threadKey));
+          // A redelivery still belongs to the handed-off source, not the new coordinator.
+          if (previous && handoff && threadTs) await previous.catch(() => undefined);
+        }
+        publishOwner();
+        this.threadDestinations ??= new Map();
+        this.threadDestinations.set(queueKey, threadTs);
         this.pool.beginTurn(channel.ref.id, threadKey);
         try {
           return await this.runAgentTurn(client, channel, threadKey, threadTs, msg, prompt, options, turnConfig);
@@ -2655,6 +2840,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       inbox.close();
       if (this.turnSteering.get(queueKey)?.inbox === inbox) this.turnSteering.delete(queueKey);
       if (dmAlias && this.turnSteering.get(dmAlias)?.inbox === inbox) this.turnSteering.delete(dmAlias);
+      if (sourceAlias && this.turnSteering.get(sourceAlias)?.inbox === inbox) this.turnSteering.delete(sourceAlias);
       if (this.turnQueue.get(queueKey) === run) this.turnQueue.delete(queueKey);
       this.scheduleRecentConversationSummary(channel, threadKey);
     }
@@ -2678,6 +2864,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       factoryIntakeKick: () => this.intakeLoop.pollNow(channel.ref.id),
       factoryEnsureLabels: async () => { await this.ensureFactoryLabels(channel.ref.id, true); },
       poster: this,
+      threadConversations: {
+        transition: (input) => this.transitionThread(channel, input),
+        currentThreadTs: (key) => this.threadDestinations?.get(`${channel.ref.id}:${key}`),
+      },
       crossPoster: this,
       userPoster: this.postAs,
       ...(channel.interactiveComponents.enabled ? { interactiveResponses: this } : {}),
@@ -2765,7 +2955,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
             edits, reason, summary, approvers,
             channelId: actor.channelId,
             ...(actor.channelKey ? { channelKey: actor.channelKey } : {}),
-            threadTs: this.pendingThread.get(actor.channelId) ?? "",
+            threadTs: actor.threadTs ?? this.pendingThread.get(actor.channelId) ?? "",
             requestedBy: actor.userId,
           });
         } catch (error) { throw new ConfigEditError(error instanceof Error ? error.message : String(error)); }
@@ -3001,6 +3191,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       // In long_running mode the stream sits on these until the turn goes quiet.
       const progress = { defer: toolActivity === "long_running" };
       if (showTools) stream.setStatus("thinking…", progress);
+      // Scheduled follow-ups share the transcript, never a cached interactive tool profile.
+      if (options?.scheduled) await this.pool.drop(channel.ref.id, threadKey);
       let thread = this.pool.get(channel.ref.id, threadKey);
       // A thread with no conversation yet is genuinely new, as opposed to one
       // resumed after an idle eviction. Slack holds the only record of what was
@@ -3012,6 +3204,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           ...this.baseSessionOptions(channel, turnConfig),
           threadKey,
           threadTs,
+          ...(options?.scheduled ? { threadConversations: undefined, template: this.baseSessionOptions(channel, turnConfig) } : {}),
           initialUserId: msg.userId,
         });
         isNewConversation = thread.isNewConversation;
@@ -3046,6 +3239,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         task.finish("completed");
         return { status: "completed", postedDirectly: true };
       }
+
+      this.routingStreams ??= new Map();
+      this.routingStreams.set(`${channel.ref.id}:${threadKey}`, { stream, requestId });
 
       // A turn can contain several assistant messages: the agent says
       // something, calls a tool, then says something else. All of it is the
@@ -3097,8 +3293,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
             if (publishingTools.has(event.toolName) && !event.isError) postedDirectly = true;
             if (showTools) stream.setStatus("thinking…", progress);
             break;
+          // Compaction notices have their own persistent lifecycle, separate from this response.
           case "compaction_start":
-            stream.setStatus("summarising earlier conversation…");
             break;
           default:
             break;
@@ -3248,6 +3444,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       await stream.fail(`Something went wrong: ${detail}`);
       task.finish("failed", detail);
       return { status: "failed", error: detail };
+    } finally {
+      this.routingStreams?.delete(`${channel.ref.id}:${threadKey}`);
+      // A later human reply rebuilds the live Slack tools rather than inheriting the restricted run's profile.
+      if (options?.scheduled) await this.pool.drop(channel.ref.id, threadKey);
     }
   }
 
@@ -3308,7 +3508,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         return scheduledRunResult(result, slackOutputUrl);
       }
 
-      const posted = await this.post({ channelId: task.channelId, text: `:alarm_clock: *Scheduled* — ${task.prompt}` });
+      const posted = await this.post({ channelId: task.channelId, text: `⏰ Scheduled — ${task.title}`, plainText: true });
       const threadTs = posted.ts;
       // Replies to a visible scheduled post are the continuation boundary for
       // wait/block tasks, so replace the pre-post synthetic key immediately.
@@ -3584,13 +3784,24 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   private async recoverInterruptedWork(runtime: ChannelRuntime): Promise<RecoveryOutcome> {
     const { channel } = runtime;
     const base = this.baseSessionOptions(channel, this.config);
+    // Finalize routing before the scheduler can emit another token. An uncertain root blocks opening,
+    // rather than resuming its source in the wrong place or leaving an untracked worker.
+    for (const transition of await runtime.store.threadTransitions()) {
+      if (transition.state === "ready") continue;
+      if (channel.allowUsers && !channel.allowUsers.includes(transition.userId)) throw new Error("Interrupted thread creation belongs to a speaker who is no longer allowed");
+      await ensureThreadRoot(runtime.store, this.app.client, channel.ref.id, transition);
+      await runtime.store.completeThreadTransition(transition.id);
+    }
     const outcome = await recoverChannel(runtime, {
       isEphemeral: (key) => key.startsWith("scheduled-") || isSubagentRunKey(key) || key === DREAM_THREAD_KEY || key.startsWith(`${DREAM_THREAD_KEY}-`),
       speakerAllowed: (userId) => !channel.allowUsers || channel.allowUsers.includes(userId),
       jobProblem: (definition) => jobProblem(definition, channel),
       factoryProblem: factoryRunProblem(channel),
-      bind: ({ threadKey, conversationId, userId }) =>
-        bindRecoveredThread(runtime, { ...base, threadKey, threadTs: threadKey, initialUserId: userId }, conversationId),
+      bind: async ({ threadKey, conversationId, userId }) => {
+        const threadTs = await runtime.store.threadDestination(threadKey);
+        this.threadDestinations.set(`${channel.ref.id}:${threadKey}`, threadTs);
+        return bindRecoveredThread(runtime, { ...base, threadKey, threadTs, initialUserId: userId }, conversationId);
+      },
     });
     // A subagent run the restart cut off is not resumed: close its branch on the timeline as interrupted.
     closeInterruptedRuns(timelineForChannel(channel), outcome.abandoned.filter(isSubagentRunKey));
@@ -3601,13 +3812,29 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       this.resumedRequests.add(request.requestId);
       void deliverRecoveredRequest({
         store: runtime.store, client, channel: channel.ref.id,
-        conversationId: request.conversationId, threadKey: request.threadKey, threadTs: request.threadKey,
+        conversationId: request.conversationId, threadKey: request.threadKey, threadTs: await runtime.store.threadDestination(request.threadKey),
         requestId: request.requestId,
         onDelivered: (text, id, ts) => this.recordReplyActivity(channel.ref.id, text, id, ts),
       }).catch((err) => logger.warn(`could not deliver resumed answer for ${request.requestId}: ${err instanceof Error ? err.message : String(err)}`))
         .finally(() => this.resumedRequests.delete(request.requestId));
     }
     if (outcome.resumed) {
+      const replies = await runtime.store.pendingReplyInputs();
+      if (replies.length) setTimeout(() => {
+        // Do not acquire a runtime inside its own opening gate. Each reply waits only for its
+        // source; one busy discussion must not block recovery of independent threads.
+        for (const reply of replies) void this.handle(client, JSON.parse(reply.messageJson), reply.requestId)
+          // A no-longer-authorized speaker is rejected by handle too; retire that input rather
+          // than unexpectedly dispatching it if permissions are restored after another restart.
+          .then(() => withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(reply.requestId)))
+          .catch((err) => logger.warn(`reply recovery failed for ${reply.requestId}`, err));
+      }, 0).unref();
+      // Do not acquire the runtime while its recovery gate is still opening.
+      const pendingSpawns = [];
+      for (const record of await runtime.store.threadTransitions()) {
+        if (record.kind === "spawn" && (await runtime.store.deliveryState(spawnedRequestId(record.id)))?.state !== "delivered") pendingSpawns.push(record);
+      }
+      if (pendingSpawns.length) setTimeout(() => { void this.resumeThreadTransitions(channel).catch((err) => logger.warn("thread recovery failed", err)); }, 0).unref();
       void reconcileDeliveries({ store: runtime.store, client, channel: channel.ref.id,
         onDelivered: (text, id, ts) => this.recordReplyActivity(channel.ref.id, text, id, ts) })
         .then((done) => { if (done.delivered.length > 0) logger.info(`delivered ${done.delivered.length} answer(s) that never reached Slack before the restart`); })
@@ -3699,7 +3926,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     for (const channelId of ids) await this.ensureFactoryLabels(channelId);
   }
 
-  /** Give every factory channel's waiting runs their status post, if they have none (see FactoryPresence.catchUp). Never throws. */
+  /** Reconcile each factory channel's active status posts and terminal owned pins (see FactoryPresence.catchUp). Never throws. */
   private async catchUpFactoryPresence(): Promise<void> {
     try {
       if (!this.factoryPresence) return; // an app built without its constructor, as some tests do
@@ -3941,6 +4168,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   }
 
   async stop(): Promise<void> {
+    this.threadRoutingStopped = true;
     this.connectorOAuth?.close();
     for (const timer of this.recentConversationTimers.values()) clearTimeout(timer);
     this.recentConversationTimers.clear();

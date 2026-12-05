@@ -27,8 +27,8 @@ test("heartbeats opt in explicitly, persist per channel and cannot target anothe
   const { dir, scheduler, call } = setup(t);
   assert.match(heartbeatContext(scheduler, "C1"), /not configured/);
   await assert.rejects(() => call("C1", "update_heartbeat", { prompt: "watch John" }), /interval_minutes/);
-  await call("C1", "update_heartbeat", { interval_minutes: 15, prompt: "watch John", channelId: "C2" });
-  await call("C2", "update_heartbeat", { interval_minutes: 60, prompt: "watch backups" });
+  await call("C1", "update_heartbeat", { title: "Monitoring", interval_minutes: 15, prompt: "watch John", channelId: "C2" });
+  await call("C2", "update_heartbeat", { title: "Monitoring", interval_minutes: 60, prompt: "watch backups" });
   assert.equal(scheduler.list("C1")[0]!.prompt, "watch John");
   assert.equal(scheduler.list("C2")[0]!.intervalMinutes, 60);
   assert.match(heartbeatContext(scheduler, "C1"), /every 15 minutes/);
@@ -43,7 +43,7 @@ test("heartbeats opt in explicitly, persist per channel and cannot target anothe
   assert.throws(() => scheduler.update("C1", task.id, { timezone: "Invalid/Zone" }), /Invalid timezone/);
   assert.equal(jobs(scheduler).has(`C1:${task.id}`), true);
   assert.throws(() => scheduler.update("C1", task.id, { cron: "0 * * * *" }), /quiet interval/);
-  assert.throws(() => scheduler.create({ channelId: "C1", createdBy: "U1", heartbeat: true, intervalMinutes: 15, prompt: "duplicate" }), /already has a heartbeat/);
+  assert.throws(() => scheduler.create({ channelId: "C1", createdBy: "U1", title: "Monitoring", heartbeat: true, intervalMinutes: 15, prompt: "duplicate" }), /already has a heartbeat/);
   for (const interval_minutes of [0, -1, 1, Infinity, NaN, 525601]) {
     await assert.rejects(() => call("C1", "update_heartbeat", { interval_minutes }));
   }
@@ -52,7 +52,7 @@ test("heartbeats opt in explicitly, persist per channel and cannot target anothe
 
 test("prompt edits preserve other watches, reject stale writes and apply on later executions", async (t) => {
   const { scheduler, call, fired } = setup(t);
-  await call("C1", "update_heartbeat", { interval_minutes: 15, prompt: "Watch backups." });
+  await call("C1", "update_heartbeat", { title: "Monitoring", interval_minutes: 15, prompt: "Watch backups." });
   const task = scheduler.list("C1")[0]!;
   const key = `C1:${task.id}`;
   await jobs(scheduler).get(key)!.trigger();
@@ -74,8 +74,8 @@ test("prompt edits preserve other watches, reject stale writes and apply on late
 
 test("restart retains future intervals, skips missed ticks and retains paused prompts", async (t) => {
   const { dir, scheduler, call, fired } = setup(t);
-  await call("C1", "update_heartbeat", { interval_minutes: 15 });
-  await call("C2", "update_heartbeat", { interval_minutes: 60, enabled: false });
+  await call("C1", "update_heartbeat", { title: "Monitoring", interval_minutes: 15 });
+  await call("C2", "update_heartbeat", { title: "Monitoring", interval_minutes: 60, enabled: false });
   const task = scheduler.list("C1")[0]!;
   const key = `C1:${task.id}`;
   scheduler.stop();
@@ -100,7 +100,7 @@ test("long-running heartbeats skip overlapping ticks and use edits after complet
   const prompts: string[] = [];
   const s = new Scheduler(dir, limits, async (task) => { prompts.push(task.prompt); await hold; return { status: "completed" }; });
   t.after(() => s.stop());
-  const task = s.create({ channelId: "C1", createdBy: "U1", heartbeat: true, intervalMinutes: 15, prompt: "old" });
+  const task = s.create({ channelId: "C1", createdBy: "U1", title: "Monitoring", heartbeat: true, intervalMinutes: 15, prompt: "old" });
   const key = `C1:${task.id}`;
   const running = jobs(s).get(key)!.trigger();
   assert.deepEqual(prompts, ["old"]);
@@ -123,7 +123,7 @@ test("assistant runtime context refreshes cadence and is withheld when heartbeat
   const render = template.sections!.find((section) => section.key === "runtime")!.render;
   const input = { agent: { tools: [{ name: "read_heartbeat" }] } } as any;
   assert.match(String(await render(input, {} as any)), /heartbeat: not configured/);
-  await call("C1", "update_heartbeat", { interval_minutes: 15 });
+  await call("C1", "update_heartbeat", { title: "Monitoring", interval_minutes: 15 });
   assert.match(String(await render(input, {} as any)), /every 15 minutes/);
   await call("C1", "update_heartbeat", { interval_minutes: 60, enabled: false });
   assert.match(String(await render(input, {} as any)), /paused, every 60 minutes/);

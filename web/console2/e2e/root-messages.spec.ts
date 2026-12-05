@@ -75,6 +75,34 @@ test("true, false and removal survive channel switches, Basic/Raw changes and sa
   await save(page);
 });
 
+test("root-message and scheduling timezone edits share the draft and save/reopen", async ({ page }) => {
+  await basic(page);
+  const timezone = page.getByLabel("Default scheduling timezone", { exact: true });
+  const timezoneOverride = page.getByLabel("Default scheduling timezone explicit override", { exact: true });
+  await control(page).selectOption("true");
+  await timezoneOverride.check();
+  await timezone.fill("Europe/London");
+  await raw(page);
+  const changed = await rawText(page);
+  expect(parse(changed).channels.general.respondToRootMessages).toBe(true);
+  expect(parse(changed).schedules.timezone).toBe("Europe/London");
+  await basic(page);
+  await save(page);
+  await reopen(page, changed);
+  await expect(control(page)).toHaveValue("true");
+  await expect(timezone).toHaveValue("Europe/London");
+  await timezoneOverride.uncheck();
+  await control(page).selectOption("default");
+  await save(page);
+  await raw(page);
+  const removed = await rawText(page);
+  expect(parse(removed).channels.general.respondToRootMessages).toBeUndefined();
+  expect(parse(removed).schedules?.timezone).toBeUndefined();
+  await reopen(page, removed);
+  await expect(control(page)).toHaveValue("default");
+  await expect(timezoneOverride).not.toBeChecked();
+});
+
 for (const value of ["'\u0024{ROOT_REPLY}'", "'false'", "[false]", "&flag true"]) {
   test(`unsupported ${value} requires Raw YAML and survives unrelated edits`, async ({ page }) => {
     const text = ADMIN_CONFIG.replace("    description: Team assistant", `    respondToRootMessages: ${value} # retained\n    description: Team assistant`);

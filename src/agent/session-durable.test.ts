@@ -485,3 +485,20 @@ test("session-level steering refuses another author before preparation or durabl
   assert.equal(await session.store.steeringParent("100.1", "steer-other"), undefined);
   assert.equal(f.faux.state.callCount, 1);
 });
+
+
+test("thread-routing tools are channel-only and absent from subagent and headless profiles", async (t) => {
+  const f = await fixture(t);
+  const service = { currentThreadTs: () => "", transition: async () => ({ rootTs: "10.1" }) };
+  const live = await f.open("coordinator", { threadConversations: service });
+  for (const [key, options] of [["role-thread", { role: "subagent" as const, threadConversations: service }], ["scheduled-headless", {}]] as const) {
+    const restricted = await f.open(key, options);
+    f.faux.setResponses([async (context) => {
+      const offered = context.messages.filter((message) => message.role === "system").flatMap((message) => (message as unknown as { toolsAdded?: { name: string }[] }).toolsAdded ?? []).map((tool) => tool.name);
+      assert.ok(!offered.includes("spawn_thread") && !offered.includes("continue_in_thread"));
+      return fauxAssistantMessage("Restricted profile checked");
+    }]);
+    await turn(restricted, "Check profile", key);
+  }
+  assert.ok(live.store.registeredToolNames().includes("spawn_thread"));
+});

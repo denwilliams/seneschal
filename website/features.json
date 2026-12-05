@@ -2,16 +2,18 @@
   {
     "id": "conversation",
     "title": "A capable colleague, right in Slack",
-    "intro": "Talk in threads, bring context along, and keep control of what gets posted.",
+    "intro": "Talk in-channel or in deliberate threads, bring context along, and keep control of what gets posted.",
     "features": [
       {
         "id": "threads",
-        "title": "Thread-first conversations",
-        "description": "Mention the assistant once, then continue naturally in the thread. Configurable history backfill and durable conversations keep follow-ups in context.",
+        "title": "Channel coordinator & deliberate threads",
+        "description": "Enable root-message responses for in-channel coordinator replies; otherwise eligible posts (such as mentions) get a thread beneath the user's post, with plain follow-ups welcome there. Unmentioned new posts stay ineligible when the setting is off. Existing threads and in-flight replies keep their route across config changes. Reply beneath a tracked assistant answer without another mention to continue its source context, even after a restart; replies during streaming wait for that answer. Spawn separate work or continue beneath the originating user post, within existing channel and user permissions.",
         "sources": [
           "src/slack/app.ts",
           "src/slack/history.ts",
-          "src/agent/durable/channel-store.ts"
+          "src/agent/thread-tools.ts",
+          "src/agent/durable/channel-store.ts",
+          "docs/channel-coordinator.md"
         ]
       },
       {
@@ -67,6 +69,17 @@
           "src/agent/memory.ts",
           "src/agent/knowledge-tools.ts",
           "src/agent/knowledge-base.ts"
+        ]
+      },
+      {
+        "id": "context-compaction",
+        "title": "Earlier context compaction",
+        "description": "Long conversations summarize around half the selected model’s context window, with a global configurable fraction and conservative small-window fallback. Recent context and original transcripts stay available. One Slack notice shows start and completion or failure in the affected conversation; quiet work stays quiet.",
+        "sources": [
+          "src/agent/durable/compaction-policy.ts",
+          "src/agent/durable/channel-store.ts",
+          "src/slack/compaction-presence.ts",
+          "docs/compaction.md"
         ]
       },
       {
@@ -212,7 +225,7 @@
       {
         "id": "schedules",
         "title": "One-off & recurring work",
-        "description": "Create, update and cancel cron schedules or one-time tasks. One-off check-backs can return to their originating thread. Timezones, minimum intervals and opt-in cron catch-up keep timing explicit.",
+        "description": "Create, update and cancel cron schedules or one-time tasks with required short, single-line titles (up to 80 characters). Automatic announcements show the title, not the execution prompt; quiet tasks stay silent. Existing jobs receive a saved prompt-prefix title that you can edit. One-off check-backs can return to their originating thread. Timezones, minimum intervals and opt-in cron catch-up keep timing explicit.",
         "sources": [
           "src/agent/schedule-tools.ts",
           "src/agent/schedules.ts",
@@ -296,9 +309,11 @@
       {
         "id": "factory-controls",
         "title": "Return feedback & recover a run",
-        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Conflict repair stays on the existing branch and needs fresh review.",
+        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Active status posts stay pinned while awaiting human action; terminal runs release only automation-owned pins. Requires pins:read and pins:write bot scopes and Slack app reinstallation. Pre-existing manual pins are preserved. Conflict repair stays on the existing branch and needs fresh review.",
         "sources": [
           "src/slack/factory-clicks.ts",
+          "src/slack/factory-presence.ts",
+          "src/slack/factory-pins.test.ts",
           "src/slack/factory-request-changes.test.ts",
           "factory-skills/factory-implementation/SKILL.md"
         ]
@@ -379,7 +394,7 @@
       {
         "id": "admin",
         "title": "Configuration & secret administration",
-        "description": "Edit configuration with validation, backups and reload warnings. Basic settings includes multiline preferences and all five rolling thread-summary settings at global-default and existing-channel scope, with individual overrides and inheritance. Summaries are orientation, not durable memory. Basic settings also exposes initial Slack thread, channel and DM history-backfill counts globally and per existing channel, with explicit zero and inheritance; channel backfill remains off by default. Per-channel root-message replies can be explicitly enabled, disabled or reset to built-in false in Basic settings; enabling permits replies to new top-level messages without a mention, not arbitrary replies to inactive threads. Raw YAML shares the same draft, and references or unsafe YAML aliases require explicit Raw YAML editing. Secret administration is write-only with supervised restart; optional scoped configurator roles apply separate runtime-enforced edit policies.",
+        "description": "Edit configuration with validation, backups and reload warnings. Basic settings includes multiline preferences and all five rolling thread-summary settings at global-default and existing-channel scope, with individual overrides and inheritance. Summaries are orientation, not durable memory. Basic settings also exposes initial Slack thread, channel and DM history-backfill counts globally and per existing channel, with explicit zero and inheritance; channel backfill remains off by default. Per-channel root-message replies can be explicitly enabled, disabled or reset to built-in false in Basic settings; enabling permits replies to new top-level messages without a mention, not arbitrary replies to inactive threads. Basic settings also edits the default scheduling timezone (unset: UTC), without retiming existing tasks; timer changes may require restart. Raw YAML shares the same draft, and references or unsafe YAML aliases require explicit Raw YAML editing. Secret administration is write-only with supervised restart; optional scoped configurator roles apply separate runtime-enforced edit policies.",
         "sources": [
           "src/console2/admin.ts",
           "src/config/operator.ts",
@@ -388,6 +403,7 @@
           "web/console2/src/components/ContextSettings.tsx",
           "web/console2/src/components/RootMessageSettings.tsx",
           "src/config/operator-recent-conversations.test.ts",
+          "src/config/operator-timezone.test.ts",
           "src/console2/secrets.ts",
           "src/agent/configurator-tools.ts",
           "docs/secret-admin.md"

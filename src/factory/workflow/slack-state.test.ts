@@ -18,13 +18,19 @@ test("a new run has no Slack part filled in, and recording one survives the run'
   await first.store.setFactoryRunSlack(runId, { channel: "C1", ts: "1800000000.000001", posts: 1 });
   await first.store.setFactoryRunSlack(runId, { event: "a:triage:0:1" });
   await first.store.setFactoryRunSlack(runId, { event: "a:triage:0:1" });
+  const pin = { channel: "C1", ts: "1800000000.000001", by: "UBOT", at: 1_800_000_001 };
+  await first.store.setFactoryRunSlack(runId, { pin });
   // The task goes on writing the run for several stages; none of it touches where the run shows.
   const waiting = await reach(first, runId, ["waiting"], "merge");
   assert.deepEqual([waiting.slack.channel, waiting.slack.ts, waiting.slack.posts, waiting.slack.events], ["C1", "1800000000.000001", 1, ["a:triage:0:1"]], "an event is recorded once");
+  assert.deepEqual(waiting.slack.pin, pin, "task commits preserve ownership");
   await first.close();
   const second = await openProcess(f);
   const again = (await second.store.factoryRun(runId))!;
   assert.deepEqual([again.slack.ts, again.slack.events], ["1800000000.000001", ["a:triage:0:1"]]);
+  assert.deepEqual(again.slack.pin, pin, "ownership survives restart");
+  await second.store.setFactoryRunSlack(runId, { pin: null });
+  assert.equal((await second.store.factoryRun(runId))!.slack.pin, null);
 });
 
 test("a decision claimed from a button is kept on the run until the wait it answered is over", async (t) => {
