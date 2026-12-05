@@ -70,6 +70,9 @@ and speaker policy and resumes retained replies using stable Slack request IDs.
 
 An uncertain response send can be recognized from this bot's Slack root metadata
 only when it matches a persisted channel-local top-level coordinator delivery.
+That delivery captures its source conversation ID before sending, so a part first
+recognized after `!reset` still forks the original answer, not the reset coordinator.
+Deliveries without captured source identity cannot grant new answer anchors.
 Untracked pre-upgrade answers are not backfilled: plain replies under unknown roots
 remain ineligible; a mention keeps the existing new-thread behavior, without guessing
 that the current coordinator produced the unknown post. Missing history access fails

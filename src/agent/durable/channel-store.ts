@@ -67,6 +67,8 @@ const ThreadFamily = defineDocFamily<
 export type DeliveryState = "intended" | "sent" | "delivered";
 export type DeliveryRecord = {
   requestId: string; threadKey: string;
+  /** Captured once with intent, before sending. A thread key can later point at a reset conversation. */
+  sourceConversationId?: ConversationId;
   /** Where in Slack the reply goes (differs from the thread key for a visible scheduled run). */
   threadTs: string; state: DeliveryState;
   /** Slack ts of the reply message once it exists. */
@@ -1574,11 +1576,13 @@ export class DurableChannelStore {
   async recordReplyPost(requestId: string, ts: string): Promise<boolean> {
     const delivery = await this.deliveryState(requestId);
     if (!delivery || delivery.threadTs !== "" || !isCoordinatorKey(delivery.threadKey) || !requestId.startsWith("slack:")) return false;
-    const conversationId = await this.threadId(delivery.threadKey);
+    // Never resolve the mutable thread mapping here: Slack may reveal an uncertain part only
+    // after !reset. Older/unattributed deliveries fail closed instead of borrowing current context.
+    const conversationId = delivery.sourceConversationId;
     if (!conversationId) return false;
     await this.harness.commit(async (tx) => {
       const post = await tx.doc(ReplyPostFamily, ts, { key: delivery.threadKey, requestId, conversationId });
-      if (post.key !== delivery.threadKey || post.requestId !== requestId) throw new Error("Reply post provenance changed");
+      if (post.key !== delivery.threadKey || post.requestId !== requestId || post.conversationId !== conversationId) throw new Error("Reply post provenance changed");
     }, context);
     return true;
   }
@@ -1622,9 +1626,13 @@ export class DurableChannelStore {
   }
 
   /** Update one delivery record. The record is created (as `intended`) on first use. */
-  async recordDelivery(requestId: string, threadKey: string, change: Partial<Omit<DeliveryRecord, "requestId" | "threadKey">>): Promise<DeliveryRecord> {
+  async recordDelivery(requestId: string, threadKey: string, change: Partial<Omit<DeliveryRecord, "requestId" | "threadKey" | "sourceConversationId">>): Promise<DeliveryRecord> {
+    const sourceConversationId = await this.threadId(threadKey);
     return this.harness.commit(async (tx) => {
-      const record = await tx.doc(DeliveryFamily, requestId, emptyDelivery(requestId, threadKey));
+      // Seed only: later writes, including retries after reset, cannot reattribute this delivery.
+      const record = await tx.doc(DeliveryFamily, requestId, {
+        ...emptyDelivery(requestId, threadKey), ...(sourceConversationId ? { sourceConversationId } : {}),
+      });
       // Delivered is terminal: a late or repeated write must never move it backwards.
       if (record.state !== "delivered") Object.assign(record, change);
       else if (change.state === "delivered") Object.assign(record, change);

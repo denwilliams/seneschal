@@ -319,6 +319,42 @@ test("channel delivery reconciles every history page after an unrecorded send, a
 });
 
 
+test("delivery source identity is immutable through reset, ledger updates, reconciliation and restart", async (t) => {
+  const s = slack(), f = await stores(t); let store = await f.open();
+  const requestId = "slack:C1:immutable";
+  const sourceId = await store.conversationIdFor("coordinator");
+  const ledger = () => storeLedger({ store, client: s.client, channel: "C1", threadTs: "", threadKey: "coordinator", requestId });
+  await ledger().begin();
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, sourceId);
+  await store.resetThread("coordinator");
+  assert.notEqual(await store.conversationIdFor("coordinator"), sourceId);
+  await f.close(store); store = await f.open();
+  const tail = "uncertain-tail";
+  s.thread.push({ ts: tail, text: "Tail", metadata: { event_type: REPLY_EVENT_TYPE, event_payload: { request_id: requestId, part: 1 } } });
+  s.client.conversations.history = (async () => ({ messages: s.thread })) as any;
+  assert.equal(await ledger().findPart(1), tail);
+  await ledger().posted("replacement");
+  await ledger().partSent(2);
+  await ledger().delivered("Answer");
+  // A repeated terminal update also cannot replace source identity.
+  await ledger().delivered("Answer");
+  await f.close(store); store = await f.open();
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, sourceId);
+  assert.equal(await store.hasReplyPost(tail), true);
+  assert.equal(await store.hasReplyPost("replacement"), true);
+});
+
+test("unattributed delivery never borrows a coordinator created later", async (t) => {
+  const f = await stores(t), store = await f.open();
+  const requestId = "slack:C1:unattributed";
+  await store.recordDelivery(requestId, "coordinator", { state: "intended", threadTs: "" });
+  await store.conversationIdFor("coordinator");
+  await store.recordDelivery(requestId, "coordinator", { state: "sent", ts: "unknown-source" });
+  assert.equal((await store.deliveryState(requestId))?.sourceConversationId, undefined);
+  assert.equal(await store.recordReplyPost(requestId, "unknown-source"), false);
+  assert.equal(await store.hasReplyPost("unknown-source"), false);
+});
+
 test("recovered channel multipart sends register every new and uncertain part as an answer anchor", async (t) => {
   const s = slack(), f = await stores(t); let store = await f.open();
   const requestId = "slack:C1:200.1";

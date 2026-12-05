@@ -353,6 +353,41 @@ test("eligibility recovers unrecorded response parts only from own metadata and 
   assert.equal(f.messages.find((m) => m.text === "Unknown mentioned thread answer")?.thread_ts, "950.4");
 });
 
+for (const uncertain of [false, true]) for (const mentioned of [false, true]) {
+  test(`answer reply preserves its source across !reset and restart (uncertain=${uncertain}, mention=${mentioned})`, async (t) => {
+    const f = await fixture(t);
+    f.faux.setResponses([fauxAssistantMessage("Original answer before reset"), fauxAssistantMessage("Unrelated answer after reset"), async (context) => {
+      const text = JSON.stringify(context.messages);
+      assert.match(text, /Original source before reset/);
+      assert.match(text, /Original answer before reset/);
+      assert.doesNotMatch(text, /Unrelated prompt after reset|Unrelated answer after reset/);
+      return fauxAssistantMessage("Reply to pre-reset answer");
+    }]);
+    await f.emit("170.1", "<@UBOT> Original source before reset");
+    const root = uncertain ? "950.1" : f.messages[0]!.ts;
+    if (uncertain) {
+      // Slack accepted a later part, but its timestamp was not durably recorded.
+      f.messages.push({ channel: "C1", ts: root, user: "UBOT", text: "Unrecorded answer tail",
+        metadata: { event_type: "harness_reply", event_payload: { request_id: "slack:C1:170.1", part: 1 } } } as Post);
+      assert.equal(await (await f.store()).hasReplyPost(root), false);
+    }
+    const originalId = await (await f.store()).conversationIdFor("coordinator");
+    await f.emit("171.1", "<@UBOT> !reset");
+    assert.ok(f.messages.some((m) => m.text.startsWith("Started a fresh conversation")));
+    assert.notEqual(await (await f.store()).conversationIdFor("coordinator"), originalId);
+    await f.emit("172.1", "<@UBOT> Unrelated prompt after reset");
+    await f.restart();
+    const reply = `${mentioned ? "<@UBOT> " : ""}Continue the original answer`;
+    await f.emit("170.2", reply, root, "U2");
+    assert.equal(f.messages.find((m) => m.text === "Reply to pre-reset answer")?.thread_ts, root);
+    assert.deepEqual(await (await f.store()).pendingReplyInputs(), []);
+    await f.restart();
+    await f.emit("170.2", reply, root, "U2");
+    assert.equal(f.faux.state.callCount, 3, "replay does not rerun source or reply work");
+    assert.equal(f.messages.filter((m) => m.text === "Reply to pre-reset answer").length, 1);
+  });
+}
+
 test("reply provenance does not bypass allowed users or copy the original speaker's authority", async (t) => {
   const f = await fixture(t), entered = gate(), finish = gate(); t.after(() => finish.resolve());
   f.harness.config.channels.general.allowUsers = ["U1", "U2"];
