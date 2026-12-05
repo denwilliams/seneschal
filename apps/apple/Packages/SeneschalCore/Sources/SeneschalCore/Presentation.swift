@@ -14,7 +14,32 @@ public enum DisplayText {
         let rest = text[text.index(after: close)...]
         guard rest.hasPrefix(" says:") else { return UserMessage(speaker: nil, body: text) }
         let body = rest.dropFirst(" says:".count).trimmingCharacters(in: .whitespacesAndNewlines)
-        return UserMessage(speaker: speaker.isEmpty ? nil : speaker, body: body)
+        return UserMessage(speaker: speaker.isEmpty ? nil : speaker, body: slack(body))
+    }
+
+    /// Slack wraps links and mentions in angle brackets (`<mailto:a@b|a@b>`, `<https://x|label>`, `<@U123>`,
+    /// `<#C123|name>`, `<!here>`). Show what the person saw in Slack: the label, or the bare address or name.
+    public static func slack(_ text: String) -> String {
+        guard text.contains("<"), let pattern = try? NSRegularExpression(pattern: #"<(mailto:|tel:|https?://|@|#|!)([^<>|\s]*)(?:\|([^<>]*))?>"#) else { return text }
+        var out = ""
+        var last = text.startIndex
+        let whole = NSRange(text.startIndex..., in: text)
+        for match in pattern.matches(in: text, range: whole) {
+            guard let range = Range(match.range, in: text), let kindRange = Range(match.range(at: 1), in: text), let targetRange = Range(match.range(at: 2), in: text) else { continue }
+            out += text[last..<range.lowerBound]
+            let kind = String(text[kindRange]), target = String(text[targetRange])
+            let label = Range(match.range(at: 3), in: text).map { String(text[$0]) }.flatMap { $0.isEmpty ? nil : $0 }
+            switch kind {
+            case "mailto:", "tel:": out += label ?? target
+            case "@": out += "@" + (label ?? target)
+            case "#": out += "#" + (label ?? target)
+            case "!": out += "@" + (label ?? target.split(separator: "^").first.map(String.init) ?? target)
+            default: out += label.map { $0 == kind + target ? $0 : "\($0) (\(kind)\(target))" } ?? (kind + target)
+            }
+            last = range.upperBound
+        }
+        out += text[last...]
+        return out
     }
 
     /// A thread's label in the tree is its key (a timestamp) when nothing better is known.

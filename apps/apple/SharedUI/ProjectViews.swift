@@ -28,6 +28,7 @@ struct ProjectRow: View {
 /// The selected project's threads: what the assistant is working on, and what is waiting on a person.
 struct ThreadList: View {
     @Environment(AppModel.self) private var app
+    @State private var showLongWaiting = false
     let project: TreeChannel
     let open: (String) -> Void
 
@@ -46,13 +47,25 @@ struct ThreadList: View {
                 if let attention = app.attention, let outcome = attention.outcome {
                     ActionOutcomeView(outcome: outcome) { attention.dismissOutcome() }.listRowSeparator(.hidden)
                 }
-                if !cards.isEmpty {
+                let fresh = cards.filter { !$0.isLongWaiting() }
+                let old = cards.filter { $0.isLongWaiting() }
+                if !fresh.isEmpty {
                     Section {
-                        ForEach(cards) { card in
+                        ForEach(fresh) { card in
                             DecisionCardView(card: card).listRowSeparator(.hidden)
                         }
                     } header: { Text("Needs you") } footer: {
                         if app.attention?.error != nil { Text("These could not be refreshed and may be out of date.") }
+                    }
+                }
+                if !old.isEmpty {
+                    // Still waiting as far as the harness knows, but not news: folded away so today's work leads.
+                    Section {
+                        DisclosureGroup("Waiting more than two weeks (\(old.count))", isExpanded: $showLongWaiting) {
+                            ForEach(old) { card in
+                                DecisionCardView(card: card).listRowSeparator(.hidden)
+                            }
+                        }
                     }
                 }
                 // A thread with a card above is not listed a second time as needing you.

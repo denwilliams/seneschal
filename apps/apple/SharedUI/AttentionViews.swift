@@ -91,7 +91,7 @@ struct DecisionCardView: View {
                 Image(systemName: symbol).foregroundStyle(Theme.attention)
                 Text(card.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            Text(card.work).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(card.work).font(.callout).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             if let revision = card.revision { Text(revision).font(.caption).foregroundStyle(.secondary) }
             if let explanation = card.explanation {
                 Text(explanation).font(.caption).foregroundStyle(.secondary).lineLimit(6).fixedSize(horizontal: false, vertical: true)

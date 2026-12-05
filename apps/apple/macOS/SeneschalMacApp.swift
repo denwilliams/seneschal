@@ -81,6 +81,8 @@ private struct Sidebar: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
+            // Opaque, so the last projects scroll under it instead of showing through.
+            .background(.bar)
         }
     }
 }

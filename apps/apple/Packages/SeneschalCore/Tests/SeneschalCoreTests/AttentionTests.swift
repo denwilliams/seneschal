@@ -309,3 +309,24 @@ final class ActionWireTests: XCTestCase {
         XCTAssertNil(session.cookie)
     }
 }
+
+final class SlackTextTests: XCTestCase {
+    func testSlackLinksAndMentionsReadAsThePersonSawThem() {
+        XCTAssertEqual(DisplayText.slack("mail <mailto:me@example.com|me@example.com>: U1"), "mail me@example.com: U1")
+        XCTAssertEqual(DisplayText.slack("see <https://example.com/a|the doc> and <https://example.com/b>"), "see the doc (https://example.com/a) and https://example.com/b")
+        XCTAssertEqual(DisplayText.slack("<https://example.com|https://example.com>"), "https://example.com")
+        XCTAssertEqual(DisplayText.slack("<@U0ABC> in <#C1|general> <!here>"), "@U0ABC in #general @here")
+        XCTAssertEqual(DisplayText.slack("Array<String> and a < b > c"), "Array<String> and a < b > c")
+        XCTAssertEqual(DisplayText.userMessage("<@U1> says:\n\nask <mailto:a@b.co|a@b.co>").body, "ask a@b.co")
+    }
+
+    func testACardThatHasWaitedWeeksIsToldApartFromAFreshOne() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var card = DecisionCard(id: "task:1", kind: .blocked, title: "Work is blocked", work: "w", explanation: nil, revision: nil, ways: [], since: now.addingTimeInterval(-3 * 86_400), threadKey: nil, link: nil)
+        XCTAssertFalse(card.isLongWaiting(now: now))
+        card.since = now.addingTimeInterval(-60 * 86_400)
+        XCTAssertTrue(card.isLongWaiting(now: now))
+        card.since = nil
+        XCTAssertFalse(card.isLongWaiting(now: now))
+    }
+}

@@ -216,6 +216,12 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
     /// Earlier stages a failed run can go back to.
     public var restartStages: [String] = []
 
+    /// Whether it has waited so long that it is shown apart from what just came up. The harness still counts it.
+    public func isLongWaiting(now: Date = Date()) -> Bool {
+        guard let since else { return false }
+        return now.timeIntervalSince(since) > 14 * 24 * 60 * 60
+    }
+
     /// Whether replying in the thread is how this one is answered.
     public var answeredByReply: Bool { kind == .question && !actions.contains(.answer) }
 
@@ -322,6 +328,11 @@ public enum Attention {
             cards.append(DecisionCard(
                 id: "task:\(task.id)", kind: .blocked, title: "Work is blocked", work: task.summary.nilIfEmpty ?? "Task",
                 explanation: task.detail, revision: nil, ways: [], since: DisplayText.date(task.updatedAt), threadKey: task.threadKey, link: nil))
+        }
+        for index in cards.indices {
+            cards[index].title = DisplayText.slack(cards[index].title)
+            cards[index].work = DisplayText.slack(cards[index].work)
+            cards[index].explanation = cards[index].explanation.map(DisplayText.slack)
         }
         return cards.sorted { ($0.since ?? .distantFuture, $0.id) < ($1.since ?? .distantFuture, $1.id) }
     }
