@@ -44,7 +44,7 @@ async function run(t: TestContext, options: { enabled?: boolean; repository?: st
     (context) => { after = context; return fauxAssistantMessage("Done."); },
   ]);
   const result = await harness.runQuietScheduledTask(f.channel, {
-    id: "file-issue", channelId: f.channel.ref.id, createdBy: "USCHEDULER", prompt: "File an issue for the missing CSV header.",
+    id: "file-issue", title: "File missing-header issue", channelId: f.channel.ref.id, createdBy: "USCHEDULER", prompt: "File an issue for the missing CSV header.",
     quiet: true, timezone: "UTC", createdAt: new Date().toISOString(), runCount: 0,
     ...(options.heartbeat ? { heartbeat: true, intervalMinutes: 30 } : {}),
   });

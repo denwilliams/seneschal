@@ -212,7 +212,7 @@
       {
         "id": "schedules",
         "title": "One-off & recurring work",
-        "description": "Create, update and cancel cron schedules or one-time tasks. One-off check-backs can return to their originating thread. Timezones, minimum intervals and opt-in cron catch-up keep timing explicit.",
+        "description": "Create, update and cancel cron schedules or one-time tasks with required short, single-line titles (up to 80 characters). Automatic announcements show the title, not the execution prompt; quiet tasks stay silent. Existing jobs receive a saved prompt-prefix title that you can edit. One-off check-backs can return to their originating thread. Timezones, minimum intervals and opt-in cron catch-up keep timing explicit.",
         "sources": [
           "src/agent/schedule-tools.ts",
           "src/agent/schedules.ts",

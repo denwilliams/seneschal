@@ -24,6 +24,8 @@ export interface ScheduledThread {
 export interface ScheduledTask {
   id: string;
   channelId: string;
+  /** Single-line display text, separate from execution instructions (1–80 Unicode code points). */
+  title: string;
   /** What the agent should do when this fires, in plain language. */
   prompt: string;
   /** First-class channel heartbeat; always quiet, interval-based and opt-in. */
@@ -79,6 +81,7 @@ interface ScheduleFile {
 
 export interface CreateScheduleInput {
   channelId: string;
+  title: string;
   prompt: string;
   cron?: string;
   runAt?: string;
@@ -93,6 +96,7 @@ export interface CreateScheduleInput {
 }
 
 export interface UpdateScheduleInput {
+  title?: string;
   prompt?: string;
   /** Compare-and-set protects unrelated watches edited by another conversation. */
   expectedPrompt?: string;
@@ -118,6 +122,7 @@ export function applyScheduleUpdate(
     throw new ScheduleError("Heartbeat changed; read it again and preserve the other watches before editing.");
   }
   const next = { ...task };
+  if (patch.title !== undefined) next.title = normalizeScheduleTitle(patch.title);
   if (patch.intervalMinutes !== undefined) next.intervalMinutes = patch.intervalMinutes;
   if (patch.enabled !== undefined) next.enabled = patch.enabled;
   if (task.heartbeat && (patch.intervalMinutes !== undefined || (patch.enabled === true && !task.enabled))) {
@@ -152,7 +157,7 @@ export function describeSchedule(task: ScheduledTask): string {
   const mode = task.quiet ? "quiet" : "visible";
   const where = task.thread ? `, in thread ${task.thread.threadTs}` : "";
   const catchUp = task.runIfMissed ? ", catches up missed cron runs" : "";
-  return `\`${task.id}\` — ${when}, ${mode}${where}${catchUp}${next ? `, next ${next.toISOString()}` : ", not scheduled"}\n   ${task.prompt}`;
+  return `\`${task.id}\` — ${when}, ${mode}${where}${catchUp}${next ? `, next ${next.toISOString()}` : ", not scheduled"}\n   ${task.title}\n   Prompt: ${task.prompt}`;
 }
 
 export function nextRunOf(task: ScheduledTask): Date | null {
@@ -212,12 +217,23 @@ export class ScheduleStore {
   list(channelId: string): ScheduledTask[] {
     const file = this.fileFor(channelId);
     if (!existsSync(file)) return [];
+    let parsed: ScheduleFile;
     try {
-      const parsed = JSON.parse(readFileSync(file, "utf-8")) as ScheduleFile;
-      return Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      parsed = JSON.parse(readFileSync(file, "utf-8")) as ScheduleFile;
     } catch {
       return [];
     }
+    if (!Array.isArray(parsed?.tasks)) return [];
+    let migrated = false;
+    const tasks = parsed.tasks.map((task) => {
+      if (task.title !== undefined) return task;
+      migrated = true;
+      return { ...task, title: legacyScheduleTitle(task.prompt) };
+    });
+    // Persist once, without validation/retiming/execution. Propagate write errors:
+    // returning an empty list on failure could silently discard existing jobs.
+    if (migrated) this.write(channelId, tasks);
+    return tasks;
   }
 
   private write(channelId: string, tasks: ScheduledTask[]): void {
@@ -254,6 +270,7 @@ export class ScheduleStore {
     const task: ScheduledTask = {
       id: randomUUID().slice(0, 8),
       channelId: input.channelId,
+      title: normalizeScheduleTitle(input.title),
       prompt: input.prompt.trim(),
       ...(input.heartbeat ? { heartbeat: true, intervalMinutes: input.intervalMinutes,
         nextHeartbeatAt: heartbeatAfter(input.intervalMinutes!), enabled: input.enabled ?? true, quiet: true } : {}),
@@ -384,7 +401,26 @@ function normalizeRunAt(value: string): string {
   return date.toISOString();
 }
 
+export const SCHEDULE_TITLE_MAX = 80;
+
+/** Reject rather than silently flatten explicit titles. Trim only surrounding spaces. */
+export function normalizeScheduleTitle(value: unknown): string {
+  if (typeof value !== "string" || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) ||
+      !value.trim() || [...value.trim()].length > SCHEDULE_TITLE_MAX) {
+    throw new ScheduleError(`A schedule needs a single-line title of 1–${SCHEDULE_TITLE_MAX} Unicode code points, without control characters.`);
+  }
+  return value.trim();
+}
+
+/** Legacy-only prefix: collapse whitespace/controls, at most 79 code points + ellipsis. */
+export function legacyScheduleTitle(prompt: string): string {
+  const text = prompt.replace(/[\s\p{Cc}]+/gu, " ").trim() || "Scheduled job";
+  const points = [...text];
+  return points.length > SCHEDULE_TITLE_MAX ? points.slice(0, SCHEDULE_TITLE_MAX - 1).join("") + "…" : text;
+}
+
 function validate(task: ScheduledTask, limits: ScheduleLimits): void {
+  normalizeScheduleTitle(task.title);
   try {
     new Intl.DateTimeFormat("en", { timeZone: task.timezone }).format();
   } catch {

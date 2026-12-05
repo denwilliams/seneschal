@@ -226,6 +226,8 @@ export interface TaskView {
 export interface ScheduleView {
   heartbeat?: { intervalMinutes: number; enabled: boolean };
   id: string;
+  /** Display title; empty for direct-message channels. */
+  title: string;
   /** Prompt text; empty for direct-message channels. */
   prompt: string;
   cron?: string;
