@@ -157,6 +157,71 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+// Read-only project surfaces, in the shapes of `src/console2/api-types.ts`. All of it is invented.
+const day = 86_400_000;
+const at = (offset) => new Date(Date.now() + offset).toISOString();
+// The next (or with `back`, an earlier) time the clock reads `utcHour`:00 UTC, so mock run times agree with their cron lines.
+const atHour = (utcHour, back = 0) => {
+  const d = new Date(); d.setUTCMinutes(0, 0, 0); d.setUTCHours(utcHour);
+  if (d.getTime() <= Date.now()) d.setUTCDate(d.getUTCDate() + 1);
+  return new Date(d.getTime() - back * day).toISOString();
+};
+const workspaceTree = {
+  "": [["notes", "directory", 0], ["reports", "directory", 0], ["garden.db", "database", 49_152], ["README.md", "file", 1_204], ["irrigation-plan.md", "file", 3_860]],
+  notes: [["2026-12-01.md", "file", 812], ["2026-12-03.md", "file", 1_530]],
+  reports: [["weekly", "directory", 0], ["water-use.csv", "file", 18_422]],
+  "reports/weekly": Array.from({ length: 45 }, (_, i) => [`week-${String(i + 1).padStart(2, "0")}.md`, "file", 2_000 + i * 37]),
+};
+function surface(ch, name, query) {
+  const dm = ch.isDm;
+  if (name === "memory") {
+    return { channelId: ch.id, files: [
+      { name: "MEMORY.md", scope: "channel", bytes: 412, modified: at(-2 * day), ...(dm ? { redacted: true } : { text: "# Project memory\n\n- Front beds are watered Monday and Thursday.\n- The veggie patch needs a daily run above 28 degrees.\n- Prefers short answers in the morning brief." }) },
+      { name: "people.md", scope: "shared", bytes: 268, modified: at(-9 * day), ...(dm ? { redacted: true } : { text: "The household calls the back garden 'the paddock'." }) },
+      { name: "2026-12-04.md", scope: "dreams", bytes: 1_904, modified: at(-1 * day), ...(dm ? { redacted: true } : { text: "Noticed the Thursday run overlapped with the forecast rain twice this month.", truncated: true }) },
+    ] };
+  }
+  if (name === "extend") {
+    return { channelId: ch.id, jobs: [{ name: "weekly-report", description: "Collect water use and write the weekly report", inputs: [], phases: [], available: true }],
+      skills: [{ name: "irrigation", source: "channel" }, { name: "weather", source: "collection", collection: "home", mode: "ro" }, { name: "artifact-publishing", source: "builtin" }],
+      collections: [{ name: "home", mode: "ro", skills: 4 }],
+      connectors: [{ name: "home-assistant", transport: "http", toolsLoaded: true, connectable: false }, { name: "calendar", transport: "http", toolsLoaded: false, connectable: true, connectUrl: "/console2/connect/calendar" }],
+      subagents: [{ name: "researcher", model: "synthetic", description: "Looks things up and reports back" }],
+      knowledgeBases: [{ name: "garden-manuals" }], knowledgeFiles: [] };
+  }
+  if (name === "tasks") {
+    return { channelId: ch.id, jobs: [], active: [], recent: [], approvals: [], blocked: [], activity: [],
+      schedules: [
+        { id: "sched-brief", title: "Morning brief", prompt: "Summarise today's weather, the irrigation plan and anything that needs me.", cron: "0 7 * * *", timezone: "Australia/Melbourne", quiet: false, reminder: false, nextRun: atHour(20), lastRun: atHour(20, 1), runCount: 41 },
+        { id: "sched-rain", title: "Skip watering when rain is forecast", prompt: "Check the forecast. If more than 5 mm is expected, skip tomorrow's run and say nothing unless it changed.", cron: "0 18 * * *", timezone: "Australia/Melbourne", quiet: true, reminder: false, nextRun: atHour(7), lastRun: atHour(7, 1), lastError: "The weather service did not answer in time.", runCount: 40 },
+        { id: "sched-filter", title: "Remind me to clean the pump filter", prompt: "Remind me to clean the pump filter.", runAt: at(6 * day), timezone: "Australia/Melbourne", quiet: false, reminder: true, nextRun: at(6 * day), runCount: 0 },
+      ],
+      scheduleRuns: [
+        { id: "run-1", taskId: "sched-brief", startedAt: atHour(20, 1), endedAt: atHour(20, 1), status: "completed", slackOutputUrl: "https://example.invalid/archives/C0HOME/p1" },
+        { id: "run-2", taskId: "sched-brief", startedAt: atHour(20, 2), endedAt: atHour(20, 2), status: "completed", slackOutputUrl: "https://example.invalid/archives/C0HOME/p2" },
+        { id: "run-3", taskId: "sched-rain", startedAt: atHour(7, 1), endedAt: atHour(7, 1), status: "failed", error: "The weather service did not answer in time." },
+        { id: "run-4", taskId: "sched-rain", startedAt: atHour(7, 2), endedAt: atHour(7, 2), status: "completed" },
+      ] };
+  }
+  if (name === "workspace") {
+    const path = query.get("path") ?? "";
+    if (path.includes("..") || path.includes("\\")) return { status: 400, error: "Select a relative workspace path without traversal components." };
+    const all = workspaceTree[path];
+    if (!all) return { status: 404, error: "That folder is not in the workspace." };
+    const offset = Number(query.get("offset")) || 0, page = 30;
+    const entries = all.slice(offset, offset + page).map(([n, kind, size], i) => ({ name: n, kind, size, modified: at(-(i + 1) * day) }));
+    return { channelId: ch.id, path, offset, ...(offset + page < all.length ? { nextOffset: offset + page } : {}), entries };
+  }
+  if (name === "artifacts") {
+    if (ch.id !== "C0HOME") return { channelId: ch.id, enabled: false, reason: "Artifact hosting is not on for this channel.", entries: [], truncated: false };
+    return { channelId: ch.id, enabled: true, truncated: false, entries: [
+      { path: "irrigation-dashboard.html", size: 48_210, modified: at(-1 * day), url: `/artifacts/${ch.id}/irrigation-dashboard.html` },
+      { path: "reports/water-use-november.html", size: 21_876, modified: at(-5 * day), url: `/artifacts/${ch.id}/reports/water-use-november.html` },
+    ] };
+  }
+  return undefined;
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://mock");
   const path = url.pathname.replace(/\/+$/, "");
@@ -211,6 +276,10 @@ const server = createServer(async (req, res) => {
     const ch = channels.find((x) => x.id === parts[1]);
     if (!ch) return json(res, 404, { error: "That channel is not known to this harness." });
     if (parts.length === 4 && parts[2] === "threads") return json(res, 200, transcript(ch.id, parts[3], url.searchParams));
+    if (parts.length === 3) {
+      const body = surface(ch, parts[2], url.searchParams);
+      if (body) return json(res, body.status ?? 200, body.status ? { error: body.error } : body);
+    }
   }
   res.writeHead(404); res.end("Not found");
 });

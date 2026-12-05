@@ -32,7 +32,10 @@ public enum DisplayText {
         guard let iso else { return nil }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        if let date = withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) { return date }
+        // Some routes report microseconds, which the formatter rejects. Drop the fraction and try once more.
+        let trimmed = iso.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        return trimmed == iso ? nil : ISO8601DateFormatter().date(from: trimmed)
     }
 }
 

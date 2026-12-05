@@ -18,10 +18,16 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 4. **Voice input (dictation).** A microphone in the composer on Mac and iPhone. Speech is transcribed
    on the device with Parakeet TDT 0.6b v3 (FluidAudio, Core ML) and becomes editable composer text.
    It never sends on its own; replies stay text. Needs no server change.
+5. **Milestone 3, read only (real server).** Context (saved memory, skills, connectors, subagents, jobs,
+   knowledge), Workspace (folder browsing and published files) and Scheduled (jobs, timing, next and
+   last run, last error, recent runs). A segmented detail pane on the Mac, a project menu on iPhone.
+   Uses existing routes only: `/memory`, `/extend`, `/tasks`, `/workspace`, `/artifacts`.
 
 ## Verification
 
-- `swift test`: 50 tests pass. 46 are deterministic, 8 of them for dictation (insert without sending, a second
+- `swift test`: 59 tests pass. 54 are deterministic, 8 for the project surfaces (tolerant decoding, one
+  pane failing alone, runs grouped by job, folder paging, no path built from an unlisted name, links
+  kept on the harness) and 5 run against the real console server code. Of the deterministic ones, 8 of them for dictation (insert without sending, a second
   composer cannot take over, microphone denied, nothing heard, model failure and retry, cancel).
   The deterministic set also covers (wire decoding, SSE parsing, duplicate and
   out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported, uncertain
@@ -43,7 +49,11 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   compiles but has not been run. Apple silicon only. The first use downloads the 470 MB model (it took
   about half an hour on this connection); it is not bundled, because that would put it in git or need
   a build step that fetches it. There is no download progress bar, and no spoken replies.
-- No Context, Workspace or Scheduled destinations, decision cards, attachments or notifications.
+- Milestone 3 is read only. Not there: editing or enabling and disabling a schedule (the server has no
+  route, and a schedule's enabled state is not reported), opening file contents, the database browser,
+  instructions (not exposed separately), and editing memory. Schedule times are shown in the device's
+  time zone beside the job's own zone.
+- No decision cards, attachments or notifications.
 - No UI tests; view behaviour is covered through the models.
 
 ## Website

@@ -24,7 +24,13 @@ Reconnect is by reconciliation, not replay. On `hello` or `resync` the client re
 again, merges by entry key and drops its streaming preview, so a missed or repeated event cannot
 duplicate or lose a message.
 
-Not yet used, available for later milestones: `/channels/:id/{session,tasks,tools,extend,memory,state,artifacts,workspace,database,timeline,factory,workflows}`.
+The read-only project panes use `/channels/:id/memory` and `/extend` (Context), `/workspace?path=&offset=`
+and `/artifacts` (Workspace), and the `schedules` and `scheduleRuns` of `/tasks` (Scheduled). Memory text
+is shown as plain text, folder paths are only ever built from names the server listed, and a published
+file opens in the browser only when its address stays on the connected harness.
+
+Not yet used: `/channels/:id/{session,tools,state,lists,database,timeline,factory,workflows}`. There is no
+route to edit or enable a schedule, to read a workspace file's contents, or to read instructions.
 
 ## Where the product is bound to Slack
 
@@ -86,5 +92,5 @@ one-time model download from Hugging Face. See `apps/apple/README.md`.
 
 ## Not supported yet
 
-Sending against a real harness, a credential screen and Keychain storage, the Context, Workspace and
-Scheduled destinations, decision cards, attachments, notifications, and search.
+Sending against a real harness, a credential screen and Keychain storage, editing anything in Context,
+Workspace or Scheduled, decision cards, attachments, notifications, and search.

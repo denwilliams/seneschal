@@ -106,8 +106,8 @@ private struct ProjectDetail: View {
             .navigationSubtitle(subtitle(project))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showsPanel.toggle() } label: { Label("Threads", systemImage: "sidebar.trailing") }
-                        .help(showsPanel ? "Hide threads" : "Show threads")
+                    Button { showsPanel.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
+                        .help(showsPanel ? "Hide the detail pane" : "Show threads, context, workspace and schedules")
                 }
             }
         } else {
@@ -126,32 +126,50 @@ private struct ProjectDetail: View {
     }
 }
 
-/// The trailing pane: the project's threads, or the one that is open.
+/// The trailing pane: Threads, Context, Workspace or Scheduled for the selected project.
 private struct ThreadPanel: View {
     @Environment(AppModel.self) private var app
     let project: TreeChannel
+    @SceneStorage("projectPane") private var paneName = ProjectPane.threads.rawValue
+
+    private var pane: ProjectPane { ProjectPane(rawValue: paneName) ?? .threads }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let key = app.openThreadKey, let thread = app.threadConversation {
-                let node = app.threadNode(key)
-                let title = node.map(DisplayText.threadTitle) ?? "Thread"
-                PaneHeader(title: title, systemImage: "arrow.turn.down.right", state: node?.state ?? .idle, leading: {
-                    Button { app.open(thread: nil) } label: { Label("Threads", systemImage: "chevron.left").labelStyle(.iconOnly) }
-                        .buttonStyle(.borderless).help("Back to all threads")
-                        .keyboardShortcut("[", modifiers: .command)
-                })
-                Divider()
-                ConversationView(model: thread, target: ConversationTarget(project: project.displayName, thread: title), sendUnavailableReason: app.sendUnavailableReason)
-                    .id(key)
-            } else {
-                PaneHeader(title: "Threads", systemImage: "list.bullet.indent", state: .idle)
-                Divider()
-                ThreadList(project: project) { app.open(thread: $0) }
-                    .listStyle(.inset)
+            Picker("Show", selection: $paneName) {
+                ForEach(ProjectPane.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, 12).frame(height: 40)
+            Divider()
+            switch pane {
+            case .threads: threads
+            case .context: if let surfaces = app.surfaces { ContextView(surfaces: surfaces).id(surfaces.channelId) }
+            case .workspace: if let surfaces = app.surfaces { WorkspaceView(surfaces: surfaces).id(surfaces.channelId) }
+            case .scheduled: if let surfaces = app.surfaces { ScheduledView(surfaces: surfaces).id(surfaces.channelId) }
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(.background)
+        .onAppear { if let pane = DevelopmentHooks.initialPane { paneName = pane } }
+    }
+
+    @ViewBuilder private var threads: some View {
+        if let key = app.openThreadKey, let thread = app.threadConversation {
+            let node = app.threadNode(key)
+            let title = node.map(DisplayText.threadTitle) ?? "Thread"
+            PaneHeader(title: title, systemImage: "arrow.turn.down.right", state: node?.state ?? .idle, leading: {
+                Button { app.open(thread: nil) } label: { Label("Threads", systemImage: "chevron.left").labelStyle(.iconOnly) }
+                    .buttonStyle(.borderless).help("Back to all threads")
+                    .keyboardShortcut("[", modifiers: .command)
+            })
+            Divider()
+            ConversationView(model: thread, target: ConversationTarget(project: project.displayName, thread: title), sendUnavailableReason: app.sendUnavailableReason)
+                .id(key)
+        } else {
+            ThreadList(project: project) { app.open(thread: $0) }
+                .listStyle(.inset)
+        }
     }
 }
 

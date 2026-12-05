@@ -7,7 +7,7 @@ import FluidAudio
 ///
 ///   SENESCHAL_SERVER=http://127.0.0.1:4031   connect here, without touching saved settings
 ///   SENESCHAL_APPEARANCE=dark|light
-///   SENESCHAL_OPEN_PROJECT=<id>  SENESCHAL_OPEN_THREAD=<key>
+///   SENESCHAL_OPEN_PROJECT=<id>  SENESCHAL_OPEN_THREAD=<key>  SENESCHAL_PANE=context|workspace|scheduled
 ///   SENESCHAL_SEND="text"                     send to the main conversation once connected
 ///   SENESCHAL_DICTATE_FILE=name.wav           dictate this recording (read from the app's temporary directory) into the
 ///                                             main composer instead of using the microphone; the real speech model runs.
@@ -34,6 +34,15 @@ enum DevelopmentHooks {
         }
         #endif
         return Speech.makeDictation()
+    }
+
+    /// SENESCHAL_PANE=threads|context|workspace|scheduled opens that detail pane.
+    static var initialPane: String? {
+        #if DEBUG
+        return env["SENESCHAL_PANE"]
+        #else
+        return nil
+        #endif
     }
 
     static func applyAppearance() {

@@ -30,6 +30,31 @@ final class RealServerTests: XCTestCase {
         }
     }
 
+    func testReadsContextWorkspaceAndSchedules() async throws {
+        let api = try api()
+        let channels = try await api.tree().channels
+        let project = try XCTUnwrap(channels.first { $0.live && !$0.isDm })
+        let base = try XCTUnwrap(HarnessEndpoint.parse(ProcessInfo.processInfo.environment["SENESCHAL_TEST_SERVER"] ?? ""))
+        let surfaces = ProjectSurfaces(channelId: project.id, api: api, baseURL: base)
+        await surfaces.loadContext()
+        await surfaces.loadScheduled()
+        await surfaces.loadWorkspace()
+        XCTAssertNotNil(surfaces.memory.value, "\(String(describing: surfaces.memory.error))")
+        XCTAssertNotNil(surfaces.capabilities.value, "\(String(describing: surfaces.capabilities.error))")
+        XCTAssertNotNil(surfaces.scheduled.value, "\(String(describing: surfaces.scheduled.error))")
+        XCTAssertNotNil(surfaces.published.value, "\(String(describing: surfaces.published.error))")
+        XCTAssertNotNil(surfaces.workspaceState.value, "\(String(describing: surfaces.workspaceState.error))")
+        if let folder = surfaces.workspaceEntries.first(where: \.isDirectory) {
+            await surfaces.openFolder(folder)
+            XCTAssertEqual(surfaces.workspacePath, folder.name)
+        }
+        // A traversal path is the server's to refuse; the client reports it and keeps its place.
+        let before = surfaces.workspacePath
+        await surfaces.openWorkspace(path: "../outside")
+        XCTAssertNotNil(surfaces.workspaceState.error)
+        XCTAssertEqual(surfaces.workspacePath, before)
+    }
+
     func testTodaysHarnessIsReadOnlyAndRefusesAMessage() async throws {
         let api = try api()
         let caps = try await api.capabilities()

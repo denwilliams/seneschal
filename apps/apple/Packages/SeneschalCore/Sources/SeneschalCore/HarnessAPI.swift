@@ -70,6 +70,21 @@ public protocol HarnessAPI: Sendable {
     func send(channelId: String, threadKey: String, text: String, idempotencyKey: String) async throws -> SendReceipt
     /// Live events for one conversation. The stream ends when the server closes it; the caller reconnects.
     func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error>
+
+    // Read-only project surfaces.
+    func memory(channelId: String) async throws -> MemoryResponse
+    func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview
+    func scheduled(channelId: String) async throws -> ScheduledOverview
+    func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing
+    func publishedFiles(channelId: String) async throws -> PublishedFiles
+}
+
+public extension HarnessAPI {
+    func memory(channelId: String) async throws -> MemoryResponse { throw HarnessError.unsupported }
+    func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview { throw HarnessError.unsupported }
+    func scheduled(channelId: String) async throws -> ScheduledOverview { throw HarnessError.unsupported }
+    func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing { throw HarnessError.unsupported }
+    func publishedFiles(channelId: String) async throws -> PublishedFiles { throw HarnessError.unsupported }
 }
 
 /// The network seam, so tests run against canned responses and no socket.
@@ -178,6 +193,17 @@ public struct HTTPHarnessAPI: HarnessAPI {
         if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
         if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
         return try await get(TranscriptResponse.self, url(["channels", channelId, "threads", threadKey], query: query))
+    }
+
+    public func memory(channelId: String) async throws -> MemoryResponse { try await get(MemoryResponse.self, url(["channels", channelId, "memory"])) }
+    public func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview { try await get(CapabilitiesOverview.self, url(["channels", channelId, "extend"])) }
+    public func scheduled(channelId: String) async throws -> ScheduledOverview { try await get(ScheduledOverview.self, url(["channels", channelId, "tasks"])) }
+    public func publishedFiles(channelId: String) async throws -> PublishedFiles { try await get(PublishedFiles.self, url(["channels", channelId, "artifacts"])) }
+    public func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing {
+        var query: [URLQueryItem] = []
+        if !path.isEmpty { query.append(URLQueryItem(name: "path", value: path)) }
+        if offset > 0 { query.append(URLQueryItem(name: "offset", value: String(offset))) }
+        return try await get(WorkspaceListing.self, url(["channels", channelId, "workspace"], query: query))
     }
 
     public func capabilities() async throws -> Capabilities {

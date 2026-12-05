@@ -52,6 +52,7 @@ private struct PhoneProjectScreen: View {
     @Environment(AppModel.self) private var app
     let projectId: String
     @State private var showsThreads = false
+    @State private var surface: ProjectPane?
 
     var body: some View {
         Group {
@@ -60,11 +61,27 @@ private struct PhoneProjectScreen: View {
                     .navigationTitle(project.displayName)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button { showsThreads = true } label: {
-                                Label("Threads", systemImage: project.attentionCount > 0 ? "list.bullet.indent" : "list.bullet.indent")
-                            }
+                            Menu {
+                                Button { showsThreads = true } label: { Label(project.attentionCount > 0 ? "Threads (\(project.attentionCount) need you)" : "Threads", systemImage: ProjectPane.threads.systemImage) }
+                                ForEach([ProjectPane.context, .workspace, .scheduled]) { pane in
+                                    Button { surface = pane } label: { Label(pane.title, systemImage: pane.systemImage) }
+                                }
+                            } label: { Label("Project", systemImage: "list.bullet.indent") }
                             .tint(project.attentionCount > 0 ? Theme.attention : nil)
-                            .accessibilityLabel(project.attentionCount > 0 ? "Threads, \(project.attentionCount) need you" : "Threads")
+                            .accessibilityLabel(project.attentionCount > 0 ? "Project, \(project.attentionCount) threads need you" : "Project")
+                        }
+                    }
+                    .navigationDestination(item: $surface) { pane in
+                        if let surfaces = app.surfaces {
+                            Group {
+                                switch pane {
+                                case .context: ContextView(surfaces: surfaces)
+                                case .workspace: WorkspaceView(surfaces: surfaces)
+                                case .scheduled: ScheduledView(surfaces: surfaces)
+                                case .threads: EmptyView()
+                                }
+                            }
+                            .navigationTitle(pane.title).navigationBarTitleDisplayMode(.inline)
                         }
                     }
                     .navigationDestination(isPresented: $showsThreads) { PhoneThreadsScreen(project: project) }

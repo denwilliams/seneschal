@@ -30,6 +30,7 @@ public final class AppModel {
     @ObservationIgnored private let timing: ConversationTiming
     @ObservationIgnored private var api: HarnessAPI?
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var surfaceModels: [String: ProjectSurfaces] = [:]
     @ObservationIgnored private var treeTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration?
@@ -93,6 +94,7 @@ public final class AppModel {
         treeTask?.cancel(); treeTask = nil
         for model in conversations.values { model.stop() }
         conversations = [:]
+        surfaceModels = [:]
         api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
         selectedProjectId = nil; openThreadKey = nil
     }
@@ -182,6 +184,15 @@ public final class AppModel {
             saveDraft: { text in settings.set(text.isEmpty ? nil : text, for: draftKey) },
             onTreeChanged: { [weak self] in self?.requestTreeRefresh() })
         conversations[id] = model
+        return model
+    }
+
+    /// The read-only context, workspace and schedule views of the selected project.
+    public var surfaces: ProjectSurfaces? {
+        guard let api, let serverURL, let project = selectedProjectId else { return nil }
+        if let existing = surfaceModels[project] { return existing }
+        let model = ProjectSurfaces(channelId: project, api: api, baseURL: serverURL)
+        surfaceModels[project] = model
         return model
     }
 
