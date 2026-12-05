@@ -17,7 +17,7 @@ public enum HarnessError: Error, Equatable, Sendable {
 
     public var userMessage: String {
         switch self {
-        case .unauthorized: return "The harness asked for credentials. Check the connection settings."
+        case .unauthorized: return "This harness needs you to sign in."
         case .forbidden(let message): return message.isEmpty ? "The harness refused this request." : message
         case .notFound(let message): return message.isEmpty ? "The harness does not know that." : message
         case .unsupported: return "This harness does not support that yet."
@@ -36,8 +36,8 @@ public enum HarnessError: Error, Equatable, Sendable {
     }
 }
 
-/// Where the harness is and how to authenticate. The token is optional: a harness on loopback or a private network
-/// has no app credential today.
+/// Where the harness is and how to authenticate. The token is a Cloudflare Access session; a harness on loopback or a
+/// private network has none.
 public struct HarnessEndpoint: Sendable, Equatable {
     public var baseURL: URL
     public var token: String?
@@ -176,12 +176,25 @@ public struct HTTPHarnessAPI: HarnessAPI {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "accept")
-        if let token = endpoint.token, !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        // The Access session. Cloudflare's edge reads `cf-access-token`; a harness reached directly reads the assertion.
+        if let token = endpoint.token, !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "cf-access-token")
+            request.setValue(token, forHTTPHeaderField: "cf-access-jwt-assertion")
+        }
         return request
+    }
+
+    /// Access answers a request without a session by redirecting to its sign-in page, which arrives as a page from
+    /// another host. That is "sign in", not a harness answer.
+    static func leftHarness(_ response: HTTPURLResponse, asked url: URL) -> Bool {
+        if (300..<400).contains(response.statusCode) { return true }
+        guard let landed = response.url?.host?.lowercased(), let asked = url.host?.lowercased() else { return false }
+        return landed != asked
     }
 
     private func get<T: Decodable>(_ type: T.Type, _ url: URL) async throws -> T {
         let (data, response) = try await transport.data(for: request(url))
+        if Self.leftHarness(response, asked: url) { throw HarnessError.unauthorized }
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         do { return try JSONDecoder().decode(type, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
     }
@@ -218,6 +231,7 @@ public struct HTTPHarnessAPI: HarnessAPI {
         request.setValue(idempotencyKey, forHTTPHeaderField: "idempotency-key")
         request.httpBody = try JSONEncoder().encode(["text": text])
         let (data, response) = try await transport.data(for: request)
+        if let asked = request.url, Self.leftHarness(response, asked: asked) { throw HarnessError.unauthorized }
         guard (200..<300).contains(response.statusCode) else {
             // Today's harness answers 404 to a POST it has no route for.
             if response.statusCode == 404, (try? JSONDecoder().decode([String: String].self, from: data)) == nil { throw HarnessError.unsupported }

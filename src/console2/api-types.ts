@@ -72,6 +72,8 @@ export interface TreeChannel {
   live: boolean;
   factory?: string;
   nodes: TreeNode[];
+  /** The thread key a message typed in the channel joins now (the coordinator), when that conversation exists. */
+  front?: string;
   /** Older idle conversations left out of `nodes` to keep the tree small (the newest are kept). */
   hiddenNodes?: number;
   /**
@@ -873,3 +875,13 @@ export interface ActivityResponse {
   /** Use as `since` after consuming all pages; changes at the boundary are deliberately replayed. */
   watermark: string;
 }
+
+/** `GET /capabilities`: what the native companion app may do as the person this request was verified as. */
+export interface CompanionCapabilities {
+  apiVersion: 1;
+  features: { sendMessage: boolean };
+  /** Why sending is off for this caller, in words a person can act on. Absent when it is on. */
+  reason?: string;
+}
+/** `POST /channels/:id/threads/:key/messages` answers 202 with this. */
+export interface CompanionSendResponse { requestId: string; status: "accepted" | "duplicate"; disposition: "started" | "queued" }

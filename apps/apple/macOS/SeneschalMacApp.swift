@@ -23,6 +23,7 @@ struct SeneschalMacApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .toolbar) {
                 Button("Refresh Projects") { app.requestTreeRefresh() }.keyboardShortcut("r", modifiers: .command)
+                if app.signedInAs != nil { Button("Sign Out of Cloudflare Access") { app.signOut() } }
             }
         }
     }
@@ -41,6 +42,8 @@ struct MacRootView: View {
             } detail: {
                 ProjectDetail(showsPanel: $showsPanel)
             }
+        case .needsSignIn:
+            SignInView()
         case .needsConnection, .connecting, .failed:
             ConnectView()
         }

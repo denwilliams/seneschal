@@ -189,9 +189,9 @@ final class AppModelTests: XCTestCase {
         let app = app(api)
         await app.connect(to: "ftp://nope")
         guard case .failed = app.phase else { return XCTFail("expected a failure") }
-        api.capabilitiesResult = .failure(.unauthorized)
+        api.capabilitiesResult = .failure(.forbidden("Origin not allowed"))
         await app.connect(to: "http://h")
-        XCTAssertEqual(app.phase, .failed(.unauthorized))
+        XCTAssertEqual(app.phase, .failed(.forbidden("Origin not allowed")))
         XCTAssertNil(app.mainConversation)
     }
 

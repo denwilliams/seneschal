@@ -3,7 +3,7 @@
 // any real data. It serves the read routes the real console server has (`src/console2/api-types.ts`) and, unless
 // `--read-only`, the PROPOSED write contract in `docs/companion-app.md`: capabilities, and idempotent message submission.
 //
-//   node apps/apple/MockHarness/server.mjs [--port 4031] [--read-only]
+//   node apps/apple/MockHarness/server.mjs [--port 4031] [--read-only] [--access]
 //
 // Everything here is synthetic. It is not a test of the harness and proves nothing about it.
 import { createServer } from "node:http";
@@ -11,6 +11,11 @@ import { createServer } from "node:http";
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--port") + 1]) || 4031;
 const readOnly = args.includes("--read-only");
+// `--access` imitates a harness behind Cloudflare Access: every API request needs the session, and the app picks one up
+// through the sign-in page. The token is synthetic and unsigned; it only has the shape of one.
+const accessMode = args.includes("--access");
+const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const accessToken = `${b64({ alg: "none" })}.${b64({ email: "dennis@example.test", sub: "mock-user", exp: Math.floor(Date.now() / 1000) + 3600 })}.mock-signature`;
 const API = "/console2/api/v1";
 const t0 = Date.parse("2026-12-05T08:00:00Z");
 const iso = (minutes) => new Date(t0 + minutes * 60_000).toISOString();
@@ -227,6 +232,15 @@ const server = createServer(async (req, res) => {
   const path = url.pathname.replace(/\/+$/, "");
   if (!path.startsWith(API)) { res.writeHead(404); return res.end("Not found"); }
   const parts = path.slice(API.length).split("/").filter(Boolean).map(decodeURIComponent);
+
+  if (accessMode && parts.length === 2 && parts[0] === "companion" && parts[1] === "session") {
+    const state = url.searchParams.get("state") ?? "";
+    if (!/^[A-Za-z0-9-]{16,64}$/.test(state)) { res.writeHead(400); return res.end("Bad state"); }
+    if (req.method === "POST") { res.writeHead(303, { location: `seneschal-companion://access-session?state=${state}&token=${encodeURIComponent(accessToken)}` }); return res.end(); }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    return res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in the Seneschal app?</title><body style="font: 16px -apple-system, sans-serif; max-width: 26rem; margin: 15vh auto; padding: 0 1.25rem; line-height: 1.45"><h1 style="font-size: 1.25rem">Sign in the Seneschal app?</h1><p>The Seneschal companion app on this device will be able to read this harness and send messages as <strong>dennis@example.test</strong>, until your Access session ends.</p><p>Only continue if you just asked the app to sign in.</p><form method="post"><button style="font: inherit; padding: 0.6rem 1.2rem">Continue</button></form>`);
+  }
+  if (accessMode && req.headers["cf-access-jwt-assertion"] !== accessToken) { res.writeHead(401, { "content-type": "text/plain" }); return res.end("A valid Cloudflare Access session is required."); }
 
   if (req.method === "POST") {
     // What today's harness answers to a POST it has no route for.

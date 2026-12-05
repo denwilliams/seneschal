@@ -1,11 +1,11 @@
 # Companion app: harness inventory and client contract
 
 Milestone 0 output for the native Mac and iOS companion app in `apps/apple/`. It records what the
-harness already offers a native client, where the product is still bound to Slack, and the one new
-contract the app needs. Build and test commands are in `apps/apple/README.md`; progress is in
+harness already offers a native client, where the product is still bound to Slack, and the one write
+route added for the app. Build and test commands are in `apps/apple/README.md`; progress is in
 `apps/apple/LEDGER.md`.
 
-## What the app uses today (no server changes)
+## What the app reads (existing routes)
 
 Everything the app reads comes from the existing console API under `/console2/api/v1`
 (`src/console2/handler.ts`, wire types in `src/console2/api-types.ts`).
@@ -42,47 +42,90 @@ route to edit or enable a schedule, to read a workspace file's contents, or to r
 - **Identity.** Merge approvals and other privileged actions need a verified Slack identity.
 - **Scheduled work and announcements** post to Slack channels.
 
-There is no HTTP route that accepts a message. The real server answers a `POST` to an unknown console
-route with 405 and `GET /capabilities` with 404, and the app treats both as "read only".
+Until the companion route below is turned on, no HTTP route accepts a message: the server answers
+`GET /capabilities` with `sendMessage: false` (older servers with 404) and the app stays read only.
 
-## Security model today
+## Security model
 
 - Host allow-list (loopback, the bind host, the configured base URL host) and an Origin check.
-- Optional Cloudflare Access. The verifier requires a non-empty `sub`, so a service token is unlikely to pass.
-- The MCP endpoint has its own bearer token. Nothing is issued for a native app.
+- Optional Cloudflare Access, verified by the harness on every request (`src/console/cloudflare-access.ts`).
+- The MCP endpoint has its own bearer token, unrelated to the app.
 - The stream redacts direct messages.
 
-The app never renders secret values and stores no credential yet. It allows plain HTTP only for local
-networking, and runs sandboxed with outbound network access only.
+The app never renders secret values, allows plain HTTP only for local networking, and runs sandboxed
+with outbound network access only.
 
-## Proposed write contract (client and mock only)
+## Sending: identity and contract
 
-Implemented in the Swift client and in `apps/apple/MockHarness/server.mjs`. **Not implemented in the
-harness**, because it needs an identity decision (below).
+Decided on 2026-12-05: **Cloudflare Access carries the identity.** Other options can be added later.
+
+```yaml
+webConsole:
+  enabled: true
+  baseUrl: https://harness.example.net
+  cloudflareAccess: { enabled: true, issuer: https://your-team.cloudflareaccess.com, audience: AUD_TAG }
+  companion:
+    enabled: true                 # default false
+    users:
+      you@example.com: U0123ABCDEF   # verified Access email (lowercase) to Slack user id
+```
+
+`companion.enabled` is refused at config validation unless `webConsole.enabled` and
+`cloudflareAccess.enabled` are both on, so a loopback or otherwise unauthenticated listener can never
+accept a message. Only an email in `users` may send. There is no default user and no wildcard.
 
 ```
 GET  /console2/api/v1/capabilities
-  200 {"apiVersion": 1, "features": {"sendMessage": true}}
+  200 {"apiVersion": 1, "features": {"sendMessage": true | false}, "reason"?: "..."}
 
 POST /console2/api/v1/channels/:id/threads/:key/messages
-  Idempotency-Key: <uuid>            required
-  Authorization: Bearer <token>      when the harness requires one
-  {"text": "..."}
-  202 {"requestId": "...", "status": "accepted" | "duplicate", "disposition": "started" | "queued"}
-  401 / 403 / 404 / 409 with {"error": "..."}
+  Idempotency-Key: 16 to 64 letters, digits or hyphens     required
+  Content-Type: application/json
+  {"text": "..."}                                          1 to 8000 characters
+  202 {"requestId": "slack:<channel>:<ts>", "status": "accepted" | "duplicate", "disposition": "started" | "queued"}
+  401 no session, 403 not allowed, 404 unknown or off, 409 not a live conversation, 429, 502
 ```
 
-The user entry in the transcript carries the same `requestId`, which is how the client confirms a
-message whose response it never saw. A send with an uncertain outcome is retried with the same key.
-The app does not simulate Slack events and does not create threads.
+What the harness does with an accepted message (`src/slack/app.ts`, `companionSend`):
 
-## Decision needed before the server side
+1. Maps the verified email to the configured Slack user and applies the channel's own `allowUsers`.
+   Direct messages are refused.
+2. Resolves the target. `main` or the current front conversation posts at the channel root; an
+   existing agent-created thread gets a reply in that thread. The app cannot create a thread.
+3. Posts the text into Slack as the bot, attributed ("from the companion app") to the person, with
+   mentions and link parsing off. Slack stays the canonical record.
+4. Runs the normal pipeline with that post's timestamp, as the mapped user, exactly as if the person
+   had typed it in Slack. Queueing and steering behave the same.
 
-How is a message from the app authorized and attributed? This is a stop-and-ask item in the spec
-(identity model, data access). One candidate, not chosen: an operator-configured app token mapped to
-the owner's identity, with the harness mirroring the message into the Slack channel and running the
-normal pipeline under a `companion:<idempotency key>` request id, so there stays one canonical
-conversation.
+It does not simulate a Slack event and exposes no Slack-only function: merge and deploy approvals
+still need a real Slack interaction. The route has its own rate limit per user, a same-origin check,
+and never echoes message text in an error.
+
+`GET /tree` now also reports `front` on a channel: the key of the conversation that channel-root
+messages join. The app shows that as the main conversation.
+
+### Sign-in from the app
+
+An identity provider will not run in an embedded web view, so the app opens the system sign-in sheet
+(`ASWebAuthenticationSession`) at `GET /console2/api/v1/companion/session?state=<random>`. Cloudflare
+Access signs the person in first. The harness then shows a consent page, and only after a same-origin
+button press redirects to `seneschal-companion://access-session` with the state and the request's own
+Access token. The app checks the state, stores the token in the Keychain, and sends it as
+`cf-access-token` (for the Cloudflare edge) and `cf-access-jwt-assertion` (for the harness).
+
+Things to know:
+
+- The app holds the person's own Access session token for that application, with the same lifetime
+  and the same reach as their browser session. It is in the Keychain, never in files or logs. When it
+  expires or is revoked the app returns to the sign-in screen.
+- A harness that is not behind Access needs no sign-in and is read only.
+
+### Limits
+
+- Duplicate protection is held in memory. A retry with the same key after a harness restart, or after
+  a Slack post whose outcome was unknown, can post twice.
+- Not yet run against a real Cloudflare Access application or a harness connected to Slack. Covered by
+  deterministic tests on both sides and a simulator run against the mock in `--access` mode.
 
 ## Voice input
 
@@ -92,5 +135,5 @@ one-time model download from Hugging Face. See `apps/apple/README.md`.
 
 ## Not supported yet
 
-Sending against a real harness, a credential screen and Keychain storage, editing anything in Context,
-Workspace or Scheduled, decision cards, attachments, notifications, and search.
+Other identity options, durable duplicate protection, editing anything in Context, Workspace or
+Scheduled, decision cards, attachments, notifications, and search.

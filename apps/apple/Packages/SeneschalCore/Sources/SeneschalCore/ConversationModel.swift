@@ -52,14 +52,16 @@ public final class ConversationModel {
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var deliveries: [String: Task<Void, Never>] = [:]
 
-    public init(channelId: String, threadKey: String, api: HarnessAPI, timing: ConversationTiming = ConversationTiming(), initialDraft: String = "",
+    public init(channelId: String, threadKey: String, api: HarnessAPI, timing: ConversationTiming = ConversationTiming(), initialDraft: String = "", isMain: Bool? = nil,
                 maxEntries: Int = 600, now: @escaping () -> Date = Date.init, saveDraft: @escaping (String) -> Void = { _ in }, onTreeChanged: @escaping () -> Void = {}) {
         self.channelId = channelId; self.threadKey = threadKey; self.api = api; self.timing = timing
+        self.isMain = isMain ?? (threadKey == "main")
         self.state = ConversationState(maxEntries: maxEntries)
         self.composerText = initialDraft; self.saveDraft = saveDraft; self.onTreeChanged = onTreeChanged; self.now = now
     }
 
-    public var isMain: Bool { threadKey == "main" }
+    /// Whether this is the project's front door rather than a work thread.
+    public let isMain: Bool
     public var isFollowing: Bool { streamTask != nil }
 
     // MARK: Following

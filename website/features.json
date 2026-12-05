@@ -362,6 +362,17 @@
         ]
       },
       {
+        "id": "companion-send",
+        "title": "Messages from a native companion client",
+        "description": "Optionally let a signed-in person send a message from a native client. It is off by default, needs Cloudflare Access session validation, and only accepts people whose verified email is mapped to a Slack user in config. The message is posted in the Slack channel with attribution and runs through the normal pipeline. Threads are still created only by the agent, and merge and deploy approvals stay in Slack.",
+        "sources": [
+          "src/console2/companion.ts",
+          "src/slack/companion-target.ts",
+          "src/slack/app.ts",
+          "docs/companion-app.md"
+        ]
+      },
+      {
         "id": "workspace",
         "title": "Workspace & database inspection",
         "description": "Browse workspace metadata and bounded read-only SQLite snapshots through the console’s access boundary. Symlinks are not followed and direct-message workspaces are withheld.",

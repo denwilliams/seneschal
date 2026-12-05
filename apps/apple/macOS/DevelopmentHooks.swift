@@ -23,7 +23,7 @@ enum DevelopmentHooks {
         #if DEBUG
         if env["SENESCHAL_SERVER"] != nil { return AppModel(settings: InMemorySettings()) }
         #endif
-        return AppModel()
+        return AppModel(credentials: KeychainCredentials())
     }
 
     static func makeDictation() -> DictationModel {

@@ -23,27 +23,38 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
    last run, last error, recent runs). A segmented detail pane on the Mac, a project menu on iPhone.
    Uses existing routes only: `/memory`, `/extend`, `/tasks`, `/workspace`, `/artifacts`.
 
+6. **Milestone 1, send (harness).** Identity decided on 2026-12-05: Cloudflare Access. The harness has
+   `webConsole.companion` (off by default, needs Access, explicit email to Slack user map), a
+   `/capabilities` route and the message route, which mirrors the text into Slack with attribution and
+   runs the normal pipeline. The app signs in through the system sheet, keeps the Access session in
+   the Keychain, returns to sign-in when it ends, and uses the channel's front conversation as main.
+
 ## Verification
 
-- `swift test`: 59 tests pass. 54 are deterministic: conversations (wire decoding, SSE parsing, duplicate
-  and out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported, uncertain
-  send), dictation (insert without sending, a second composer cannot take over, microphone denied,
-  nothing heard, model failure and retry, cancel) and the project panes (tolerant decoding, one pane
-  failing alone, runs grouped by job, folder paging, no path built from an unlisted name, links kept
-  on the harness). 5 run against the real console server code over its fixture when
-  `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
+- `swift test`: 71 tests, 0 failures. 66 are deterministic: conversations (wire decoding, SSE parsing,
+  duplicate and out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported,
+  uncertain send), sign-in (callback checks, expired and refused sessions, relaunch, a session ending
+  while open, sign out), dictation and the project panes. 5 run against the real console server code
+  when `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
+- Harness: `src/console2/companion.test.ts` and `src/slack/companion.test.ts`, 15 tests pass (off by
+  default, unauthorized, forbidden, duplicate including concurrent, request guards, rate limit,
+  attribution, thread reply, queued, refusals admit nothing, session handoff). `npm run typecheck` is
+  clean. The full `npm test` on this Mac has 26 failures in sandbox, keychain and store suites that
+  fail the same way without this change.
 - `xcodebuild` succeeds for `SeneschalMac` and `SeneschalPhone` (simulator).
 - Voice: the Mac app transcribed a synthesized recording through the real model and the real composer
   path, word for word apart from "six thirty" becoming "6.30". The model download was 470 MB.
 - Mac app run against the mock and against the real console dev server; iPhone app run in the
-  simulator against the mock. Evidence in `docs/screenshots/companion-app/`.
+  simulator against the mock, including sign-in, consent, and an authenticated send in `--access`
+  mode. Evidence in `docs/screenshots/companion-app/`.
 
 ## Known gaps
 
-- **Milestone 1 is not complete.** Sending works only against the mock. The harness has no route that
-  accepts a message, and adding one needs an identity decision (see `docs/companion-app.md`).
-- The real-server checks use the console dev server over fixture data, not a running harness with Slack.
-- No credential screen or Keychain storage (deliberately waiting on the identity decision); a harness behind Cloudflare Access is not reachable yet.
+- **Milestone 1 is not signed off.** Sending has not been run against a real Cloudflare Access
+  application or a harness connected to Slack, and there is no fresh Mac window evidence for sign-in
+  (the Mac screen was locked; the iPhone simulator run stands in).
+- Duplicate protection for sends is in memory only, so a retry across a harness restart can post twice.
+- Access is the only identity option. A harness without Access is read only.
 - iOS is compile-and-smoke only (the transcript now opens at the newest message, checked on a 2,400 entry conversation).
 - Voice has not been tried with a live microphone: the permission prompt needs a person. iPhone voice
   compiles but has not been run. Apple silicon only. The first use downloads the 470 MB model (it took
@@ -58,9 +69,10 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 
 ## Website
 
-Unchanged. Nothing user-facing has shipped in the harness, and the app is unreleased.
+`website/features.json` has a `companion-send` entry for the opt-in harness route. The app itself is
+unreleased and is not advertised.
 
 ## Next recommended slice
 
-Once the identity question is answered: the harness send route behind a config flag with tests, then
-the token screen and Keychain storage, then Milestone 2 (thread attention and decision cards).
+A live check against the real harness behind Access, then Milestone 2 (thread attention and decision
+cards), then durable duplicate protection.

@@ -38,10 +38,15 @@ struct PhoneRootView: View {
                 .refreshable { await app.refreshTree() }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu { Button("Disconnect", role: .destructive) { app.disconnect() } } label: { Image(systemName: "ellipsis.circle") }
+                        Menu {
+                            if let who = app.signedInAs { Section("Signed in as \(who)") { Button("Sign Out") { app.signOut() } } }
+                            Button("Disconnect", role: .destructive) { app.disconnect() }
+                        } label: { Image(systemName: "ellipsis.circle") }
                     }
                 }
             }
+        case .needsSignIn:
+            SignInView()
         case .needsConnection, .connecting, .failed:
             ConnectView()
         }
@@ -121,9 +126,9 @@ private struct PhoneThreadsScreen: View {
 enum PhoneHooks {
     static func makeAppModel() -> AppModel {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["SENESCHAL_SERVER"] != nil { return AppModel(settings: InMemorySettings()) }
+        if ProcessInfo.processInfo.environment["SENESCHAL_SERVER"] != nil { return AppModel(settings: InMemorySettings(), credentials: InMemoryCredentials()) }
         #endif
-        return AppModel()
+        return AppModel(credentials: KeychainCredentials())
     }
 
     static func connect(_ app: AppModel) async {

@@ -147,6 +147,27 @@ public struct ConversationState: Sendable {
         }
         let confirmed = Set(entries.compactMap(\.requestId))
         if !confirmed.isEmpty { outgoing.removeAll { confirmed.contains($0.id) } }
+        settleAcceptedByText()
+    }
+
+    /// A harness that does not echo request ids: an accepted message is in history once a user entry from after it was
+    /// written carries its text. Only accepted messages are matched, so a failed or unconfirmed one is never hidden, and
+    /// each history entry settles at most one message.
+    private mutating func settleAcceptedByText() {
+        guard outgoing.contains(where: { if case .accepted = $0.delivery { return true } else { return false } }) else { return }
+        var used = Set<String>()
+        outgoing.removeAll { message in
+            guard case .accepted = message.delivery else { return false }
+            let wanted = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let match = entries.last(where: { entry in
+                guard entry.role == .user, entry.requestId == nil, !used.contains(entry.key), let text = entry.text, text.contains(wanted) else { return false }
+                // Clocks differ a little between the device and the harness.
+                guard let at = entry.at.flatMap(DisplayText.date) else { return false }
+                return at >= message.createdAt.addingTimeInterval(-30)
+            }) else { return false }
+            used.insert(match.key)
+            return true
+        }
     }
 
     // MARK: Live

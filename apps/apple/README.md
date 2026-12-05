@@ -42,6 +42,13 @@ Mock, with sending (`--read-only` turns sending off):
 node apps/apple/MockHarness/server.mjs --port 4031
 ```
 
+Mock behind a pretend Cloudflare Access (`--access`): every request needs a session, and the app goes
+through the sign-in sheet and consent page. The token is synthetic and unsigned.
+
+```bash
+node apps/apple/MockHarness/server.mjs --port 4031 --access
+```
+
 The real console server code over its fixture, read only:
 
 ```bash
@@ -54,6 +61,13 @@ Enter the address in the app's connect screen, or launch a debug build with
 ```bash
 cd apps/apple/Packages/SeneschalCore && SENESCHAL_TEST_SERVER=http://127.0.0.1:4020 swift test
 ```
+
+## Signing in
+
+A harness behind Cloudflare Access answers without a session, so the app shows a sign-in screen and
+opens the system sign-in sheet. The session is kept in the Keychain (debug launches that use
+`SENESCHAL_SERVER` keep it in memory). Sending also needs `webConsole.companion` turned on in the
+harness; see `docs/companion-app.md`.
 
 ## Screenshots
 

@@ -67,7 +67,9 @@ final class WireTests: XCTestCase {
         let post = transport.log.requests[1]
         XCTAssertEqual(post.url?.absoluteString, "http://h:1/prefix/console2/api/v1/channels/C1/threads/1700.01/messages")
         XCTAssertEqual(post.value(forHTTPHeaderField: "idempotency-key"), "k1")
-        XCTAssertEqual(post.value(forHTTPHeaderField: "authorization"), "Bearer t0ken")
+        XCTAssertEqual(post.value(forHTTPHeaderField: "cf-access-token"), "t0ken")
+        XCTAssertEqual(post.value(forHTTPHeaderField: "cf-access-jwt-assertion"), "t0ken")
+        XCTAssertNil(post.value(forHTTPHeaderField: "authorization"))
         XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: post.httpBody!), ["text": "hi"])
     }
 

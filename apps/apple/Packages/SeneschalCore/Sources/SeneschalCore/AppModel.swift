@@ -11,6 +11,8 @@ public final class AppModel {
         case needsConnection
         case connecting
         case connected
+        /// The harness is behind Cloudflare Access and the app has no session, or the one it had ended.
+        case needsSignIn
         case failed(HarnessError)
     }
 
@@ -25,7 +27,15 @@ public final class AppModel {
     /// The thread open beside the selected project's main conversation.
     public private(set) var openThreadKey: String?
 
+    /// The sign-in the app is offering or has open, while `phase` is `needsSignIn`.
+    public private(set) var signIn: AccessSignIn?
+    /// Why the last sign-in did not take, in words for the person.
+    public private(set) var signInError: String?
+    /// Who the Access session says is signed in, for display only.
+    public private(set) var signedInAs: String?
+
     @ObservationIgnored private let settings: SettingsStore
+    @ObservationIgnored private let credentials: CredentialStore
     @ObservationIgnored private let makeAPI: (HarnessEndpoint) -> HarnessAPI
     @ObservationIgnored private let timing: ConversationTiming
     @ObservationIgnored private var api: HarnessAPI?
@@ -35,9 +45,9 @@ public final class AppModel {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration?
 
-    public init(settings: SettingsStore = UserDefaultsSettings(), timing: ConversationTiming = ConversationTiming(), pollInterval: Duration? = .seconds(30),
+    public init(settings: SettingsStore = UserDefaultsSettings(), credentials: CredentialStore = InMemoryCredentials(), timing: ConversationTiming = ConversationTiming(), pollInterval: Duration? = .seconds(30),
                 makeAPI: @escaping (HarnessEndpoint) -> HarnessAPI = { HTTPHarnessAPI(endpoint: $0) }) {
-        self.settings = settings; self.makeAPI = makeAPI; self.timing = timing; self.pollInterval = pollInterval
+        self.settings = settings; self.credentials = credentials; self.makeAPI = makeAPI; self.timing = timing; self.pollInterval = pollInterval
     }
 
     public var savedServerText: String { settings.string(SettingsKey.serverURL) ?? "" }
@@ -45,7 +55,7 @@ public final class AppModel {
     public var canSend: Bool { capabilities.features.sendMessage }
     /// Why the composer is off, when it is.
     public var sendUnavailableReason: String? {
-        canSend ? nil : "This harness does not accept messages from the app yet. You can read and follow along live."
+        canSend ? nil : (capabilities.reason ?? "This harness does not accept messages from the app yet. You can read and follow along live.")
     }
 
     // MARK: Connection
@@ -63,7 +73,11 @@ public final class AppModel {
         }
         teardown()
         phase = .connecting
-        let api = makeAPI(HarnessEndpoint(baseURL: url))
+        let host = Self.credentialKey(url)
+        var token = credentials.token(for: host)
+        // A session that has already ended would only earn a refusal.
+        if let held = token, let expiry = AccessSession.expiry(of: held), expiry <= Date() { credentials.set(nil, for: host); token = nil }
+        let api = makeAPI(HarnessEndpoint(baseURL: url, token: token))
         do {
             async let tree = api.tree()
             async let caps = api.capabilities()
@@ -72,15 +86,60 @@ public final class AppModel {
             serverURL = url
             capabilities = loadedCaps
             settings.set(url.absoluteString, for: SettingsKey.serverURL)
+            signedInAs = token.flatMap(AccessSession.email)
+            signIn = nil; signInError = nil
             apply(loadedTree)
             phase = .connected
             startPolling()
+        } catch HarnessError.unauthorized {
+            // Remember the address, so the sign-in screen comes back after a relaunch too.
+            settings.set(url.absoluteString, for: SettingsKey.serverURL)
+            requireSignIn(at: url)
         } catch let error as HarnessError { phase = .failed(error)
         } catch { phase = .failed(.transport(error.localizedDescription)) }
     }
 
+    // MARK: Sign-in
+
+    static func credentialKey(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        return url.port.map { "\(host):\($0)" } ?? host
+    }
+
+    private func requireSignIn(at url: URL) {
+        credentials.set(nil, for: Self.credentialKey(url))
+        teardown()
+        signIn = AccessSignIn(baseURL: url)
+        phase = .needsSignIn
+    }
+
+    /// The system sign-in sheet came back. A callback that does not answer the sign-in on offer changes nothing.
+    public func completeSignIn(callback: URL) async {
+        guard phase == .needsSignIn, let attempt = signIn else { return }
+        do {
+            let token = try attempt.token(from: callback)
+            credentials.set(token, for: Self.credentialKey(attempt.baseURL))
+            signInError = nil
+            await connect(to: attempt.baseURL.absoluteString)
+            if phase == .needsSignIn { signInError = "The harness did not accept that session. Check that your account is allowed, then try again." }
+        } catch AccessSignIn.Failure.expired { signInError = "That session had already ended. Try again."
+        } catch { signInError = "Sign-in did not finish. Try again." }
+    }
+
+    /// The sheet was closed or failed before returning.
+    public func signInFailed(_ message: String?) { signInError = message }
+
+    /// Forget the Access session for this harness and ask for a new one.
+    public func signOut() {
+        guard let url = serverURL ?? signIn?.baseURL else { return }
+        signedInAs = nil
+        requireSignIn(at: url)
+    }
+
     /// Forget this harness. Unsent drafts stay stored against it.
     public func disconnect() {
+        if let url = serverURL ?? signIn?.baseURL { credentials.set(nil, for: Self.credentialKey(url)) }
+        signIn = nil; signInError = nil; signedInAs = nil
         teardown()
         settings.set(nil, for: SettingsKey.serverURL)
         phase = .needsConnection
@@ -125,6 +184,9 @@ public final class AppModel {
         do {
             apply(try await api.tree())
             treeError = nil
+        } catch HarnessError.unauthorized {
+            // The Access session ended while the app was open.
+            if let url = serverURL { requireSignIn(at: url); signInError = "Your session ended. Sign in again to carry on." }
         } catch let error as HarnessError { treeError = error
         } catch {}
     }
@@ -136,8 +198,9 @@ public final class AppModel {
             let remembered = settings.string(SettingsKey.selectedProject)
             let fallback = projects.first { $0.live && !$0.isDm } ?? projects.first
             setSelection(projects.first { $0.id == remembered }?.id ?? fallback?.id, persist: false)
-        } else if let key = openThreadKey, selectedProject?.nodes.contains(where: { $0.id == key }) == false {
-            // The thread is no longer listed (old idle threads are trimmed from the tree). Its conversation stays open.
+        } else {
+            // The front door can move (the harness starts a new main conversation); follow it.
+            syncFollowing()
         }
     }
 
@@ -161,7 +224,7 @@ public final class AppModel {
     // MARK: Conversations
 
     public var mainConversation: ConversationModel? {
-        selectedProjectId.flatMap { conversation(channelId: $0, threadKey: "main") }
+        selectedProject.flatMap { conversation(channelId: $0.id, threadKey: $0.mainKey, isMain: true) }
     }
 
     public var threadConversation: ConversationModel? {
@@ -173,14 +236,14 @@ public final class AppModel {
 
     /// The model for a conversation. One instance per conversation per connection, so its history and its draft are
     /// never shared with, or sent to, another.
-    public func conversation(channelId: String, threadKey: String) -> ConversationModel? {
+    public func conversation(channelId: String, threadKey: String, isMain: Bool? = nil) -> ConversationModel? {
         guard let api, let serverURL else { return nil }
         let id = "\(channelId)/\(threadKey)"
         if let existing = conversations[id] { return existing }
         let draftKey = SettingsKey.draft(server: serverURL.absoluteString, channelId: channelId, threadKey: threadKey)
         let settings = self.settings
         let model = ConversationModel(
-            channelId: channelId, threadKey: threadKey, api: api, timing: timing, initialDraft: settings.string(draftKey) ?? "",
+            channelId: channelId, threadKey: threadKey, api: api, timing: timing, initialDraft: settings.string(draftKey) ?? "", isMain: isMain,
             saveDraft: { text in settings.set(text.isEmpty ? nil : text, for: draftKey) },
             onTreeChanged: { [weak self] in self?.requestTreeRefresh() })
         conversations[id] = model
@@ -199,13 +262,14 @@ public final class AppModel {
     /// Follow what is on screen and nothing else: the selected project's main conversation and its open thread.
     private func syncFollowing() {
         var wanted: Set<String> = []
+        let mainKey = selectedProject?.mainKey ?? "main"
         if let project = selectedProjectId {
-            wanted.insert("\(project)/main")
+            wanted.insert("\(project)/\(mainKey)")
             if let key = openThreadKey { wanted.insert("\(project)/\(key)") }
         }
         for (id, model) in conversations where !wanted.contains(id) { model.stop() }
         if let project = selectedProjectId {
-            conversation(channelId: project, threadKey: "main")?.start()
+            conversation(channelId: project, threadKey: mainKey, isMain: true)?.start()
             if let key = openThreadKey { conversation(channelId: project, threadKey: key)?.start() }
         }
     }

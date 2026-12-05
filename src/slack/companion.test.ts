@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HarnessApp } from "./app.ts";
+import { companionTarget } from "./companion-target.ts";
+import { HarnessConfigSchema } from "../config/schema.ts";
+import { CompanionRefusal } from "../console2/source.ts";
+import { ChannelRegistry } from "../workspace/registry.ts";
+
+const dirs: string[] = [];
+after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function fixture(options: { allowUsers?: string[]; slackFails?: boolean } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "slack-companion-")); dirs.push(dataDir);
+  const posted: any[] = [];
+  const handled: any[] = [];
+  const client = { chat: { postMessage: async (input: any) => {
+    if (options.slackFails) throw new Error("channel_not_found");
+    posted.push(input); return { ts: `1793520000.${String(posted.length).padStart(6, "0")}` };
+  } } };
+  const harness = Object.assign(Object.create(HarnessApp.prototype), {
+    opts: { dataDir }, app: { client }, registry: new ChannelRegistry(dataDir),
+    config: HarnessConfigSchema.parse({ defaults: { allowUsers: options.allowUsers ?? ["U0OWNER"] }, channels: { general: {} } }),
+    channelName: async () => "general", companionSends: new Map(), turnSteering: new Map(), turnQueue: new Map(),
+    handle: async (_client: unknown, msg: unknown, requestId: string) => { handled.push({ msg, requestId }); },
+    companionTargetFor: async (_channel: unknown, threadKey: string) => {
+      if (threadKey === "main") return { key: "coordinator", threadTs: "" };
+      if (threadKey === "1700000000.000100") return { key: threadKey, threadTs: threadKey };
+      throw new CompanionRefusal(404, "No such conversation.");
+    },
+  });
+  const send = (over: Record<string, string> = {}) => harness.console2Source().companion.send({ channelId: "CGENERAL", threadKey: "main", userId: "U0OWNER", text: "ship <!channel> & go", key: "k-000000000000001", ...over });
+  return { harness, posted, handled, send };
+}
+
+test("a companion message is mirrored into Slack, attributed, and handled as that person's message", async () => {
+  const f = fixture();
+  const receipt = await f.send();
+  assert.deepEqual(receipt, { requestId: "slack:CGENERAL:1793520000.000001", status: "accepted", disposition: "started" });
+  assert.equal(f.posted.length, 1);
+  const post = f.posted[0];
+  assert.equal(post.channel, "CGENERAL");
+  assert.equal(post.thread_ts, undefined);
+  // The mirror says who spoke and from where, and cannot ping the channel or be parsed into something else.
+  assert.match(post.text, /<@U0OWNER> from the companion app/);
+  assert.doesNotMatch(post.text, /<!channel>/);
+  assert.equal(post.parse, "none");
+  assert.equal(post.link_names, false);
+  assert.deepEqual(post.metadata, { event_type: "harness_companion_message", event_payload: { user_id: "U0OWNER", key: "k-000000000000001" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.handled, [{ requestId: receipt.requestId, msg: { channelId: "CGENERAL", channelType: "channel", userId: "U0OWNER", text: "ship <!channel> & go", ts: "1793520000.000001" } }]);
+});
+
+test("duplicate: the same key is one Slack post and one turn, also when sent concurrently", async () => {
+  const f = fixture();
+  const [a, b] = await Promise.all([f.send(), f.send()]);
+  const c = await f.send();
+  assert.equal(a.status, "accepted");
+  assert.equal(b.status, "duplicate");
+  assert.equal(c.status, "duplicate");
+  assert.equal(b.requestId, a.requestId);
+  assert.equal(c.requestId, a.requestId);
+  assert.equal(f.posted.length, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.handled.length, 1);
+  // Another person's identical key is a different request.
+  const other = fixture({ allowUsers: ["U0OWNER", "U0OTHER"] });
+  await other.send();
+  assert.equal((await other.send({ userId: "U0OTHER" })).status, "accepted");
+  assert.equal(other.posted.length, 2);
+});
+
+test("a reply goes into the existing Slack thread and reports a busy conversation as queued", async () => {
+  const f = fixture();
+  f.harness.turnQueue.set("CGENERAL:1700000000.000100", Promise.resolve());
+  const receipt = await f.send({ threadKey: "1700000000.000100" });
+  assert.equal(receipt.disposition, "queued");
+  assert.equal(f.posted[0].thread_ts, "1700000000.000100");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.handled[0].msg.threadTs, "1700000000.000100");
+});
+
+test("refusals admit nothing: channel allow-list, direct messages, unknown conversations, Slack failure", async () => {
+  const blocked = fixture({ allowUsers: ["U0SOMEONEELSE"] });
+  await assert.rejects(blocked.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 403);
+  const f = fixture();
+  await assert.rejects(f.send({ channelId: "D0DIRECT" }), (error: unknown) => error instanceof CompanionRefusal && error.status === 403);
+  await assert.rejects(f.send({ threadKey: "1700000000.999999" }), (error: unknown) => error instanceof CompanionRefusal && error.status === 404);
+  assert.equal(f.posted.length + blocked.posted.length, 0);
+  assert.equal(f.handled.length + blocked.handled.length, 0);
+  const down = fixture({ slackFails: true });
+  await assert.rejects(down.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 502 && !/channel_not_found|ship/.test(error.message));
+  assert.equal(down.handled.length, 0);
+  // A refusal does not burn the key: the same request can succeed later.
+  assert.equal((await f.send({ threadKey: "1700000000.999999" }).catch(() => f.send())).status, "accepted");
+});
+
+test("target: main is the current coordinator, and only an existing Slack thread takes a reply", async () => {
+  const store = (front = "coordinator") => ({
+    coordinatorKey: async () => front,
+    hasThread: async (key: string) => ["1700000000.000100", "scheduled-abc", "child-1"].includes(key),
+    threadDestination: async (key: string) => (key === "child-1" ? "1700000000.000200" : key),
+  });
+  assert.deepEqual(await companionTarget(store(), "main"), { key: "coordinator", threadTs: "" });
+  assert.deepEqual(await companionTarget(store("coordinator-2"), "main"), { key: "coordinator-2", threadTs: "" });
+  assert.deepEqual(await companionTarget(store("coordinator-2"), "coordinator-2"), { key: "coordinator-2", threadTs: "" });
+  assert.deepEqual(await companionTarget(store(), "1700000000.000100"), { key: "1700000000.000100", threadTs: "1700000000.000100" });
+  assert.deepEqual(await companionTarget(store(), "child-1"), { key: "child-1", threadTs: "1700000000.000200" });
+  const status = (key: string, front?: string) => companionTarget(store(front), key).then(() => 0, (error: CompanionRefusal) => error.status);
+  assert.equal(await status("coordinator", "coordinator-2"), 409);
+  assert.equal(await status("1700000000.424242"), 404);
+  assert.equal(await status("scheduled-abc"), 409);
+});

@@ -439,6 +439,11 @@ export class DurableChannelStore {
     }
   }
 
+  /** The key a new channel-root message would join now. */
+  async coordinatorKey(): Promise<string> {
+    return (await this.harness.snapshot(CoordinatorDoc, context))?.key ?? "coordinator";
+  }
+
   async threadDestination(key: string): Promise<string> {
     return (await this.harness.snapshot(DestinationFamily, key, context))?.threadTs ?? (isCoordinatorKey(key) ? "" : key);
   }

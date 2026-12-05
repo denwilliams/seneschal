@@ -44,17 +44,22 @@ public struct TreeChannel: Codable, Sendable, Hashable, Identifiable {
     public var factory: String?
     public var nodes: [TreeNode]
     public var hiddenNodes: Int?
+    /// The conversation a message typed in the channel joins now, when the harness names one. It is the project's front door.
+    public var front: String?
 
     public init(id: String, name: String? = nil, isDm: Bool = false, linkable: Bool = true, state: ActivityState = .idle, activeTasks: Int = 0,
-                lastActivity: String? = nil, live: Bool = true, factory: String? = nil, nodes: [TreeNode] = [], hiddenNodes: Int? = nil) {
+                lastActivity: String? = nil, live: Bool = true, factory: String? = nil, nodes: [TreeNode] = [], hiddenNodes: Int? = nil, front: String? = nil) {
+        self.front = front
         self.id = id; self.name = name; self.isDm = isDm; self.linkable = linkable; self.state = state; self.activeTasks = activeTasks
         self.lastActivity = lastActivity; self.live = live; self.factory = factory; self.nodes = nodes; self.hiddenNodes = hiddenNodes
     }
 
     public var displayName: String { name ?? (isDm ? "Direct message" : id) }
+    /// The key of the main conversation: the harness's front door when it names one, else the channel's trunk.
+    public var mainKey: String { front ?? "main" }
     /// Agent-created work threads, newest activity first.
     public var threads: [TreeNode] {
-        nodes.filter { $0.kind == .thread }.sorted { ($0.lastActivity ?? "") > ($1.lastActivity ?? "") }
+        nodes.filter { $0.kind == .thread && $0.id != front }.sorted { ($0.lastActivity ?? "") > ($1.lastActivity ?? "") }
     }
     /// Threads waiting on a person, as the server reports it.
     public var attentionCount: Int { nodes.filter { $0.state == .blocked }.count }
@@ -196,8 +201,10 @@ public struct Capabilities: Codable, Sendable, Hashable {
     }
     public var apiVersion: Int
     public var features: Features
+    /// Why sending is off for this person, in the harness's words.
+    public var reason: String?
 
-    public init(apiVersion: Int, features: Features) { self.apiVersion = apiVersion; self.features = features }
+    public init(apiVersion: Int, features: Features, reason: String? = nil) { self.apiVersion = apiVersion; self.features = features; self.reason = reason }
 
     /// A harness without the capabilities route: everything the read-only console API offers, and nothing that writes.
     public static let readOnly = Capabilities(apiVersion: 1, features: Features())
