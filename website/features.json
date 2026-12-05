@@ -7,7 +7,7 @@
       {
         "id": "threads",
         "title": "Channel coordinator & deliberate threads",
-        "description": "Eligible channel posts receive in-channel replies; mentions and opt-in root handling still control new discussions. Reply beneath a tracked assistant answer without another mention to continue its source context, even after a restart; replies during streaming wait for that answer. Spawn separate work or continue beneath the originating user post, within existing channel and user permissions.",
+        "description": "Enable root-message responses for in-channel coordinator replies; otherwise eligible posts (such as mentions) get a thread beneath the user's post, with plain follow-ups welcome there. Unmentioned new posts stay ineligible when the setting is off. Existing threads and in-flight replies keep their route across config changes. Reply beneath a tracked assistant answer without another mention to continue its source context, even after a restart; replies during streaming wait for that answer. Spawn separate work or continue beneath the originating user post, within existing channel and user permissions.",
         "sources": [
           "src/slack/app.ts",
           "src/slack/history.ts",

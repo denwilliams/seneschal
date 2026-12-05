@@ -374,8 +374,8 @@ export class DurableChannelStore {
     return created;
   }
 
-  /** Channel roots share a coordinator; only explicitly continued roots alias its old generation. */
-  async incomingThreadKey(sourceTs: string, threadTs?: string): Promise<string> {
+  /** Existing source routes win over a changed default, including on event replay. */
+  async incomingThreadKey(sourceTs: string, threadTs?: string, defaultThreaded = false): Promise<string> {
     const post = await this.harness.snapshot(PostRouteFamily, threadTs || sourceTs, context);
     if (threadTs) {
       const reply = await this.harness.snapshot(ReplyPostFamily, threadTs, context);
@@ -388,7 +388,16 @@ export class DurableChannelStore {
       if (post && !(await this.hasThread(threadTs))) await this.forkReplyThread(post, threadTs);
       return threadTs;
     }
-    return post?.key ?? (await this.harness.snapshot(CoordinatorDoc, context))?.key ?? "coordinator";
+    if (post) return post.key;
+    if (defaultThreaded) {
+      // Select before starting work or emitting Slack output. The source post is already
+      // the root: no transition, coordinator handoff, or rerun is needed. `continued`
+      // makes subsequent replies use this same independent conversation after restart.
+      return this.harness.commit(async (tx) => (await tx.doc(PostRouteFamily, sourceTs, {
+        key: sourceTs, continued: true,
+      })).key, context);
+    }
+    return (await this.harness.snapshot(CoordinatorDoc, context))?.key ?? "coordinator";
   }
 
   async coordinatorPostOrigin(rootTs: string): Promise<{ key: string; userId: string; requestId: string } | undefined> {

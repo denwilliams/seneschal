@@ -2,8 +2,12 @@
 
 ## What people see
 
-Eligible new user channel posts receive in-channel replies. This changes placement,
-not eligibility: mentions, per-channel `respondToRootMessages`, allowed users,
+With `respondToRootMessages: true`, eligible new user channel posts receive
+in-channel replies from the coordinator. With the setting false or absent, they
+receive ordinary replies in a thread rooted at the source user's post. Further
+plain replies in that active thread continue its conversation without another
+mention. Unmentioned new root posts remain ineligible when the setting is off.
+This changes placement, not eligibility: mentions, allowed users,
 reaction invitations, and configured channel/DM policies still apply. DMs keep
 their existing behavior. Existing thread conversations are not migrated or moved.
 
@@ -47,7 +51,13 @@ The installed Pi Durable **1.7.0** API is
 with fresh `pi.live`, `pi.inbox`, usage, and provider state. It does not copy active
 tasks. This routing fix does not change the installed Pi Durable version.
 
-The existing shared trunk stays host-managed. Eligible roots share a coordinator
+The existing shared trunk stays host-managed. With root-message responses off,
+each eligible source root selects its own numeric thread key, forked from the
+shared trunk, before work starts. Its persisted source-post route is marked as
+threaded; history, turn origin, delivery, and active-thread participation agree.
+No coordinator work is copied or rerun to achieve default threading.
+
+With root-message responses enabled, eligible roots share a coordinator
 generation. At continuation, the currently running conversation becomes the source
 post's thread; a new idle coordinator is natively forked at the **pre-request**
 boundary. The thread retains the complete current discussion, while unrelated new
@@ -58,6 +68,15 @@ Channel-local Durable documents persist the current coordinator generation,
 source-post route, turn origin, thread destination, and thread-transition outbox.
 The fork and route publication share a commit. Existing numeric thread mappings
 remain compatible. No state or permissions are copied between channel stores.
+
+Config reloads affect the default for subsequent incoming roots, not routes
+already selected for an in-flight discussion. Streaming output stays in its
+selected destination, without splitting or duplicating the answer. Replays use
+the saved source route even if the setting has changed; restart recovery and
+uncertain-send reconciliation retain the recorded delivery destination. An
+existing coordinator source may still be deliberately continued by the user or
+tool, as before. Intentional top-level publishing (including factory/task status
+posts and visible scheduled roots) is not governed by this incoming-reply default.
 
 Ordinary assistant answer timestamps carry immutable, channel-local source
 conversation and request provenance. This includes streamed previews, frozen text,
@@ -110,4 +129,8 @@ publication is part of this feature change.
 Regression coverage includes real model/tool dispatch against synthetic Slack,
 parallel thread routing, duplicate outbox reconciliation, uncertain sends, a real
 SIGKILL during a busy continuation, response-stream retargeting, and the existing
-schedule/factory routing suites.
+schedule/factory routing suites. Conditional-default regressions exercise the
+actual Slack listeners, real Durable store, faux model and Slack delivery for
+absent/false/true settings, mention deduplication, unauthorized users, plain
+follow-ups, existing threads, DMs, concurrent source discussions, read-trigger
+reactions, live config reloads, replay, uncertain sends, and SIGKILL recovery.
