@@ -100,11 +100,15 @@ struct DecisionCardView: View {
                 Text("Blocked the same way \(card.earlier) earlier time\(card.earlier == 1 ? "" : "s"). This is the latest.").font(.caption).foregroundStyle(.secondary)
             }
             if !card.ways.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                let ways = VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(card.ways.prefix(4).enumerated()), id: \.offset) { _, way in
                         line("arrow.right", way)
                     }
                 }
+                // With buttons on the card, the harness's other routes are reference, not the first thing to read.
+                if card.canDecideHere || card.verification != nil {
+                    DisclosureGroup("Other ways to settle this") { ways.padding(.top, 2) }.font(.caption).foregroundStyle(.secondary)
+                } else { ways }
             }
             line(card.answeredByReply ? "arrowshape.turn.up.left" : card.canDecideHere ? "hand.tap" : "lock", card.whereDecided)
             if card.canDecideHere || card.verification?.state == "pending" { actionRow }

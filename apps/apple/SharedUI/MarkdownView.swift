@@ -8,7 +8,7 @@ struct MarkdownView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(MarkdownBlock.parse(DisplayText.slackLinksAsMarkdown(text)).enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
         }

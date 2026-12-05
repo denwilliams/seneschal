@@ -333,6 +333,11 @@ final class SlackTextTests: XCTestCase {
         XCTAssertEqual(DisplayText.userMessage("<@U1> says:\n\nask <mailto:a@b.co|a@b.co>").body, "ask a@b.co")
     }
 
+    func testASlackStyleLinkInAssistantTextBecomesAMarkdownLink() {
+        XCTAssertEqual(DisplayText.slackLinksAsMarkdown("Filed <https://github.com/o/r/issues/33|#33> for it"), "Filed [#33](https://github.com/o/r/issues/33) for it")
+        XCTAssertEqual(DisplayText.slackLinksAsMarkdown("a | b and <https://x.io>"), "a | b and <https://x.io>")
+    }
+
     func testACardThatHasWaitedWeeksIsToldApartFromAFreshOne() {
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         var card = DecisionCard(id: "task:1", kind: .blocked, title: "Work is blocked", work: "w", explanation: nil, revision: nil, ways: [], since: now.addingTimeInterval(-3 * 86_400), threadKey: nil, link: nil)

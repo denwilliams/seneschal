@@ -42,6 +42,13 @@ public enum DisplayText {
         return out
     }
 
+    /// The assistant sometimes writes a link the Slack way, `<https://x|label>`. In Markdown that reads as one long
+    /// address with the label glued on, so turn it into a Markdown link before the text is laid out.
+    public static func slackLinksAsMarkdown(_ text: String) -> String {
+        guard text.contains("|"), let pattern = try? NSRegularExpression(pattern: #"<(https?://[^<>|\s]+)\|([^<>\n]+)>"#) else { return text }
+        return pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "[$2]($1)")
+    }
+
     /// A thread's label in the tree is its key (a timestamp) when nothing better is known.
     public static func threadTitle(_ node: TreeNode) -> String {
         let label = node.label.trimmingCharacters(in: .whitespaces)
