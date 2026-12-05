@@ -28,12 +28,13 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
   // An inspect response is all the basic-settings mode needs to unmount and
   // remount the raw editor; keep checking CSP when the stylesheet is reused.
   await page.route("**/api/v1/config", (route) => route.fulfill({ json: {
-    defaults: { recentConversations: { basic: true, values: {}, unsupported: [] }, context: { basic: true, values: {}, unsupported: [] } }, channels: [], connectors: [],
+    defaults: { recentConversations: { basic: true, values: {}, unsupported: [] }, context: { basic: true, values: {}, unsupported: [] } }, channels: [{ key: "general", respondToRootMessages: { basic: true, value: true }, recentConversations: { basic: true, values: {}, unsupported: [] }, context: { basic: true, values: {}, unsupported: [] } }], connectors: [],
     contextDefaults: { threadBackfill: 50, channelBackfill: 0, dmBackfill: 20 },
     recentConversationDefaults: { enabled: true, debounceSeconds: 60, maxThreads: 10, model: "deepseek-flash", maxTranscriptChars: 8000 },
   } }));
   await page.getByRole("button", { name: "Basic settings", exact: true }).click();
   await expect(rawEditor(page)).toHaveCount(0);
+  await expect(page.getByLabel("Channel root-message replies", { exact: true })).toHaveValue("true");
   await expect(page.getByRole("region", { name: "Default history backfill", exact: true })).toContainText("Inherited built-in default: 0");
   await expect(page.getByLabel("Default channel backfill explicit override", { exact: true })).not.toBeChecked();
   await expect(page.getByRole("region", { name: "Default recent conversations", exact: true })).toContainText("Inherited built-in default: 60");

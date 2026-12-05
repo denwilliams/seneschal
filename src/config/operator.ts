@@ -110,6 +110,13 @@ function nodeAtStringPath(doc: Document, path: string[]): unknown {
   return node;
 }
 
+function rootMessageValue(v: unknown, doc: Document, path: string[]) {
+  const present = record(v) && Object.hasOwn(v, "respondToRootMessages");
+  const value = present ? v.respondToRootMessages : undefined;
+  return { basic: (!present || typeof value === "boolean") && safeContextPath(doc, path),
+    ...(present ? { value } : {}) };
+}
+
 /** Inspection does not require a valid schema, so an operator can fix invalid settings in either mode. */
 export function inspectOperatorConfig(text: string) {
   const raw: unknown = parseYaml(text) ?? {};
@@ -136,6 +143,7 @@ export function inspectOperatorConfig(text: string) {
     recentConversationDefaults: recentDefaults,
     defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]) },
     channels: Object.entries(record(raw.channels) ? raw.channels : {}).map(([key, value]) => ({ key, ...values(value),
+      respondToRootMessages: rootMessageValue(value, doc, ["channels", key, "respondToRootMessages"]),
       context: contextValues(value, doc, ["channels", key, "context"]) })),
   };
 }
@@ -198,7 +206,17 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
           throw new OperatorConfigError(422, "This context mapping, reference or YAML alias cannot be edited safely in Basic settings. Edit it explicitly in Raw YAML; the draft is unchanged.");
         }
       }
-      const allowed = contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
+      const rootMessageField = p.length === 3 && p[0] === "channels" && p[2] === "respondToRootMessages"
+        && form.channels.some((c) => c.key === p[1]);
+      if (rootMessageField) {
+        if (!edit.remove && typeof edit.value !== "boolean") {
+          throw new OperatorConfigError(422, "respondToRootMessages requires a boolean; remove the override to use the built-in false default.");
+        }
+        if (!form.channels.find((c) => c.key === p[1])!.respondToRootMessages.basic) {
+          throw new OperatorConfigError(422, "This channel, value, reference or YAML alias cannot be edited safely in Basic settings. Edit it explicitly in Raw YAML; the draft is unchanged.");
+        }
+      }
+      const allowed = rootMessageField || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
         || scalar && (p.length === 2 && p[0] === "defaults" && ["model", "thinkingLevel", "preferences"].includes(p[1]!)
         || p.length === 3 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && fields.some((field) => field === p[2]))
         || entry && !!connector && edit.remove
