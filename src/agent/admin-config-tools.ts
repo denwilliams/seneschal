@@ -12,12 +12,12 @@ export interface AdminConfigService {
   /** What the file says at a path, with literal secrets removed. */
   read(path: string[]): { path: string; found: boolean; value?: unknown; channels?: string[] };
   /** Apply a batch of changes as one validated, backed-up, reloaded change. Throws `ConfigEditError` with what to tell the person. */
-  edit(input: { edits: ConfigEdit[]; reason: string; actor: { channelId: string; channelKey?: string; userId: string } }): Promise<ConfigEditResult>;
+  edit(input: { edits: ConfigEdit[]; reason: string; actor: { channelId: string; channelKey?: string; userId: string; threadTs?: string } }): Promise<ConfigEditResult>;
   /**
    * Ask a person to approve a change that needs one (a sandbox, a shell, delegation). Posts the buttons and returns at once; nothing
    * is written until someone on `approvers` clicks. Throws `ConfigEditError` when the change is refused outright, or needs no approval.
    */
-  propose(input: { edits: ConfigEdit[]; reason: string; actor: { channelId: string; channelKey?: string; userId: string }; approvers: string[] }): Promise<{ id: string; changes: ConfigEditResult["changes"] }>;
+  propose(input: { edits: ConfigEdit[]; reason: string; actor: { channelId: string; channelKey?: string; userId: string; threadTs?: string }; approvers: string[] }): Promise<{ id: string; changes: ConfigEditResult["changes"] }>;
 }
 
 export interface AdminConfigToolsContext {
@@ -26,6 +26,7 @@ export interface AdminConfigToolsContext {
   /** This channel's key in the config: it is the one thing that can never be changed from inside it. */
   channelKey: string;
   currentUserId: () => string;
+  currentThreadTs?: () => string | undefined;
   /** Who may approve a change: the admin channel's own people. Empty means nobody can, and a request is refused. */
   approvers: () => string[];
 }
@@ -87,7 +88,7 @@ export function createAdminConfigTools(ctx: AdminConfigToolsContext): ToolDefini
         const result = await ctx.service.edit({
           edits: params.edits,
           reason: params.reason,
-          actor: { channelId: ctx.channelId, channelKey: ctx.channelKey, userId: ctx.currentUserId() },
+          actor: { channelId: ctx.channelId, channelKey: ctx.channelKey, userId: ctx.currentUserId(), ...(ctx.currentThreadTs ? { threadTs: ctx.currentThreadTs() ?? "" } : {}) },
         });
         const lines = result.changes.map((c) => `- ${c.path}: ${show(c.before)} → ${show(c.after)}`);
         const warnings = result.reload?.warnings.length ? `\nWarnings from the reload: ${result.reload.warnings.join(" ")}` : "";
@@ -138,7 +139,7 @@ export function createAdminConfigTools(ctx: AdminConfigToolsContext): ToolDefini
         const result = await ctx.service.propose({
           edits: params.edits,
           reason: params.reason,
-          actor: { channelId: ctx.channelId, channelKey: ctx.channelKey, userId: ctx.currentUserId() },
+          actor: { channelId: ctx.channelId, channelKey: ctx.channelKey, userId: ctx.currentUserId(), ...(ctx.currentThreadTs ? { threadTs: ctx.currentThreadTs() ?? "" } : {}) },
           approvers,
         });
         const lines = result.changes.map((c) => `- ${c.path}: ${show(c.before)} → ${show(c.after)}`);

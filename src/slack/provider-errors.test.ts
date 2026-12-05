@@ -47,7 +47,7 @@ async function visibleRun(
       },
     };
     const harness = {
-      taskStore, pool: { get() { return thread; } },
+      taskStore, pool: { get() { return thread; }, async drop() {} },
       pendingThread: new Map(), pendingUser: new Map(),
       config: { ui: { ackEmoji: "hourglass", showToolActivity: false }, schedules: { timezone: "UTC" } },
       opts: { botToken: "synthetic" }, botUserId: "UBOT", resumedRequests: new Set<string>(),

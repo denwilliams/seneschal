@@ -2,16 +2,18 @@
   {
     "id": "conversation",
     "title": "A capable colleague, right in Slack",
-    "intro": "Talk in threads, bring context along, and keep control of what gets posted.",
+    "intro": "Talk in-channel or in deliberate threads, bring context along, and keep control of what gets posted.",
     "features": [
       {
         "id": "threads",
-        "title": "Thread-first conversations",
-        "description": "Mention the assistant once, then continue naturally in the thread. Configurable history backfill and durable conversations keep follow-ups in context.",
+        "title": "Channel coordinator & deliberate threads",
+        "description": "Eligible channel posts receive in-channel replies; mentions and opt-in root handling still control when the assistant responds. Spawn separate work or continue beneath the originating post, with durable, channel-scoped thread context.",
         "sources": [
           "src/slack/app.ts",
           "src/slack/history.ts",
-          "src/agent/durable/channel-store.ts"
+          "src/agent/thread-tools.ts",
+          "src/agent/durable/channel-store.ts",
+          "docs/channel-coordinator.md"
         ]
       },
       {

@@ -351,3 +351,28 @@ for (const scenario of ["update", "first text post", "first progress post"] as c
     assert.equal(acknowledgementsCleared, 1);
   });
 }
+
+
+test("continuation freezes already visible channel text and serializes further output into the thread", async () => {
+  const { client, of } = mockClient();
+  const stream = new SlackResponseStream({ client, ...base, threadTs: "", updateIntervalMs: 1_000_000 });
+  const ledger = {
+    metadata: { event_type: "harness_reply" as const, event_payload: { request_id: "handoff", part: 0 } },
+    metadataFor: (part: number) => ({ event_type: "harness_reply" as const, event_payload: { request_id: "handoff", part } }),
+    begin: async () => ({ delivered: false as const, partsSent: 0, fresh: true }),
+    findPart: async () => undefined, posted: async () => {}, partSent: async () => {}, delivered: async () => {},
+  };
+  await stream.open(); await stream.attachLedger(ledger);
+  stream.appendText("Already visible."); await (stream as any).flush();
+  assert.equal(of("chat.postMessage")[0]!.args.thread_ts, undefined);
+  let release!: () => void; const locked = new Promise<void>((done) => { release = done; });
+  const redirect = stream.redirectToThread("1.0", async () => { await locked; return ledger; });
+  await new Promise((r) => setTimeout(r, 0));
+  await (stream as any).flush(); assert.equal(of("chat.postMessage").length, 1);
+  release(); await redirect;
+  stream.appendText("Continued in the thread.");
+  await stream.close("Already visible.Continued in the thread.");
+  assert.equal(of("chat.update").length, 0, "the old Slack message was never edited or relocated");
+  assert.equal(of("chat.postMessage")[1]!.args.thread_ts, "1.0");
+  assert.equal(of("chat.postMessage")[1]!.args.text, "Continued in the thread.");
+});

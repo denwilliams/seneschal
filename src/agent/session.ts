@@ -1,3 +1,4 @@
+import { createThreadTools, type ThreadConversationService } from "./thread-tools.ts";
 import { dirname } from "node:path";
 import {
   createBashToolDefinition,
@@ -189,6 +190,8 @@ export interface CreateThreadSessionOptions {
   delegator?: ChannelDelegator;
   /** Thread this session is working in, for in-thread posts. */
   threadTs?: string;
+  /** Slack-only routing tools; absent on headless and restricted sessions. */
+  threadConversations?: ThreadConversationService;
   /** Enables request_access. Omit to withhold runtime permission requests. */
   permissions?: PermissionService;
   capabilityRequests?: CapabilityRequests;
@@ -264,6 +267,7 @@ export async function buildThreadToolSet(
   const { channel, threadKey } = opts;
   const cwd = channel.paths.workspace;
   const isSubagent = opts.role === "subagent";
+  const currentThreadTs = () => opts.threadConversations?.currentThreadTs(threadKey) ?? opts.threadTs;
 
   // Connectors are per channel but opened per session; each thread gets its own
   // MCP clients so one thread's crash cannot take down another's tools.
@@ -299,7 +303,7 @@ export async function buildThreadToolSet(
         currentUserId: () => speaker.id,
         defaultTimezone: opts.defaultTimezone ?? "UTC",
         currentThread: () =>
-          opts.threadTs ? { threadKey, threadTs: opts.threadTs } : undefined,
+          currentThreadTs() ? { threadKey, threadTs: currentThreadTs()! } : undefined,
       }), ...createHeartbeatTools({ service: opts.schedules, channelId: channel.ref.id,
         currentUserId: () => speaker.id, defaultTimezone: opts.defaultTimezone ?? "UTC" })]
     : [];
@@ -309,7 +313,7 @@ export async function buildThreadToolSet(
         poster: opts.poster,
         channelId: channel.ref.id,
         channelLabel: opts.slackChannelLabel,
-        currentThreadTs: () => opts.threadTs,
+        currentThreadTs,
       })
     : [];
 
@@ -327,7 +331,7 @@ export async function buildThreadToolSet(
         sourceChannelId: channel.ref.id,
         postAs: channel.postAs,
         ...(channel.description ? { channelDescription: channel.description } : {}),
-        currentThreadTs: () => opts.threadTs,
+        currentThreadTs,
         verifySource: (quote) => verifySourceInThread(opts.threadStore?.(), threadKey, quote),
       })
     : [];
@@ -337,7 +341,7 @@ export async function buildThreadToolSet(
         service: opts.interactiveResponses,
         channelId: channel.ref.id,
         channelLabel: opts.slackChannelLabel,
-        currentThreadTs: () => opts.threadTs,
+        currentThreadTs,
       })
     : [];
 
@@ -349,7 +353,7 @@ export async function buildThreadToolSet(
         uploader: opts.uploader,
         channelId: channel.ref.id,
         channelLabel: opts.slackChannelLabel,
-        currentThreadTs: () => opts.threadTs,
+        currentThreadTs,
         jail: {
           readRoots: channel.jail.readRoots,
           writeRoots: channel.jail.writeRoots,
@@ -529,6 +533,7 @@ export async function buildThreadToolSet(
         service: opts.permissions,
         channelId: channel.ref.id,
         requestable: channel.requestable,
+        currentTurn: () => ({ userId: speaker.id, threadKey, threadTs: currentThreadTs() ?? "" }),
       })
     : [];
 
@@ -548,7 +553,7 @@ export async function buildThreadToolSet(
         sourceChannelId: channel.ref.id,
         sourceChannelLabel: opts.slackChannelLabel,
         allowedTargets: channel.delegation.targets,
-        currentThreadTs: () => opts.threadTs,
+        currentThreadTs,
         currentUserId: () => speaker.id,
       })
     : [];
@@ -630,6 +635,7 @@ export async function buildThreadToolSet(
         channelKey: channel.configKey ?? channel.ref.name ?? channel.ref.id,
         currentUserId: () => speaker.id,
         approvers: () => channel.allowUsers ?? [],
+        currentThreadTs,
       })
     : [];
 
@@ -685,6 +691,7 @@ export async function buildThreadToolSet(
         ...modelTools,
         ...scheduleTools,
         ...postTools,
+        ...(opts.threadConversations ? createThreadTools(opts.threadConversations, threadKey, () => speaker.id) : []),
         ...crossPostTools,
         ...postAsTools,
         ...interactiveTools,
@@ -801,6 +808,7 @@ export function threadInstructions(opts: CreateThreadSessionOptions): string {
     slackChannelLabel: opts.slackChannelLabel,
     botUserId: opts.botUserId,
     canPost: Boolean(opts.poster),
+    canRouteThreads: opts.role !== "subagent" && Boolean(opts.threadConversations),
     canUseInteractiveComponents: Boolean(opts.interactiveResponses),
     canUpload: Boolean(opts.uploader),
     includeLateContext: false,

@@ -535,7 +535,7 @@ for (const mode of ["visible", "thread", "quiet"] as const) {
       };
       const harness = {
         config, app: { client }, taskStore: new TaskStatusStore(dir),
-        pendingThread: new Map(), pendingUser: new Map(), pool: { get() { return thread; } },
+        pendingThread: new Map(), pendingUser: new Map(), pool: { get() { return thread; }, async drop() {} },
         opts: { botToken: "token", modelRuntime: {} }, botUserId: "UBOT", resumedRequests: new Set<string>(),
         async resolveBackgroundChannel() { return { channel }; },
         async post() { return { ts: "123.456" }; },

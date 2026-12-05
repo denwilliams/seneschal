@@ -109,6 +109,8 @@ export class SlackResponseStream {
   private reconcileParts = false;
   /** The ledger says this reply already reached Slack, so nothing more is sent. */
   private alreadyDelivered = false;
+  /** An uncertain earlier send cannot be reconciled; suppress all further sends, including error notices. */
+  private deliveryBlocked = false;
   private reacted = false;
   /** Set when acknowledgement failed, so progress is shown in a message instead. */
   private needsVisibleProgress = false;
@@ -127,7 +129,10 @@ export class SlackResponseStream {
    */
   async attachLedger(ledger: DeliveryLedger): Promise<void> {
     this.ledger = ledger;
-    const begun = await ledger.begin();
+    let begun;
+    try { begun = await ledger.begin(); }
+    catch (error) { this.deliveryBlocked = true; throw error; }
+    this.deliveryBlocked = false;
     if (begun.delivered) { this.alreadyDelivered = true; return; }
     this.partsSent = begun.partsSent;
     this.reconcileParts = !begun.fresh;
@@ -138,6 +143,29 @@ export class SlackResponseStream {
   /** Whether the ledger says this request's reply was already delivered (a redelivered event, a resumed turn). */
   get delivered(): boolean {
     return this.alreadyDelivered;
+  }
+
+  /** Serialize a persisted routing switch with interim sends. Never move, edit or delete an old channel post. */
+  async redirectToThread(threadTs: string, commit: () => Promise<DeliveryLedger>): Promise<void> {
+    if (this.target.threadTs === threadTs) { await commit(); return; }
+    await this.interjections;
+    while (this.flushing) await new Promise((r) => setTimeout(r, 25));
+    this.flushing = true;
+    try {
+      const ledger = await commit();
+      if (this.messageTs) {
+        this.frozen += this.text;
+        this.text = "";
+        this.messageTs = undefined;
+      }
+      this.target.threadTs = threadTs;
+      this.partsSent = 0;
+      this.reconcileParts = false;
+      await this.attachLedger(ledger);
+      this.pending = true;
+    } finally {
+      this.flushing = false;
+    }
   }
 
   /** Send the reply message, or edit the one an earlier attempt already sent. The one place a reply is first posted. */
@@ -155,7 +183,7 @@ export class SlackResponseStream {
     }
     const res = await this.target.client.chat.postMessage({
       channel: this.target.channel,
-      thread_ts: this.target.threadTs,
+      ...(this.target.threadTs ? { thread_ts: this.target.threadTs } : {}),
       text,
       ...(this.ledger ? { metadata: this.ledger.metadata } : {}),
     });
@@ -229,7 +257,7 @@ export class SlackResponseStream {
   }
 
   private async interject(text: string): Promise<void> {
-    if (this.closed || this.alreadyDelivered) return;
+    if (this.closed || this.alreadyDelivered || this.deliveryBlocked) return;
     while (this.flushing) await new Promise((r) => setTimeout(r, 25));
     if (this.closed) return;
     this.flushing = true; // keeps an interim update from rewriting the message while it is being moved
@@ -388,7 +416,7 @@ export class SlackResponseStream {
     // Runs first: promoting a status is what makes the flush worth doing.
     this.promoteDeferredStatus();
     this.maybeQueueStatusHeartbeat();
-    if (!this.pending || this.flushing || this.closed || this.alreadyDelivered) return;
+    if (!this.pending || this.flushing || this.closed || this.alreadyDelivered || this.deliveryBlocked) return;
     if (!this.shouldPost()) return;
 
     this.flushing = true;
@@ -440,7 +468,7 @@ export class SlackResponseStream {
     while (this.flushing) await new Promise((r) => setTimeout(r, 50));
 
     try {
-      if (this.alreadyDelivered) return;
+      if (this.alreadyDelivered || this.deliveryBlocked) return;
       if (!body) {
         // Everything the agent said was already fixed in place before a post went out: there is nothing left to add.
         if (this.messageTs) await this.target.client.chat.delete({ channel: this.target.channel, ts: this.messageTs }).catch(() => undefined);
@@ -457,7 +485,7 @@ export class SlackResponseStream {
         }
         await this.target.client.chat.postMessage({
           channel: this.target.channel,
-          thread_ts: this.target.threadTs,
+          ...(this.target.threadTs ? { thread_ts: this.target.threadTs } : {}),
           text: parts[index]!,
           ...(this.ledger ? { metadata: this.ledger.metadataFor(index) } : {}),
         });
@@ -483,6 +511,7 @@ export class SlackResponseStream {
     while (this.flushing) await new Promise((r) => setTimeout(r, 50));
 
     try {
+      if (this.deliveryBlocked) return;
       if (this.messageTs && !this.alreadyDelivered) {
         await this.target.client.chat.delete({
           channel: this.target.channel,
@@ -509,7 +538,7 @@ export class SlackResponseStream {
 
     const text = `:warning: ${message}`;
     try {
-      if (!this.alreadyDelivered) {
+      if (!this.alreadyDelivered && !this.deliveryBlocked) {
         await this.sendReply(text);
         await this.ledger?.delivered(text);
       }

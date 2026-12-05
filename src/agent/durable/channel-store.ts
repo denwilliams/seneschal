@@ -34,6 +34,7 @@ import {
 } from "../../factory/workflow/intake-docs.ts";
 import { TaskWorkflowFamily, type TaskWorkflow } from "../../tasks/workflow.ts";
 import { logger } from "../../util/log.ts";
+import { CoordinatorDoc, PostRouteFamily, TurnOriginFamily, DestinationFamily, ThreadTransitionFamily, isCoordinatorKey, type PostRoute, type ThreadTransition } from "./thread-routing-docs.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -369,6 +370,185 @@ export class DurableChannelStore {
     })().finally(() => this.forking.delete(threadKey));
     this.forking.set(threadKey, created);
     return created;
+  }
+
+  /** Channel roots share a coordinator; only explicitly continued roots alias its old generation. */
+  async incomingThreadKey(sourceTs: string, threadTs?: string): Promise<string> {
+    const post = await this.harness.snapshot(PostRouteFamily, threadTs || sourceTs, context);
+    if (threadTs) {
+      if (post?.continued) return post.key;
+      // A person can deliberately open a thread beneath an ordinary coordinator post too.
+      if (post && !(await this.hasThread(threadTs))) await this.forkReplyThread(post, threadTs);
+      return threadTs;
+    }
+    return post?.key ?? (await this.harness.snapshot(CoordinatorDoc, context))?.key ?? "coordinator";
+  }
+
+  async coordinatorPostOrigin(rootTs: string): Promise<{ key: string; userId: string; requestId: string } | undefined> {
+    const post = await this.harness.snapshot(PostRouteFamily, rootTs, context);
+    if (!post || post.continued) return undefined;
+    const origin = await this.harness.snapshot(TurnOriginFamily, post.key, context);
+    return origin?.sourceTs === rootTs ? { key: post.key, userId: origin.userId, requestId: origin.requestId } : undefined;
+  }
+
+  private async forkReplyThread(post: PostRoute, targetKey: string): Promise<void> {
+    const source = await this.conversation(post.key, false);
+    // A reply to an older post must not inherit unrelated coordinator turns admitted since then.
+    const request = post.requestId ? await this.storage.submissionByRequest(source.id, post.requestId, context) : undefined;
+    const view = post.requestId ? undefined : await source.context(context);
+    const boundary = request?.type === "input"
+      ? request.answer ?? request.entry
+      : view?.entries.slice().reverse().find((entry) => entry.model?.some((message) => message.role === "user"))?.id;
+    if (boundary === undefined) throw new Error("No safe reply context boundary");
+    try {
+      await source.fork(boundary, {
+        ownership: { kind: "ownerless" },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        init: async (tx, conversationId) => {
+          const thread = await tx.doc(ThreadFamily, targetKey, {
+            conversationId, forkedFromEntry: boundary, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
+          });
+          if (thread.conversationId !== conversationId) throw new Error("THREAD_EXISTS");
+          const route = await tx.doc(RouteDoc, conversationId);
+          route.kind = "thread"; route.threadKey = targetKey;
+        },
+      }, context);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "THREAD_EXISTS") throw error;
+    }
+  }
+
+  async threadDestination(key: string): Promise<string> {
+    return (await this.harness.snapshot(DestinationFamily, key, context))?.threadTs ?? (isCoordinatorKey(key) ? "" : key);
+  }
+
+  /** Called at FIFO admission, not arrival: a preceding handoff may have rotated the coordinator. */
+  async recordTurnOrigin(key: string, input: { sourceTs: string; requestId: string; userId: string; threadTs: string }): Promise<string> {
+    if (!input.threadTs) {
+      const current = await this.incomingThreadKey(input.sourceTs);
+      if (current !== key) return current;
+    }
+    const conversation = await this.conversation(key);
+    // Native submission/delivery deduplication happens later. A previously admitted
+    // request must not replace a newer turn's origin or pre-request fork boundary.
+    const receipt = await this.harness.snapshot(RequestDoc, conversation.id, input.requestId, context);
+    if (receipt?.admitted) return key;
+    const tail = (await conversation.entries({}, 1, undefined, context)).items[0];
+    if (!tail) throw new Error("Conversation has no fork boundary");
+    return this.harness.commit(async (tx) => {
+      if (!input.threadTs) {
+        const coordinator = await tx.doc(CoordinatorDoc);
+        const post = await tx.doc(PostRouteFamily, input.sourceTs, { key: coordinator.key, continued: false, requestId: input.requestId });
+        if (post.key !== key) return post.key;
+      }
+      const origin = await tx.doc(TurnOriginFamily, key, { ...input, boundary: tail.id });
+      // A redelivery must retain the original pre-request boundary.
+      if (origin.requestId !== input.requestId) Object.assign(origin, input, { boundary: tail.id });
+      return key;
+    }, context);
+  }
+
+  async threadTransition(id: string): Promise<ThreadTransition | undefined> {
+    const value = await this.harness.snapshot(ThreadTransitionFamily, id, context);
+    return value ? { ...value } : undefined;
+  }
+
+  /** Persist the outbox before any Slack effect. Forks inherit history, never running tool tasks. */
+  async intendThreadTransition(input: { requestId?: string; id: string; kind: "spawn" | "continue"; sourceKey: string; userId: string; summary: string; prompt: string }): Promise<ThreadTransition> {
+    const origin = await this.harness.snapshot(TurnOriginFamily, input.sourceKey, context);
+    if (!origin || origin.userId !== input.userId) throw new Error("No interactive Slack turn owns this transition");
+    if (input.requestId && origin.requestId !== input.requestId) throw new Error("SOURCE_TURN_CHANGED");
+    // Equivalent calls in the same request share one receipt, even when admitted concurrently with different tool IDs.
+    const id = `${input.kind}:${digest(JSON.stringify([origin.requestId, input.kind === "spawn" ? input.summary : "", input.kind === "spawn" ? input.prompt : ""]))}`;
+    const prior = await this.threadTransition(id);
+    if (prior) return prior;
+    if (input.kind === "continue" && (!isCoordinatorKey(input.sourceKey) || origin.threadTs)) {
+      throw new Error("continue_in_thread is only available for a channel coordinator post");
+    }
+    const source = await this.conversation(input.sourceKey, false);
+    // The last user entry is a complete context boundary, before the current assistant's pending tool calls.
+    const view = await source.context(context);
+    const forkAt = [...view.entries].reverse().find((entry) => entry.model?.some((message) => message.role === "user"))?.id;
+    if (!forkAt) throw new Error("No safe source context boundary");
+    const record: ThreadTransition = {
+      id, kind: input.kind, sourceKey: input.sourceKey, userId: input.userId, summary: input.summary, prompt: input.prompt,
+      sourceTs: origin.sourceTs, sourceRequestId: origin.requestId, boundary: origin.boundary, forkAt,
+      rootTs: input.kind === "continue" ? origin.sourceTs : "", rootAttempted: false, childKey: "", state: "intended",
+    };
+    return this.harness.commit(async (tx) => ({ ...await tx.doc(ThreadTransitionFamily, id, record) }), context);
+  }
+
+  async recordRootAttempt(id: string): Promise<void> {
+    const existing = await this.threadTransition(id);
+    if (!existing) throw new Error("Unknown thread transition");
+    await this.harness.commit(async (tx) => {
+      (await tx.doc(ThreadTransitionFamily, id, existing)).rootAttempted = true;
+    }, context);
+  }
+
+  async recordThreadRoot(id: string, rootTs: string): Promise<void> {
+    const existing = await this.threadTransition(id);
+    if (!existing) throw new Error("Unknown thread transition");
+    await this.harness.commit(async (tx) => {
+      const record = await tx.doc(ThreadTransitionFamily, id, existing);
+      if (record.rootTs && record.rootTs !== rootTs) throw new Error("Thread root changed");
+      record.rootTs = rootTs;
+    }, context);
+  }
+
+  /** Atomically register a native fork and publish its route. No worker exists before the root does. */
+  async completeThreadTransition(id: string): Promise<ThreadTransition> {
+    const record = await this.threadTransition(id);
+    if (!record?.rootTs) throw new Error("Thread root has not been confirmed");
+    if (record.state === "ready") return record;
+    const source = await this.conversation(record.sourceKey, false);
+    const targetKey = record.kind === "spawn" ? record.rootTs : `coordinator-${digest(id).slice(0, 24)}`;
+    const at = record.kind === "spawn" ? record.forkAt : record.boundary;
+    try {
+      await source.fork(at as never, {
+        ownership: { kind: "ownerless" },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        init: async (tx, conversationId) => {
+          const transition = await tx.doc(ThreadTransitionFamily, id, record);
+          if (transition.state === "ready") throw new Error("TRANSITION_EXISTS");
+          const thread = await tx.doc(ThreadFamily, targetKey, {
+            conversationId, forkedFromEntry: at, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
+          });
+          if (thread.conversationId !== conversationId) throw new Error("Thread key already occupied");
+          const route = await tx.doc(RouteDoc, conversationId);
+          route.kind = "thread"; route.threadKey = targetKey;
+          if (record.kind === "continue") {
+            const coordinator = await tx.doc(CoordinatorDoc);
+            if (coordinator.key !== record.sourceKey) throw new Error("Coordinator already handed off");
+            coordinator.key = targetKey;
+            (await tx.doc(PostRouteFamily, record.sourceTs, { key: record.sourceKey, continued: true })).continued = true;
+            (await tx.doc(DestinationFamily, record.sourceKey, { threadTs: record.rootTs })).threadTs = record.rootTs;
+            // Recovery must never edit a previously streamed channel message as a thread reply.
+            const delivery = await tx.doc(DeliveryFamily, record.sourceRequestId, emptyDelivery(record.sourceRequestId, record.sourceKey));
+            if (delivery.state !== "delivered") Object.assign(delivery, { threadTs: record.rootTs, ts: "", partsSent: 0, state: "intended", updatedAt: Date.now() });
+          }
+          transition.childKey = record.kind === "spawn" ? targetKey : record.sourceKey;
+          transition.state = "ready";
+        },
+      }, context);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "TRANSITION_EXISTS") throw error;
+    }
+    return (await this.threadTransition(id))!;
+  }
+
+  async threadTransitions(): Promise<ThreadTransition[]> {
+    const out: ThreadTransition[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind: "slack.thread-transition" }, 200, cursor, context);
+      for (const doc of page.items) if (doc.key) {
+        const value = await this.threadTransition(doc.key);
+        if (value) out.push(value);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out;
   }
 
   /** The conversation behind a thread, forking from the trunk first if `create`. */
