@@ -298,9 +298,11 @@
       {
         "id": "factory-controls",
         "title": "Return feedback & recover a run",
-        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Conflict repair stays on the existing branch and needs fresh review.",
+        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Active status posts stay pinned while awaiting human action; terminal runs release only automation-owned pins. Requires pins:read and pins:write bot scopes and Slack app reinstallation. Pre-existing manual pins are preserved. Conflict repair stays on the existing branch and needs fresh review.",
         "sources": [
           "src/slack/factory-clicks.ts",
+          "src/slack/factory-presence.ts",
+          "src/slack/factory-pins.test.ts",
           "src/slack/factory-request-changes.test.ts",
           "factory-skills/factory-implementation/SKILL.md"
         ]
