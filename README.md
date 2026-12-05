@@ -133,6 +133,15 @@ Click *15 min* and it carries on where it stopped. The grant lapses by itself.
 > **seneschal** _running `bash`…_
 > Three PRs need your review — #212 (config schema, 2 days), #209 (docs), #204 (dependency bump, CI red on an unrelated flake).
 
+## Context compaction
+
+Long conversations start background summarization around half the selected model's
+context window, retaining recent context and the original transcript. Slack shows
+one start-to-finish notice in the affected conversation; quiet work stays quiet.
+Set `defaults.compaction.backgroundFraction` to tune the global policy. Small or
+unknown windows retain conservative SDK behavior and blocking/overflow protection
+is unchanged. See [compaction policy and notices](docs/compaction.md).
+
 ## Channel-topic usage indicator
 
 Optionally put compact account-wide recorded model usage in one primary channel's
