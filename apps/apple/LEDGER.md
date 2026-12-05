@@ -36,6 +36,10 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
    request, risk and reviewed revision, and where it is decided. Cards only explain and link. One
    small server change: a `spawn_thread` card names the thread it opened.
 
+8. **Durable duplicate protection for sends (harness).** Requests are recorded on disk before Slack is
+   called, so a retried key is answered from the record after a restart, and a send interrupted by a
+   restart is refused with its outcome marked unknown instead of being posted again.
+
 ## Verification
 
 - `swift test`: 81 tests, 0 failures. 75 are deterministic: conversations (wire decoding, SSE parsing,
@@ -45,9 +49,9 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   https links only, refresh only on a tree change, a failed read keeps the cards). 6 run against the real console server code
   when `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
 - Harness: `src/console2/console2.test.ts`, 63 tests pass, including the `spawn_thread` card.
-- Harness: `src/console2/companion.test.ts` and `src/slack/companion.test.ts`, 15 tests pass (off by
+- Harness: `src/console2/companion.test.ts` and `src/slack/companion.test.ts`, 18 tests pass (off by
   default, unauthorized, forbidden, duplicate including concurrent, request guards, rate limit,
-  attribution, thread reply, queued, refusals admit nothing, session handoff). `npm run typecheck` is
+  attribution, thread reply, queued, refusals admit nothing, session handoff, repeat after restart, interrupted send, unreadable record). `npm run typecheck` is
   clean. The full `npm test` on this Mac has 26 failures in sandbox, keychain and store suites that
   fail the same way without this change.
 - `xcodebuild` succeeds for `SeneschalMac` and `SeneschalPhone` (simulator).
@@ -62,7 +66,8 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 - **Milestone 1 is not signed off.** Sending has not been run against a real Cloudflare Access
   application or a harness connected to Slack, and there is no fresh Mac window evidence for sign-in
   (the Mac screen was locked; the iPhone simulator run stands in).
-- Duplicate protection for sends is in memory only, so a retry across a harness restart can post twice.
+- A send whose Slack post timed out is treated as not sent, so its retry could post twice. A message
+  posted just before a crash is in Slack but its turn did not start.
 - Single user only for now (deferred by the owner on 2026-12-05): nothing checks Slack channel
   membership, so anyone admitted by Access can read every configured channel, and anyone listed in
   `companion.users` can send into a private channel they are not in. Add a membership check before
@@ -91,9 +96,10 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 
 `website/features.json` has a `companion-send` entry for the opt-in harness route. The app itself is
 unreleased and is not advertised. The `spawn_thread` card field is internal to the console API and
-changes nothing a visitor or web console user sees, so the website is unchanged for slice 7.
+changes nothing a visitor or web console user sees, so the website is unchanged for slice 7. Slice 8
+is a reliability fix inside the existing `companion-send` capability; its card is still accurate.
 
 ## Next recommended slice
 
 A live check against the real harness behind Access, then the owner's decision on acting from a
-decision card, then durable duplicate protection.
+decision card.

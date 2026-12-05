@@ -136,6 +136,7 @@ import { isTerminalRun } from "../factory/workflow/docs.ts";
 import { IntakeLoop } from "../factory/workflow/intake-loop.ts";
 import { pollIntake, type IntakeOutcome } from "../factory/workflow/intake.ts";
 import { isLabelMissingError, LabelKeeper } from "../factory/workflow/labels.ts";
+import { CompanionLedger, type LedgerLookup } from "./companion-ledger.ts";
 import { companionTarget } from "./companion-target.ts";
 import { CompanionRefusal, type CompanionReceipt, type CompanionSendInput, type Console2Actions, type Console2Source } from "../console2/source.ts";
 import { AgentTurnOutcome } from "../agent/turn-outcome.ts";
@@ -961,23 +962,38 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     };
   }
 
-  /** Companion app requests this process has admitted, by speaker and idempotency key. A repeat gets the first answer. */
+  /** Companion app requests in flight or admitted by this process, by speaker and idempotency key. A repeat gets the first answer. */
   private companionSends = new Map<string, Promise<CompanionReceipt>>();
+  private companionLedgerCache?: CompanionLedger;
+  /** The same record on disk, so a repeat after a restart is still a repeat. */
+  private get companionLedger(): CompanionLedger {
+    return this.companionLedgerCache ??= new CompanionLedger(this.opts.dataDir);
+  }
 
   /**
    * A message from the native companion app, for a speaker the console already verified (Cloudflare Access) and mapped to a
    * Slack user. It is mirrored into the channel, visibly attributed, and then handled exactly like a message typed there:
    * the same channel policy, allow-list, commands, queueing and delivery. The bot's own post never comes back as an event,
-   * so this is the only admission. The key is remembered for the life of the process; after a restart a retried key posts again.
+   * so this is the only admission. The key is written down before Slack is called, so a retried key never posts twice, in
+   * this process or after a restart.
    */
   private companionSend(input: CompanionSendInput): Promise<CompanionReceipt> {
     const id = `${input.channelId}:${input.userId}:${input.key}`;
     const earlier = this.companionSends.get(id);
     if (earlier) return earlier.then((receipt) => ({ ...receipt, status: "duplicate" as const }));
-    const run = this.admitCompanion(input);
+    let recorded: LedgerLookup;
+    try { recorded = this.companionLedger.begin(id); } catch (err) {
+      logger.warn(`companion send ledger is unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      return Promise.reject(new CompanionRefusal(502, "The harness could not record the message, so it was not sent."));
+    }
+    if (recorded.state === "accepted") return Promise.resolve(recorded.receipt);
+    if (recorded.state === "unknown") {
+      return Promise.reject(new CompanionRefusal(409, "The harness restarted while sending this message, so it may already be in the conversation. Check before sending it again."));
+    }
+    const run = this.admitCompanion(input, (receipt) => this.companionLedger.accept(id, receipt));
     this.companionSends.set(id, run);
     // A refusal admitted nothing, so the same key may be tried again.
-    run.catch(() => { if (this.companionSends.get(id) === run) this.companionSends.delete(id); });
+    run.catch(() => { this.companionLedger.forget(id); if (this.companionSends.get(id) === run) this.companionSends.delete(id); });
     if (this.companionSends.size > 2000) this.companionSends.delete(this.companionSends.keys().next().value!);
     return run;
   }
@@ -986,7 +1002,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     return withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => companionTarget(store, threadKey));
   }
 
-  private async admitCompanion(input: CompanionSendInput): Promise<CompanionReceipt> {
+  private async admitCompanion(input: CompanionSendInput, admitted: (receipt: CompanionReceipt) => void): Promise<CompanionReceipt> {
     if (input.channelId.startsWith("D")) throw new CompanionRefusal(403, "Direct messages cannot be sent from the companion app.");
     const { channel, rejected } = await this.resolveBackgroundChannel(input.channelId);
     if (rejected || !channel) throw new CompanionRefusal(404, "That channel is not available to this harness.");
@@ -1008,10 +1024,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     const requestId = `slack:${channel.ref.id}:${ts}`;
     const queueKey = `${channel.ref.id}:${target.key}`;
     const disposition = this.turnSteering.has(queueKey) || this.turnQueue.has(queueKey) ? "queued" as const : "started" as const;
+    const receipt: CompanionReceipt = { requestId, status: "accepted", disposition };
+    // Recorded before the turn starts: from here on a repeat of this key is answered from the record, never posted again.
+    admitted(receipt);
     logger.info(`companion message admitted in ${channel.ref.id} as ${input.userId} (${requestId})`);
     void this.handle(this.app.client, { channelId: channel.ref.id, channelType: "channel", userId: input.userId, text: input.text, ts, ...(target.threadTs ? { threadTs: target.threadTs } : {}) }, requestId)
       .catch((err) => logger.warn(`companion message ${requestId} failed`, err));
-    return { requestId, status: "accepted", disposition };
+    return receipt;
   }
 
   /**

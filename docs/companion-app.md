@@ -136,8 +136,14 @@ Things to know:
 
 ### Limits
 
-- Duplicate protection is held in memory. A retry with the same key after a harness restart, or after
-  a Slack post whose outcome was unknown, can post twice.
+- Duplicate protection is durable. Each request is written to `companion-sends.json` in the data
+  directory as pending before Slack is called and as accepted once Slack took it (a hash of the
+  request, its receipt and a time; never the text). A repeated key gets the first receipt, also after
+  a restart. A request still pending after a restart was interrupted, so it is answered `409` and
+  never posted again: the person checks the conversation before resending. If the record cannot be
+  read or written, nothing is sent. Records are kept for seven days.
+- A Slack post that timed out is treated as not sent, so a retry of it could in rare cases post twice.
+  A message posted to Slack just before a crash is in the channel but its turn did not start.
 - Not yet run against a real Cloudflare Access application or a harness connected to Slack. Covered by
   deterministic tests on both sides and a simulator run against the mock in `--access` mode.
 
@@ -149,5 +155,5 @@ one-time model download from Hugging Face. See `apps/apple/README.md`.
 
 ## Not supported yet
 
-Other identity options, durable duplicate protection, editing anything in Context, Workspace or
+Other identity options, editing anything in Context, Workspace or
 Scheduled, acting on a decision from the app, attachments, notifications, and search.

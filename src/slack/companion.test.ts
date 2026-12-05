@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HarnessApp } from "./app.ts";
@@ -12,12 +12,13 @@ import { ChannelRegistry } from "../workspace/registry.ts";
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function fixture(options: { allowUsers?: string[]; slackFails?: boolean } = {}) {
-  const dataDir = mkdtempSync(join(tmpdir(), "slack-companion-")); dirs.push(dataDir);
+function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir?: string; slackHangs?: boolean } = {}) {
+  const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), "slack-companion-")); dirs.push(dataDir);
   const posted: any[] = [];
   const handled: any[] = [];
   const client = { chat: { postMessage: async (input: any) => {
     if (options.slackFails) throw new Error("channel_not_found");
+    if (options.slackHangs) return new Promise(() => {});
     posted.push(input); return { ts: `1793520000.${String(posted.length).padStart(6, "0")}` };
   } } };
   const harness = Object.assign(Object.create(HarnessApp.prototype), {
@@ -32,7 +33,7 @@ function fixture(options: { allowUsers?: string[]; slackFails?: boolean } = {}) 
     },
   });
   const send = (over: Record<string, string> = {}) => harness.console2Source().companion.send({ channelId: "CGENERAL", threadKey: "main", userId: "U0OWNER", text: "ship <!channel> & go", key: "k-000000000000001", ...over });
-  return { harness, posted, handled, send };
+  return { harness, posted, handled, send, dataDir };
 }
 
 test("a companion message is mirrored into Slack, attributed, and handled as that person's message", async () => {
@@ -70,6 +71,41 @@ test("duplicate: the same key is one Slack post and one turn, also when sent con
   await other.send();
   assert.equal((await other.send({ userId: "U0OTHER" })).status, "accepted");
   assert.equal(other.posted.length, 2);
+});
+
+test("a restarted harness still answers a repeated key from its record and never posts it again", async () => {
+  const first = fixture();
+  const sent = await first.send();
+  const record = readFileSync(join(first.dataDir, "companion-sends.json"), "utf-8");
+  assert.doesNotMatch(record, /ship|U0OWNER|k-000000000000001/, "the record holds no text, speaker or key");
+  // A new process over the same data directory.
+  const second = fixture({ dataDir: first.dataDir });
+  const again = await second.send();
+  assert.equal(again.status, "duplicate");
+  assert.equal(again.requestId, sent.requestId);
+  assert.equal(second.posted.length, 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(second.handled.length, 0);
+  assert.equal((await second.send({ key: "k-000000000000002" })).status, "accepted", "a new key is a new message");
+});
+
+test("a send interrupted by a restart is not posted again, and the app is told its outcome is unknown", async () => {
+  const first = fixture({ slackHangs: true });
+  void first.send().catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = fixture({ dataDir: first.dataDir });
+  await assert.rejects(second.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409 && !/ship/.test(error.message));
+  await assert.rejects(second.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409, "asking again does not change the answer");
+  assert.equal(second.posted.length, 0);
+  assert.equal(second.handled.length, 0);
+});
+
+test("a record that cannot be read or written sends nothing", async () => {
+  const broken = fixture();
+  writeFileSync(join(broken.dataDir, "companion-sends.json"), "{not json");
+  await assert.rejects(broken.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 502);
+  assert.equal(broken.posted.length, 0);
+  assert.equal(broken.handled.length, 0);
 });
 
 test("a reply goes into the existing Slack thread and reports a busy conversation as queued", async () => {
