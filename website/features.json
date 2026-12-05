@@ -354,7 +354,7 @@
       {
         "id": "factory-console",
         "title": "Factory dashboard & run controls",
-        "description": "See issues, PRs, merges and detailed workflow attempts. Optional console actions allow selected run controls and list editing; merge decisions need a verified Slack approver, or, where the operator allows it, a Cloudflare Access account mapped to one.",
+        "description": "See issues, PRs, merges and detailed workflow attempts. Optional console actions allow selected run controls, list editing and dismissing blocked task records; merge decisions need a verified Slack approver, or, where the operator allows it, a Cloudflare Access account mapped to one.",
         "sources": [
           "src/console2/factory.ts",
           "src/console2/workflows.ts",

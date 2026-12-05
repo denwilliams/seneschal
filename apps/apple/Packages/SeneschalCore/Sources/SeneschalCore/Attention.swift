@@ -57,12 +57,15 @@ public struct WorkTask: Decodable, Sendable, Hashable, Identifiable {
     public var threadKey: String?
     public var updatedAt: String?
     public var detail: String?
-    enum CodingKeys: String, CodingKey { case id, summary, kind, status, threadKey, updatedAt, detail }
+    /// The harness will take a dismissal of this record now.
+    public var dismissable: Bool
+    enum CodingKeys: String, CodingKey { case id, summary, kind, status, threadKey, updatedAt, detail, dismissable }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         summary = c.value(.summary, or: ""); kind = c.value(.kind, or: ""); status = c.value(.status, or: "")
         threadKey = c.optional(.threadKey); updatedAt = c.optional(.updatedAt); detail = c.optional(.detail)
+        dismissable = c.value(.dismissable, or: false)
     }
 }
 
@@ -217,6 +220,8 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
     public var restartStages: [String] = []
     /// How many earlier blocked records of the same work this one stands for (a scheduled job that keeps hitting the same wall).
     public var earlier: Int = 0
+    /// The task record behind a blocked card, when the harness will take a dismissal of it.
+    public var dismissTaskId: String?
 
     /// Whether it has waited so long that it is shown apart from what just came up. The harness still counts it.
     public func isLongWaiting(now: Date = Date()) -> Bool {
@@ -251,7 +256,9 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
         case .merge, .deploy, .rounds: return "Decided by an approver in Slack. This app cannot approve it."
         case .question: return "Answer by replying in its thread."
         case .recovery: return "Decided in Slack or the web console. This app cannot retry, skip or stop a run."
-        case .blocked: return "Reply in its thread to carry on, or resolve it in Slack."
+        case .blocked:
+            return dismissTaskId == nil ? "Reply in its thread to carry on, or resolve it in Slack."
+                : "Reply in its thread to carry on. If it no longer matters, dismiss it: the harness marks it abandoned and stops counting it."
         }
     }
 }
@@ -327,9 +334,11 @@ public enum Attention {
         }
         for task in work.active where task.status == "blocked" {
             if let key = task.threadKey, coveredThreads.contains(key) { continue }
-            cards.append(DecisionCard(
+            var card = DecisionCard(
                 id: "task:\(task.id)", kind: .blocked, title: "Work is blocked", work: task.summary.nilIfEmpty ?? "Task",
-                explanation: task.detail, revision: nil, ways: [], since: DisplayText.date(task.updatedAt), threadKey: task.threadKey, link: nil))
+                explanation: task.detail, revision: nil, ways: [], since: DisplayText.date(task.updatedAt), threadKey: task.threadKey, link: nil)
+            if task.dismissable { card.dismissTaskId = task.id }
+            cards.append(card)
         }
         // A scheduled job that blocks every run leaves one record per run. Show the newest and say how many came before.
         var newest: [String: Int] = [:]
@@ -392,6 +401,9 @@ public final class ProjectAttention {
         public var action: RunAction
         public var result: Result
         public var message: String
+        /// Set when the action was dismissing a blocked record and not a run action.
+        public var dismissal = false
+        public var label: String { dismissal ? (result == .done ? "Dismissed" : "Dismiss") : action.label }
     }
 
     public func dismissOutcome() { outcome = nil }
@@ -428,6 +440,29 @@ public final class ProjectAttention {
         outcome = result
         await refresh()
         if action == .verifyApprover, result.result == .done { watchVerification(cardId: card.id) }
+    }
+
+    /// Retire a blocked record a person confirmed they no longer need, with the earlier records the card stands for.
+    /// Sent once, like every action; the cards are read again whatever comes back.
+    public func dismiss(_ card: DecisionCard) async {
+        guard let current = cards.first(where: { $0.id == card.id }), let taskId = current.dismissTaskId, !acting.contains(card.id) else { return }
+        acting.insert(card.id)
+        defer { acting.remove(card.id) }
+        var result = ActionOutcome(cardId: card.id, threadKey: card.threadKey, action: .abort, result: .done, message: "", dismissal: true)
+        do {
+            let said = try await api.dismissTask(channelId: channelId, taskId: taskId, alike: current.earlier > 0).message
+            result.message = said == "Dismissed." ? "The harness no longer counts it as waiting on you." : said
+        } catch let failure as HarnessError {
+            if failure.isUncertain {
+                result.result = .unknown
+                result.message = "No answer came back, so this may or may not have happened. It was not sent again. The cards show what the harness says now."
+            } else {
+                result.result = .refused
+                result.message = failure.userMessage
+            }
+        } catch { return }
+        outcome = result
+        await refresh()
     }
 
     /// After asking for verification, look again a bounded number of times so the card notices the Slack confirmation.

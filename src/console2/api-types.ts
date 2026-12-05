@@ -227,6 +227,8 @@ export interface TaskView {
   finishedAt?: string;
   detail?: string;
   links?: { url: string; label?: string }[];
+  /** Set when the console may dismiss this record now: actions are on and it is parked on a person. */
+  dismissable?: true;
 }
 
 export interface ScheduleView {

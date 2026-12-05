@@ -110,6 +110,17 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
         return try onAction(call)
     }
 
+    struct DismissCall: Equatable { var taskId: String; var alike: Bool }
+    private var _dismissals: [DismissCall] = []
+    var dismissCalls: [DismissCall] { locked { _dismissals } }
+    var onDismiss: @Sendable (DismissCall) throws -> ActionReceipt = { _ in ActionReceipt(message: "Dismissed.") }
+    func dismissTask(channelId: String, taskId: String, alike: Bool) async throws -> ActionReceipt {
+        let call = DismissCall(taskId: taskId, alike: alike)
+        locked { _dismissals.append(call) }
+        await Task.yield()
+        return try onDismiss(call)
+    }
+
     func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error> {
         AsyncThrowingStream { continuation in
             locked { _eventsOpened += 1; _streams.append(continuation) }

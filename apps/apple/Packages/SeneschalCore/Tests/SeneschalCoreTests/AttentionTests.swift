@@ -256,6 +256,69 @@ final class DecisionActionTests: XCTestCase {
     }
 }
 
+@MainActor
+final class DismissTests: XCTestCase {
+    private let blocked = #"""
+    {"active":[{"id":"t1","summary":"Daily review","kind":"agent","status":"blocked","updatedAt":"2026-11-01T00:00:00.000Z","dismissable":true},
+               {"id":"t2","summary":"Daily review","kind":"agent","status":"blocked","updatedAt":"2026-12-02T00:00:00.000Z","dismissable":true},
+               {"id":"t3","summary":"Other","kind":"agent","status":"blocked","updatedAt":"2026-11-20T00:00:00.000Z"}]}
+    """#
+
+    func testDismissIsOnlyOfferedWhereTheHarnessSaysAndTakesTheEarlierRecordsAlong() async throws {
+        let api = StubAPI()
+        api.workJSON = blocked
+        let model = ProjectAttention(channelId: "C1", api: api)
+        await model.refresh()
+        let other = try XCTUnwrap(model.cards.first { $0.id == "task:t3" })
+        XCTAssertNil(other.dismissTaskId)
+        await model.dismiss(other)
+        XCTAssertEqual(api.dismissCalls, [], "not offered means not sent")
+
+        let daily = try XCTUnwrap(model.cards.first { $0.id == "task:t2" })
+        XCTAssertEqual(daily.dismissTaskId, "t2")
+        XCTAssertTrue(daily.whereDecided.contains("dismiss it"))
+        api.onDismiss = { [api] _ in
+            api.workJSON = #"{"active":[{"id":"t3","summary":"Other","kind":"agent","status":"blocked","updatedAt":"2026-11-20T00:00:00.000Z"}]}"#
+            return ActionReceipt(message: "Dismissed, with 1 earlier record of the same work.")
+        }
+        async let first: Void = model.dismiss(daily)
+        async let second: Void = model.dismiss(daily)
+        _ = await (first, second)
+        XCTAssertEqual(api.dismissCalls, [.init(taskId: "t2", alike: true)], "the newest record, once, with the ones it stands for")
+        XCTAssertEqual(model.outcome?.label, "Dismissed")
+        XCTAssertEqual(model.outcome?.result, .done)
+        XCTAssertEqual(model.cards.map(\.id), ["task:t3"])
+        await model.dismiss(daily)
+        XCTAssertEqual(api.dismissCalls.count, 1, "a stale card sends nothing")
+    }
+
+    func testARefusedDismissalKeepsTheHarnessWordsAndTheCard() async throws {
+        let api = StubAPI()
+        api.workJSON = blocked
+        let model = ProjectAttention(channelId: "C1", api: api)
+        await model.refresh()
+        api.onDismiss = { _ in throw HarnessError.conflict("That task is no longer waiting on anyone, so there is nothing to dismiss.") }
+        await model.dismiss(try XCTUnwrap(model.cards.first { $0.id == "task:t2" }))
+        XCTAssertEqual(model.outcome?.result, .refused)
+        XCTAssertEqual(model.outcome?.message, "That task is no longer waiting on anyone, so there is nothing to dismiss.")
+        XCTAssertEqual(model.cards.count, 2)
+    }
+
+    func testADismissalIsAPostToTheTaskActionRoute() async throws {
+        var transport = StubTransport()
+        transport.respond = { _ in (200, #"{"ok":true,"message":"Dismissed."}"#) }
+        let api = HTTPHarnessAPI(endpoint: HarnessEndpoint(baseURL: URL(string: "https://harness.example.test")!, token: "tok"), transport: transport)
+        let receipt = try await api.dismissTask(channelId: "C1", taskId: "t2", alike: true)
+        XCTAssertEqual(receipt.message, "Dismissed.")
+        let request = try XCTUnwrap(transport.log.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/console2/api/v1/channels/C1/tasks/t2/actions/dismiss")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-console-action"), "1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "content-type"), "application/json")
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(request.httpBody)), ["alike": true])
+    }
+}
+
 final class ActionWireTests: XCTestCase {
     func testAnActionIsAPostToTheConsolesActionRouteWithItsHeader() async throws {
         var transport = StubTransport()

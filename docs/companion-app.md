@@ -64,6 +64,14 @@ only.
 - Deploy approval and more review rounds are not console actions, so the app can only stop those runs.
 - Every action is written to the factory audit record as a console action with its remote address
   and, behind Cloudflare Access, the verified account's email (`accessEmail`). The email grants nothing.
+- A blocked task record (a "Work is blocked" card) can be dismissed. This is the one route added for
+  cards: `POST /channels/:id/tasks/:taskId/actions/dismiss` with `{"alike"?: true}`, behind the same
+  switch, header, origin check, rate limit and audit record as the other actions. It marks the record
+  `abandoned` with the detail "Dismissed from the console." and, with `alike`, the other blocked
+  records of the same work in that channel (a job that hit the same wall on every run). Only a
+  record of that channel that is `blocked` or `waiting` is accepted; work in progress is refused.
+  Nothing is deleted and nothing is posted to Slack; a later reply in the thread starts a new record.
+  `/tasks` marks such records `dismissable` when actions are on, and the app offers the button only then.
 - Not offered: starting a run, polling intake, and the stop and bump controls of task workflows.
 
 Who may act is whoever can reach the console, as for the web console. Access is the gate.

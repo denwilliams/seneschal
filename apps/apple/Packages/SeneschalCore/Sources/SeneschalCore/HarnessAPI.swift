@@ -82,9 +82,11 @@ public protocol HarnessAPI: Sendable {
     func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage
     /// Do one thing to a run through the console's action route. Never retried by the client: a second call is a second request.
     func workflowAction(channelId: String, runId: String, action: RunAction, body: [String: String]) async throws -> ActionReceipt
+    func dismissTask(channelId: String, taskId: String, alike: Bool) async throws -> ActionReceipt
 }
 
 public extension HarnessAPI {
+    func dismissTask(channelId: String, taskId: String, alike: Bool) async throws -> ActionReceipt { throw HarnessError.unsupported }
     func memory(channelId: String) async throws -> MemoryResponse { throw HarnessError.unsupported }
     func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview { throw HarnessError.unsupported }
     func scheduled(channelId: String) async throws -> ScheduledOverview { throw HarnessError.unsupported }
@@ -290,6 +292,18 @@ public struct HTTPHarnessAPI: HarnessAPI {
         if let asked = request.url, Self.leftHarness(response, asked: asked) { throw HarnessError.unauthorized }
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         if action == .verifyApprover { mergeVerification.adopt(setCookie: response.value(forHTTPHeaderField: "set-cookie")) }
+        do { return try JSONDecoder().decode(ActionReceipt.self, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
+    }
+
+    /// Mark a blocked task record abandoned. `alike` takes the earlier blocked records of the same work with it.
+    public func dismissTask(channelId: String, taskId: String, alike: Bool) async throws -> ActionReceipt {
+        var request = request(url(["channels", channelId, "tasks", taskId, "actions", "dismiss"]), method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("1", forHTTPHeaderField: "x-console-action")
+        request.httpBody = try JSONEncoder().encode(alike ? ["alike": true] : [:])
+        let (data, response) = try await transport.data(for: request)
+        if let asked = request.url, Self.leftHarness(response, asked: asked) { throw HarnessError.unauthorized }
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         do { return try JSONDecoder().decode(ActionReceipt.self, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
     }
 

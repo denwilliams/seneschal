@@ -55,6 +55,9 @@ const channels = [
 ];
 
 // Runs parked on a person, as `/workflows` and `/workflows/:id` report them. The app only explains these.
+// A daily job that blocked the same way three times, as durable task records.
+const blockedTasks = [1, 2, 3].map((n) => ({ id: `task-digest-${n}`, summary: "Daily garden digest", kind: "agent", status: "blocked", detail: "The weather connector needs signing in again.",
+  startedAt: new Date(Date.now() - n * 86_400_000).toISOString(), updatedAt: new Date(Date.now() - n * 86_400_000).toISOString() }));
 const workflowRuns = [
   { runId: "run_merge25", repo: "example/seneschal", issue: 24, issueTitle: "Show a title for each scheduled job", status: "waiting", current: "merge",
     waiting: { kind: "merge", since: iso(-55) }, round: 1, risk: { scored: true, final: 2, reason: "Small, well tested change to display code." }, stages: [],
@@ -271,7 +274,8 @@ function surface(ch, name, query) {
     return { channelId: ch.id, runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, ...summary }) => ({ ...summary, risk: { scored: summary.risk.scored, ...(summary.risk.final ? { final: summary.risk.final } : {}) } })) : [] };
   }
   if (name === "tasks") {
-    return { channelId: ch.id, jobs: [], active: [], recent: [], approvals: [], blocked: [], activity: [],
+    const active = ch.id === "C0HOME" ? blockedTasks.filter((task) => task.status === "blocked").map((task) => ({ ...task, ...(actionsOn ? { dismissable: true } : {}) })) : [];
+    return { channelId: ch.id, jobs: [], active, recent: [], approvals: [], blocked: [], activity: [],
       schedules: [
         { id: "sched-brief", title: "Morning brief", prompt: "Summarise today's weather, the irrigation plan and anything that needs me.", cron: "0 7 * * *", timezone: "Australia/Melbourne", quiet: false, reminder: false, nextRun: atHour(20), lastRun: atHour(20, 1), runCount: 41 },
         { id: "sched-rain", title: "Skip watering when rain is forecast", prompt: "Check the forecast. If more than 5 mm is expected, skip tomorrow's run and say nothing unless it changed.", cron: "0 18 * * *", timezone: "Australia/Melbourne", quiet: true, reminder: false, nextRun: atHour(7), lastRun: atHour(7, 1), lastError: "The weather service did not answer in time.", runCount: 40 },
@@ -321,6 +325,19 @@ const server = createServer(async (req, res) => {
   if (req.method === "POST") {
     // What today's harness answers to a POST it has no route for.
     if (readOnly) { res.writeHead(405, { allow: "GET, HEAD" }); return res.end("Method not allowed"); }
+    if (parts.length === 6 && parts[0] === "channels" && parts[2] === "tasks" && parts[4] === "actions" && parts[5] === "dismiss") {
+      if (!actionsOn) return json(res, 403, { error: "Console actions are turned off. The operator turns them on with webConsole.actions." });
+      if (req.headers["x-console-action"] !== "1") return json(res, 403, { error: "Missing the x-console-action header." });
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const task = parts[1] === "C0HOME" ? blockedTasks.find((candidate) => candidate.id === parts[3]) : undefined;
+      if (!task) return json(res, 404, { error: "No such task in this channel." });
+      if (task.status !== "blocked") return json(res, 409, { error: "That task is no longer waiting on anyone, so there is nothing to dismiss." });
+      const alike = raw.includes('"alike":true') ? blockedTasks.filter((other) => other !== task && other.status === "blocked" && other.summary === task.summary) : [];
+      for (const each of [task, ...alike]) each.status = "abandoned";
+      console.log(`dismiss ${task.id} with ${alike.length} alike`);
+      return json(res, 200, { ok: true, message: alike.length ? `Dismissed, with ${alike.length} earlier record${alike.length === 1 ? "" : "s"} of the same work.` : "Dismissed." });
+    }
     if (parts.length === 6 && parts[0] === "channels" && parts[2] === "workflows" && parts[4] === "actions") {
       if (!actionsOn) return json(res, 403, { error: "Console actions are turned off. The operator turns them on with webConsole.actions." });
       if (String(req.headers["content-type"] ?? "").split(";")[0].trim() !== "application/json") return json(res, 415, { error: "Send application/json." });

@@ -67,6 +67,7 @@ struct DecisionCardView: View {
     @State private var confirming: PendingAction?
     @State private var answering = false
     @State private var answer = ""
+    @State private var dismissing = false
 
     struct PendingAction: Identifiable, Equatable {
         var action: RunAction
@@ -110,11 +111,22 @@ struct DecisionCardView: View {
                     DisclosureGroup("Other ways to settle this") { ways.padding(.top, 2) }.font(.caption).foregroundStyle(.secondary)
                 } else { ways }
             }
-            line(card.answeredByReply ? "arrowshape.turn.up.left" : card.canDecideHere ? "hand.tap" : "lock", card.whereDecided)
+            line(card.answeredByReply ? "arrowshape.turn.up.left" : card.canDecideHere || card.dismissTaskId != nil ? "hand.tap" : "lock", card.whereDecided)
             if card.canDecideHere || card.verification?.state == "pending" { actionRow }
             HStack(spacing: 8) {
                 if showsOpenThread, let key = card.threadKey, key != "main" {
                     Button(card.answeredByReply ? "Reply in Thread" : "Open Thread") { openThread(key) }
+                }
+                if card.dismissTaskId != nil {
+                    Button("Dismiss", role: .destructive) { dismissing = true }.disabled(isActing)
+                    .confirmationDialog("Dismiss this blocked work?", isPresented: $dismissing, titleVisibility: .visible) {
+                        Button(card.earlier > 0 ? "Dismiss All \(card.earlier + 1)" : "Dismiss", role: .destructive) { Task { await app.attention?.dismiss(card) } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(card.work + "\nMarks it abandoned in the harness" + (card.earlier > 0 ? ", with the \(card.earlier) earlier record\(card.earlier == 1 ? "" : "s") of the same work" : "")
+                            + ". Nothing is deleted or posted to Slack.")
+                    }
+                    if isActing, !card.canDecideHere { ProgressView().controlSize(.small) }
                 }
                 if let link = card.link { Button("Pull Request") { openURL(link) }.accessibilityLabel("Open the pull request in the browser") }
                 Spacer(minLength: 4)
@@ -274,7 +286,7 @@ struct ActionOutcomeView: View {
             Image(systemName: outcome.result == .done ? "checkmark.circle" : outcome.result == .refused ? "xmark.octagon" : "questionmark.circle")
                 .foregroundStyle(outcome.result == .done ? Color.green : Theme.attention)
             VStack(alignment: .leading, spacing: 2) {
-                Text(outcome.result == .done ? outcome.action.label : outcome.result == .refused ? "\(outcome.action.label): not done" : "\(outcome.action.label): outcome unknown")
+                Text(outcome.result == .done ? outcome.label : outcome.result == .refused ? "\(outcome.label): not done" : "\(outcome.label): outcome unknown")
                     .font(.callout.weight(.medium))
                 Text(outcome.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
