@@ -1,0 +1,223 @@
+import Foundation
+
+public enum HarnessError: Error, Equatable, Sendable {
+    /// The server wants credentials the app did not present, or they expired.
+    case unauthorized
+    /// The server knows who is asking and refuses.
+    case forbidden(String)
+    case notFound(String)
+    /// The harness does not offer this operation.
+    case unsupported
+    /// The request was understood and refused because the state it was made against is no longer current.
+    case conflict(String)
+    case server(status: Int, message: String)
+    /// The request may or may not have reached the server.
+    case transport(String)
+    case decoding(String)
+
+    public var userMessage: String {
+        switch self {
+        case .unauthorized: return "The harness asked for credentials. Check the connection settings."
+        case .forbidden(let message): return message.isEmpty ? "The harness refused this request." : message
+        case .notFound(let message): return message.isEmpty ? "The harness does not know that." : message
+        case .unsupported: return "This harness does not support that yet."
+        case .conflict(let message): return message.isEmpty ? "That is no longer current. Refresh and try again." : message
+        case .server(let status, let message): return message.isEmpty ? "The harness answered with an error (\(status))." : message
+        case .transport(let message): return "Could not reach the harness. \(message)"
+        case .decoding: return "The harness sent something this version of the app does not understand."
+        }
+    }
+
+    /// Whether the request might have been admitted even though no answer came back.
+    public var isUncertain: Bool {
+        if case .transport = self { return true }
+        if case .server(let status, _) = self { return status >= 500 }
+        return false
+    }
+}
+
+/// Where the harness is and how to authenticate. The token is optional: a harness on loopback or a private network
+/// has no app credential today.
+public struct HarnessEndpoint: Sendable, Equatable {
+    public var baseURL: URL
+    public var token: String?
+
+    public init(baseURL: URL, token: String? = nil) { self.baseURL = baseURL; self.token = token }
+
+    /// Accepts what a person types: `host:port`, a full URL, with or without a trailing slash or `/console2`.
+    public static func parse(_ input: String) -> URL? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.contains("://") { text = "http://" + text }
+        guard var components = URLComponents(string: text), let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return nil }
+        components.query = nil; components.fragment = nil; components.user = nil; components.password = nil
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix("/console2") { path.removeLast("/console2".count) }
+        components.path = path
+        return components.url
+    }
+
+    var apiRoot: URL { baseURL.appendingPathComponent("console2").appendingPathComponent("api").appendingPathComponent("v1") }
+}
+
+public protocol HarnessAPI: Sendable {
+    func tree() async throws -> TreeResponse
+    func transcript(channelId: String, threadKey: String, before: Int?, limit: Int?) async throws -> TranscriptResponse
+    func capabilities() async throws -> Capabilities
+    /// Submit a message. `idempotencyKey` identifies the request: sending it again never starts a second turn.
+    func send(channelId: String, threadKey: String, text: String, idempotencyKey: String) async throws -> SendReceipt
+    /// Live events for one conversation. The stream ends when the server closes it; the caller reconnects.
+    func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error>
+}
+
+/// The network seam, so tests run against canned responses and no socket.
+public protocol HTTPTransport: Sendable {
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// Lines of a streaming response, empty lines included. Throws `HarnessError` for a non-2xx status.
+    func lines(for request: URLRequest) -> AsyncThrowingStream<String, Error>
+}
+
+public struct URLSessionTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init(session: URLSession? = nil) {
+        if let session { self.session = session; return }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.waitsForConnectivity = false
+        self.session = URLSession(configuration: config)
+    }
+
+    public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw HarnessError.transport("Not an HTTP response.") }
+            return (data, http)
+        } catch let error as HarnessError { throw error
+        } catch is CancellationError { throw CancellationError()
+        } catch { throw HarnessError.transport(error.localizedDescription) }
+    }
+
+    public func lines(for request: URLRequest) -> AsyncThrowingStream<String, Error> {
+        var request = request
+        // An event stream is quiet between keep-alives (15 s); a dead connection is noticed well before the server's lifetime cap.
+        request.timeoutInterval = 60
+        let session = self.session
+        let streamRequest = request
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: streamRequest)
+                    guard let http = response as? HTTPURLResponse else { throw HarnessError.transport("Not an HTTP response.") }
+                    guard (200..<300).contains(http.statusCode) else { throw HTTPHarnessAPI.error(status: http.statusCode, body: Data()) }
+                    var splitter = LineSplitter()
+                    for try await byte in bytes {
+                        if let line = splitter.feed(byte) { continuation.yield(line) }
+                    }
+                    continuation.finish()
+                } catch let error as HarnessError { continuation.finish(throwing: error)
+                } catch is CancellationError { continuation.finish()
+                } catch { continuation.finish(throwing: HarnessError.transport(error.localizedDescription)) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+public struct HTTPHarnessAPI: HarnessAPI {
+    public let endpoint: HarnessEndpoint
+    private let transport: HTTPTransport
+
+    public init(endpoint: HarnessEndpoint, transport: HTTPTransport = URLSessionTransport()) {
+        self.endpoint = endpoint; self.transport = transport
+    }
+
+    static func error(status: Int, body: Data) -> HarnessError {
+        struct Body: Decodable { var error: String? }
+        let message = (try? JSONDecoder().decode(Body.self, from: body))?.error ?? ""
+        switch status {
+        case 401: return .unauthorized
+        case 403: return .forbidden(message)
+        case 404: return .notFound(message)
+        case 405, 501: return .unsupported
+        case 409: return .conflict(message)
+        default: return .server(status: status, message: message)
+        }
+    }
+
+    private func url(_ segments: [String], query: [URLQueryItem] = []) -> URL {
+        var url = endpoint.apiRoot
+        for segment in segments { url.appendPathComponent(segment) }
+        guard !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.queryItems = query
+        return components.url ?? url
+    }
+
+    private func request(_ url: URL, method: String = "GET") -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "accept")
+        if let token = endpoint.token, !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        return request
+    }
+
+    private func get<T: Decodable>(_ type: T.Type, _ url: URL) async throws -> T {
+        let (data, response) = try await transport.data(for: request(url))
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        do { return try JSONDecoder().decode(type, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
+    }
+
+    public func tree() async throws -> TreeResponse { try await get(TreeResponse.self, url(["tree"])) }
+
+    public func transcript(channelId: String, threadKey: String, before: Int?, limit: Int?) async throws -> TranscriptResponse {
+        var query: [URLQueryItem] = []
+        if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        return try await get(TranscriptResponse.self, url(["channels", channelId, "threads", threadKey], query: query))
+    }
+
+    public func capabilities() async throws -> Capabilities {
+        do { return try await get(Capabilities.self, url(["capabilities"])) }
+        // A harness from before the route existed: read-only, by definition.
+        catch HarnessError.notFound, HarnessError.unsupported { return .readOnly }
+    }
+
+    public func send(channelId: String, threadKey: String, text: String, idempotencyKey: String) async throws -> SendReceipt {
+        var request = request(url(["channels", channelId, "threads", threadKey, "messages"]), method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue(idempotencyKey, forHTTPHeaderField: "idempotency-key")
+        request.httpBody = try JSONEncoder().encode(["text": text])
+        let (data, response) = try await transport.data(for: request)
+        guard (200..<300).contains(response.statusCode) else {
+            // Today's harness answers 404 to a POST it has no route for.
+            if response.statusCode == 404, (try? JSONDecoder().decode([String: String].self, from: data)) == nil { throw HarnessError.unsupported }
+            throw Self.error(status: response.statusCode, body: data)
+        }
+        do { return try JSONDecoder().decode(SendReceipt.self, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
+    }
+
+    public func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error> {
+        var request = request(url(["events"], query: [URLQueryItem(name: "channel", value: channelId), URLQueryItem(name: "thread", value: threadKey)]))
+        request.setValue("text/event-stream", forHTTPHeaderField: "accept")
+        let lines = transport.lines(for: request)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var parser = SSEParser()
+                let decoder = JSONDecoder()
+                do {
+                    for try await line in lines {
+                        guard let payload = parser.feed(line: line) else { continue }
+                        // One malformed event is skipped; the stream is not torn down for it.
+                        if let event = try? decoder.decode(ConsoleEvent.self, from: Data(payload.utf8)) { continuation.yield(event) }
+                    }
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

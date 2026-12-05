@@ -1,0 +1,201 @@
+import Foundation
+import Observation
+
+/// The app's top-level state: which harness, which projects, what is open. Shared by the Mac and iPhone apps; each
+/// lays it out its own way.
+@MainActor
+@Observable
+public final class AppModel {
+    public enum Phase: Equatable {
+        /// No harness address yet.
+        case needsConnection
+        case connecting
+        case connected
+        case failed(HarnessError)
+    }
+
+    public private(set) var phase: Phase = .needsConnection
+    public private(set) var harnessName = ""
+    public private(set) var projects: [TreeChannel] = []
+    public private(set) var capabilities: Capabilities = .readOnly
+    public private(set) var serverURL: URL?
+    /// Set when the project list could not be refreshed. The last good list stays on screen.
+    public private(set) var treeError: HarnessError?
+    public private(set) var selectedProjectId: String?
+    /// The thread open beside the selected project's main conversation.
+    public private(set) var openThreadKey: String?
+
+    @ObservationIgnored private let settings: SettingsStore
+    @ObservationIgnored private let makeAPI: (HarnessEndpoint) -> HarnessAPI
+    @ObservationIgnored private let timing: ConversationTiming
+    @ObservationIgnored private var api: HarnessAPI?
+    @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var treeTask: Task<Void, Never>?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private let pollInterval: Duration?
+
+    public init(settings: SettingsStore = UserDefaultsSettings(), timing: ConversationTiming = ConversationTiming(), pollInterval: Duration? = .seconds(30),
+                makeAPI: @escaping (HarnessEndpoint) -> HarnessAPI = { HTTPHarnessAPI(endpoint: $0) }) {
+        self.settings = settings; self.makeAPI = makeAPI; self.timing = timing; self.pollInterval = pollInterval
+    }
+
+    public var savedServerText: String { settings.string(SettingsKey.serverURL) ?? "" }
+    public var selectedProject: TreeChannel? { projects.first { $0.id == selectedProjectId } }
+    public var canSend: Bool { capabilities.features.sendMessage }
+    /// Why the composer is off, when it is.
+    public var sendUnavailableReason: String? {
+        canSend ? nil : "This harness does not accept messages from the app yet. You can read and follow along live."
+    }
+
+    // MARK: Connection
+
+    /// Reconnect to the harness used last time, if there was one.
+    public func restore() async {
+        guard phase == .needsConnection, let text = settings.string(SettingsKey.serverURL), !text.isEmpty else { return }
+        await connect(to: text)
+    }
+
+    public func connect(to text: String) async {
+        guard let url = HarnessEndpoint.parse(text) else {
+            phase = .failed(.transport("That is not an http or https address."))
+            return
+        }
+        teardown()
+        phase = .connecting
+        let api = makeAPI(HarnessEndpoint(baseURL: url))
+        do {
+            async let tree = api.tree()
+            async let caps = api.capabilities()
+            let (loadedTree, loadedCaps) = try await (tree, caps)
+            self.api = api
+            serverURL = url
+            capabilities = loadedCaps
+            settings.set(url.absoluteString, for: SettingsKey.serverURL)
+            apply(loadedTree)
+            phase = .connected
+            startPolling()
+        } catch let error as HarnessError { phase = .failed(error)
+        } catch { phase = .failed(.transport(error.localizedDescription)) }
+    }
+
+    /// Forget this harness. Unsent drafts stay stored against it.
+    public func disconnect() {
+        teardown()
+        settings.set(nil, for: SettingsKey.serverURL)
+        phase = .needsConnection
+    }
+
+    /// Stop everything as a quit would, keeping what is remembered. For tests of relaunch.
+    func disconnectForRelaunch() { teardown(); phase = .needsConnection }
+
+    private func teardown() {
+        pollTask?.cancel(); pollTask = nil
+        treeTask?.cancel(); treeTask = nil
+        for model in conversations.values { model.stop() }
+        conversations = [:]
+        api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
+        selectedProjectId = nil; openThreadKey = nil
+    }
+
+    private func startPolling() {
+        guard let pollInterval else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: pollInterval)
+                await self?.refreshTree()
+            }
+        }
+    }
+
+    // MARK: Projects
+
+    /// Re-read the project list. Calls made while one is in flight are dropped: the one in flight is new enough.
+    public func requestTreeRefresh() {
+        guard treeTask == nil else { return }
+        treeTask = Task { [weak self] in
+            await self?.refreshTree()
+            self?.treeTask = nil
+        }
+    }
+
+    public func refreshTree() async {
+        guard let api else { return }
+        do {
+            apply(try await api.tree())
+            treeError = nil
+        } catch let error as HarnessError { treeError = error
+        } catch {}
+    }
+
+    private func apply(_ tree: TreeResponse) {
+        harnessName = tree.harnessName
+        projects = tree.channels.filter(\.linkable)
+        if selectedProjectId == nil || !projects.contains(where: { $0.id == selectedProjectId }) {
+            let remembered = settings.string(SettingsKey.selectedProject)
+            let fallback = projects.first { $0.live && !$0.isDm } ?? projects.first
+            setSelection(projects.first { $0.id == remembered }?.id ?? fallback?.id, persist: false)
+        } else if let key = openThreadKey, selectedProject?.nodes.contains(where: { $0.id == key }) == false {
+            // The thread is no longer listed (old idle threads are trimmed from the tree). Its conversation stays open.
+        }
+    }
+
+    public func select(project id: String?) { setSelection(id, persist: true) }
+
+    private func setSelection(_ id: String?, persist: Bool) {
+        guard id != selectedProjectId else { return }
+        selectedProjectId = id
+        if persist { settings.set(id, for: SettingsKey.selectedProject) }
+        openThreadKey = id.flatMap { settings.string(SettingsKey.openThread($0)) }
+        syncFollowing()
+    }
+
+    public func open(thread key: String?) {
+        guard let project = selectedProjectId, key != openThreadKey else { return }
+        openThreadKey = key
+        settings.set(key, for: SettingsKey.openThread(project))
+        syncFollowing()
+    }
+
+    // MARK: Conversations
+
+    public var mainConversation: ConversationModel? {
+        selectedProjectId.flatMap { conversation(channelId: $0, threadKey: "main") }
+    }
+
+    public var threadConversation: ConversationModel? {
+        guard let project = selectedProjectId, let key = openThreadKey else { return nil }
+        return conversation(channelId: project, threadKey: key)
+    }
+
+    public func threadNode(_ key: String) -> TreeNode? { selectedProject?.nodes.first { $0.id == key } }
+
+    /// The model for a conversation. One instance per conversation per connection, so its history and its draft are
+    /// never shared with, or sent to, another.
+    public func conversation(channelId: String, threadKey: String) -> ConversationModel? {
+        guard let api, let serverURL else { return nil }
+        let id = "\(channelId)/\(threadKey)"
+        if let existing = conversations[id] { return existing }
+        let draftKey = SettingsKey.draft(server: serverURL.absoluteString, channelId: channelId, threadKey: threadKey)
+        let settings = self.settings
+        let model = ConversationModel(
+            channelId: channelId, threadKey: threadKey, api: api, timing: timing, initialDraft: settings.string(draftKey) ?? "",
+            saveDraft: { text in settings.set(text.isEmpty ? nil : text, for: draftKey) },
+            onTreeChanged: { [weak self] in self?.requestTreeRefresh() })
+        conversations[id] = model
+        return model
+    }
+
+    /// Follow what is on screen and nothing else: the selected project's main conversation and its open thread.
+    private func syncFollowing() {
+        var wanted: Set<String> = []
+        if let project = selectedProjectId {
+            wanted.insert("\(project)/main")
+            if let key = openThreadKey { wanted.insert("\(project)/\(key)") }
+        }
+        for (id, model) in conversations where !wanted.contains(id) { model.stop() }
+        if let project = selectedProjectId {
+            conversation(channelId: project, threadKey: "main")?.start()
+            if let key = openThreadKey { conversation(channelId: project, threadKey: key)?.start() }
+        }
+    }
+}

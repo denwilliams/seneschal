@@ -1,0 +1,62 @@
+# The Xcode project is generated from this file: `xcodegen generate` (brew install xcodegen). It is not committed.
+name: Seneschal
+options:
+  bundleIdPrefix: dev.seneschal
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Local builds only. Nothing here is signed for distribution.
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+packages:
+  SeneschalCore:
+    path: Packages/SeneschalCore
+targets:
+  SeneschalMac:
+    type: application
+    platform: macOS
+    sources: [SharedUI, macOS]
+    dependencies:
+      - package: SeneschalCore
+    settings:
+      base:
+        PRODUCT_NAME: Seneschal
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.mac
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: macOS/Seneschal.entitlements
+        INFOPLIST_FILE: macOS/Info.plist
+  SeneschalPhone:
+    type: application
+    platform: iOS
+    sources: [SharedUI, iOS]
+    dependencies:
+      - package: SeneschalCore
+    settings:
+      base:
+        PRODUCT_NAME: Seneschal
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.phone
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: iOS/Info.plist
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  SeneschalMac:
+    build:
+      targets: { SeneschalMac: all }
+    run: { config: Debug }
+  SeneschalPhone:
+    build:
+      targets: { SeneschalPhone: all }
+    run: { config: Debug }

@@ -1,0 +1,168 @@
+import SwiftUI
+import SeneschalCore
+
+/// Where a composer sends. Shown in words beside every composer, so a message can never go somewhere unexpected.
+struct ConversationTarget: Equatable {
+    var project: String
+    /// Nil for the main conversation.
+    var thread: String?
+
+    var placeholder: String { thread == nil ? "Message \(project)" : "Reply in this thread" }
+    var description: String { thread.map { "Thread: \($0)" } ?? "Main conversation" }
+}
+
+struct ConversationView: View {
+    @Bindable var model: ConversationModel
+    let target: ConversationTarget
+    /// Why sending is off, when it is.
+    let sendUnavailableReason: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if case .reconnecting = model.connection {
+                Banner(icon: "wifi.exclamationmark", text: "Reconnecting. History is re-read when the connection returns.")
+            }
+            content
+            Divider()
+            Composer(model: model, target: target, unavailableReason: composerUnavailableReason)
+        }
+    }
+
+    private var composerUnavailableReason: String? {
+        if let sendUnavailableReason { return sendUnavailableReason }
+        if model.state.redacted { return "Direct messages are shown as hidden and cannot be answered from the app." }
+        if model.state.loadedOnce && !model.state.available { return "This conversation cannot be read right now, so it cannot take a message." }
+        return nil
+    }
+
+    @ViewBuilder private var content: some View {
+        if !model.state.loadedOnce {
+            if let error = model.loadError {
+                ContentUnavailableView {
+                    Label("Could not load this conversation", systemImage: "exclamationmark.triangle")
+                } description: { Text(error.userMessage) } actions: {
+                    Button("Try again") { model.requestRefresh() }
+                }
+            } else {
+                ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else if !model.state.available {
+            ContentUnavailableView("Conversation unavailable", systemImage: "tray", description: Text(model.state.unavailableReason ?? "The harness cannot read this conversation right now."))
+        } else if model.state.entries.isEmpty && model.state.outgoing.isEmpty && model.state.draft == nil {
+            ContentUnavailableView("No messages yet", systemImage: "bubble.left.and.bubble.right", description: Text(target.thread == nil ? "This is the start of the project's main conversation." : "Nothing has been said in this thread yet."))
+        } else {
+            transcript
+        }
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if model.state.olderCursor != nil {
+                        HStack {
+                            Spacer()
+                            if model.isLoadingOlder { ProgressView().controlSize(.small) } else {
+                                Button("Load earlier messages") {
+                                    let anchor = model.state.entries.first?.key
+                                    Task {
+                                        await model.loadOlder()
+                                        if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                    }
+                                }
+                                .buttonStyle(.borderless).font(.callout)
+                            }
+                            Spacer()
+                        }
+                    }
+                    ForEach(model.state.entries) { entry in
+                        EntryRow(entry: entry).id(entry.key)
+                    }
+                    ForEach(model.state.outgoing) { message in
+                        OutgoingRow(message: message, retry: { model.retry(message.id) }, discard: { model.discard(message.id) })
+                    }
+                    if let draft = model.state.draft, !draft.isEmpty {
+                        DraftRow(draft: draft)
+                    } else if model.state.isBusy {
+                        HStack(spacing: 6) { RunningDot(); Text("Working…").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let error = model.loadError {
+                        Label(error.userMessage, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: Theme.readableWidth, alignment: .leading)
+                .padding(.horizontal, 20).padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.bottom)
+        }
+    }
+}
+
+struct Banner: View {
+    let icon: String
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: icon).font(.caption)
+            .frame(maxWidth: .infinity).padding(.vertical, 6).padding(.horizontal, 12)
+            .background(Theme.attention.opacity(0.15))
+    }
+}
+
+struct Composer: View {
+    @Bindable var model: ConversationModel
+    let target: ConversationTarget
+    let unavailableReason: String?
+    @FocusState private var focused: Bool
+
+    private var canSend: Bool {
+        unavailableReason == nil && !model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: target.thread == nil ? "bubble.left" : "arrow.turn.down.right").imageScale(.small)
+                Text(target.project).fontWeight(.medium)
+                Text("·")
+                Text(target.description).lineLimit(1)
+                if model.state.isBusy && unavailableReason == nil {
+                    Text("· busy: a new message waits its turn").lineLimit(1)
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Sending to \(target.project), \(target.description)")
+
+            if let unavailableReason {
+                Label(unavailableReason, systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField(target.placeholder, text: $model.composerText, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...8).focused($focused)
+                        .onSubmit { send() }
+                    Button(action: send) {
+                        Image(systemName: "arrow.up.circle.fill").font(.title2)
+                    }
+                    .buttonStyle(.borderless).disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Send to \(target.project), \(target.description)")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 12).strokeBorder(focused ? Theme.accent.opacity(0.7) : Theme.hairline))
+            }
+        }
+        .frame(maxWidth: Theme.readableWidth)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func send() {
+        guard canSend else { return }
+        model.send()
+    }
+}
