@@ -231,14 +231,14 @@ test("catch-up: a run already waiting for information, with no post, gets one po
   assert.equal(s.slack.calls.length, calls, "nothing more was sent");
 });
 
-test("catch-up: a run needing a decision is caught up too; terminal runs, runs with a post, and runs still being triaged are left alone", async (t) => {
+test("catch-up: decision runs and existing active posts reconcile; terminal and still-triaging runs without posts are left alone", async (t) => {
   const s = await setup(t);
   const stuck = s.atTriage({ runId: "fr_stuck001", status: "needs_decision", wait: { kind: "failed", since: 1_700_000_003_000 }, reason: "triage failed" });
   const done = s.store.put(aRun({ runId: "fr_done0001", status: "completed" }));
   const posted = s.store.put(aRun({ runId: "fr_posted01", status: "running", slack: { ...aRun().slack, channel: "C1", ts: "1700000000.000200", posts: 1 } }));
   const triaging = s.atTriage({ runId: "fr_triage01", status: "running" });
-  assert.equal(await s.presence.catchUp(s.channel), 1, "only the parked run");
-  await s.clock.advance(0);
+  assert.equal(await s.presence.catchUp(s.channel), 2, "the parked run and the existing active post");
+  await s.clock.advance(2000);
   assert.notEqual(s.store.runs.get(stuck.runId)!.slack.ts, "");
   assert.equal(s.store.runs.get(done.runId)!.slack.ts, "");
   assert.equal(s.store.runs.get(posted.runId)!.slack.ts, "1700000000.000200", "an existing post is not replaced");

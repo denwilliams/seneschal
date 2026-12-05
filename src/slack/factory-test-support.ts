@@ -65,7 +65,7 @@ export class MemoryRuns implements PresenceStore, FactoryRunStore {
   put(run: FactoryRunData): FactoryRunData { this.runs.set(run.runId, structuredClone(run)); return run; }
   async factoryRun(runId: string) { const run = this.runs.get(runId); return run && structuredClone(run); }
   async listFactoryRuns() { return [...this.runs.values()].map((run) => structuredClone(run)).reverse(); }
-  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; decision?: RunSlack["decision"] }) {
+  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }) {
     if (this.failSlackWrites) throw new Error("store write failed");
     this.slackWrites++;
     const run = this.runs.get(runId)!;
@@ -73,6 +73,7 @@ export class MemoryRuns implements PresenceStore, FactoryRunStore {
     if (change.channel !== undefined) slack.channel = change.channel;
     if (change.ts !== undefined) slack.ts = change.ts;
     if (change.posts !== undefined) slack.posts = change.posts;
+    if (change.pin !== undefined) slack.pin = change.pin && { ...change.pin };
     if (change.decision !== undefined) slack.decision = { ...change.decision };
     if (change.event !== undefined && !slack.events.includes(change.event)) slack.events = [...slack.events, change.event];
     run.slack = slack;
@@ -92,7 +93,7 @@ export class MemoryRuns implements PresenceStore, FactoryRunStore {
   async abortFactoryRun(): Promise<"marked" | "terminal"> { return "marked"; }
 }
 
-export type SlackCall = { op: "post" | "update" | "permalink"; channel: string; ts?: string; threadTs?: string; text?: string; blocks?: unknown[] };
+export type SlackCall = { op: "post" | "update" | "permalink" | "listPins" | "addPin" | "removePin"; channel: string; ts?: string; threadTs?: string; text?: string; blocks?: unknown[] };
 
 /** A Slack that records every call and fails on demand. */
 export class FakeSlack implements PresenceSlack {
@@ -114,6 +115,25 @@ export class FakeSlack implements PresenceSlack {
   async permalink(args: { channel: string; ts: string }) {
     this.calls.push({ op: "permalink", channel: args.channel, ts: args.ts });
     return `https://example.slack.com/archives/${args.channel}/p${args.ts.replace(".", "")}`;
+  }
+  pins = new Map<string, { ts: string; by: string; at: number }>();
+  async listPins(channel: string) {
+    const call: SlackCall = { op: "listPins", channel };
+    this.onCall?.(call); this.calls.push(call);
+    return [...this.pins.entries()].filter(([key]) => key.startsWith(`${channel}:`)).map(([, pin]) => ({ ...pin }));
+  }
+  async addPin(args: { channel: string; ts: string }) {
+    const call: SlackCall = { op: "addPin", ...args };
+    this.onCall?.(call);
+    if (this.pins.has(`${args.channel}:${args.ts}`)) throw slackError("already_pinned");
+    this.calls.push(call);
+    this.pins.set(`${args.channel}:${args.ts}`, { ts: args.ts, by: "UBOT", at: ++this.n });
+    return { by: "UBOT" };
+  }
+  async removePin(args: { channel: string; ts: string }) {
+    const call: SlackCall = { op: "removePin", ...args };
+    this.onCall?.(call); this.calls.push(call);
+    this.pins.delete(`${args.channel}:${args.ts}`);
   }
   posts() { return this.calls.filter((c) => c.op === "post"); }
   updates() { return this.calls.filter((c) => c.op === "update"); }

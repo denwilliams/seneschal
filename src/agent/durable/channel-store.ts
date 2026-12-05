@@ -1338,13 +1338,14 @@ export class DurableChannelStore {
    * Record where a run shows in Slack. Written from outside the task, in its own commit, and only these fields: the task's own
    * writes never touch `slack`, so the two cannot overwrite each other. `event` is appended to the keys already said.
    */
-  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; decision?: RunSlack["decision"] }): Promise<void> {
+  async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }): Promise<void> {
     await this.harness.commit(async (tx) => {
       const run = (await tx.doc(FactoryRunFamily, runId, emptyFactoryRun(runId))) as unknown as FactoryRunData;
       const slack = { ...emptyRunSlack(), ...(run.slack ?? {}) };
       if (change.channel !== undefined) slack.channel = change.channel;
       if (change.ts !== undefined) slack.ts = change.ts;
       if (change.posts !== undefined) slack.posts = change.posts;
+      if (change.pin !== undefined) slack.pin = change.pin && { ...change.pin };
       if (change.decision !== undefined) slack.decision = { ...change.decision };
       if (change.event !== undefined && !slack.events.includes(change.event)) slack.events = [...slack.events, change.event].slice(-MAX_RUN_SLACK_EVENTS);
       run.slack = slack;
