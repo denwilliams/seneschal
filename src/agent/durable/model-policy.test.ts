@@ -85,3 +85,21 @@ test("generation v2 recovery accepts known phases and checks sleeping deferred r
   assert.throws(() => policy.checkCheckpoint(retry({ model: allowed, handle: revoked })), /not allowed/);
   assert.throws(() => policy.checkCheckpoint(retry({})), /Missing pinned model/);
 });
+
+test("generation v3 hook phases are supported without weakening model or unknown-version checks", () => {
+  const f = fixture(); const policy = modelPolicy(f.models, ["fixture/allowed"]);
+  const allowed = { provider: "fixture", modelId: "allowed" };
+  const revoked = { provider: "fixture", modelId: "revoked" };
+  for (const phase of ["prepare", "tools", "finish", "drain", "afterTools", "yield"]) {
+    policy.checkCheckpoint(task("pi.generation", { phase }, 3));
+  }
+  for (const phase of ["request", "poll"]) {
+    policy.checkCheckpoint(task("pi.generation", { phase, model: allowed, handle: allowed }, 3));
+    assert.throws(() => policy.checkCheckpoint(task("pi.generation", { phase, model: revoked, handle: revoked }, 3)), /not allowed/);
+  }
+  policy.checkCheckpoint(task("pi.generation", { phase: "retry", poll: { model: allowed, handle: allowed } }, 3));
+  assert.throws(() => policy.checkCheckpoint(task("pi.generation", { phase: "retry", poll: { model: allowed, handle: revoked } }, 3)), /not allowed/);
+  assert.throws(() => policy.checkCheckpoint(task("pi.generation", { phase: "afterTools" }, 2)), /Unsupported/);
+  assert.throws(() => policy.checkCheckpoint(task("pi.generation", { phase: "unknown" }, 3)), /Unsupported/);
+  assert.throws(() => policy.checkCheckpoint(task("pi.generation", { phase: "prepare" }, 4)), /Unsupported/);
+});
