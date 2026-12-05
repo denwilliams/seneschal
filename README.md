@@ -2916,7 +2916,13 @@ The agent can schedule its own follow-up work straight from a conversation —
 "remind me Friday", "check the backups every morning", "chase that PR in an
 hour". It has four tools: `schedule_task`, `list_scheduled_tasks`,
 `update_scheduled_task` and `cancel_scheduled_task`, taking either a cron
-expression or a one-off timestamp.
+expression or a one-off timestamp. Creation also requires an explicit `title`, separate
+from the execution `prompt`: 1–80 Unicode code points after trimming surrounding
+spaces, on one line, with no control characters. The same rules apply to title edits.
+Visible automatic announcements show only this title, with formatting/mentions
+and link expansion disabled, never the execution prompt. Quiet tasks stay quiet.
+The authenticated console shows the title and a separately expandable prompt;
+there is no console schedule creation/editing form.
 
 When a task fires, it normally posts a new message in the channel and answers
 in that thread, so each run is its own conversation and everyone can see it.
@@ -2924,7 +2930,7 @@ For one-off “check back here later” work, `schedule_task` also accepts
 `in_thread: true` with `runAt`; that resumes the Slack thread where it was
 created instead of starting a new channel post.
 
-Use `update_scheduled_task` with an existing `id` to edit `prompt`,
+Use `update_scheduled_task` with an existing `id` to edit `title`, `prompt`,
 `cron`, `runAt`, `timezone`, `quiet` or `run_if_missed` in place.
 Omitted settings, attribution, run history and compatible thread targeting stay
 unchanged. Supplying `cron` replaces a one-shot's `runAt`; supplying
@@ -2975,7 +2981,16 @@ The minimum interval exists because an agent asked for "check often" will
 happily reach for `* * * * *`, which on a metered API is an expensive mistake.
 
 Definitions live in `data/channels/<id>/schedules.json`, so they survive
-restarts and can be edited or deleted by hand.
+restarts and can be edited or deleted by hand. On first read, jobs without a
+`title` receive a persisted title from their prompt: collapse whitespace and control
+characters to single spaces, trim, then take at most 80 Unicode code points
+(79 plus `…` when longer). Blank legacy prompts use `Scheduled job`. This only
+adds the missing field: it does not modify prompts, IDs, timing, flags or history,
+and does not itself execute jobs. Later reads/restarts never regenerate an existing
+title, even after prompt edits. Replace a migrated prefix with a meaningful title
+using `update_scheduled_task`. Back up schedule files with normal channel data;
+rolling back code leaves the extra title field harmlessly stored (old code resumes
+its old full-prompt announcement behavior).
 
 ## Models
 

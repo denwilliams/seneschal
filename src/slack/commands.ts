@@ -726,7 +726,8 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
             .join(", ");
           return [
             `• \`${t.id}\` — ${when} (${t.timezone}, ${modes})`,
-            `   ${t.prompt}`,
+            `   ${escapeSlack(t.title)}`,
+            `   Prompt: ${t.prompt}`,
             `   next: ${next ? next.toISOString() : "never"}${
               t.lastError ? `  |  last error: ${t.lastError}` : ""
             }`,
@@ -748,7 +749,7 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
             ]
           : []),
         "",
-        "_Ask me to make one quiet/visible, toggle missed-run catch-up, cancel one, or schedule something new._",
+        "_Ask me to edit a title or prompt, make one quiet/visible, toggle missed-run catch-up, cancel one, or schedule something new._",
       ].join("\n");
     }
 

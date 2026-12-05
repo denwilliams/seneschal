@@ -15,6 +15,7 @@ function fixture() {
       return {
         id: "task1",
         channelId: input.channelId,
+        title: input.title,
         prompt: input.prompt,
         ...(input.cron ? { cron: input.cron } : {}),
         ...(input.runAt ? { runAt: input.runAt } : {}),
@@ -52,6 +53,7 @@ test("can schedule a one-shot follow-up in the current thread", async () => {
   const runAt = new Date(Date.now() + 3_600_000).toISOString();
 
   const result = await tool.execute("t1", {
+    title: "Check status",
     prompt: "Check whether CI is green and report back.",
     runAt,
     in_thread: true,
@@ -68,6 +70,7 @@ test("can opt a cron schedule into missed-run catch-up", async () => {
   const { created, tool } = fixture();
 
   const result = await tool.execute("t1", {
+    title: "Check status",
     prompt: "Check whether the backup ran and report back.",
     cron: "0 8 * * *",
     run_if_missed: true,
@@ -83,7 +86,7 @@ test("rejects missed-run catch-up for one-shots", async () => {
   const runAt = new Date(Date.now() + 3_600_000).toISOString();
 
   await assert.rejects(
-    () => tool.execute("t1", { prompt: "Check CI", runAt, run_if_missed: true }),
+    () => tool.execute("t1", { title: "Check CI", prompt: "Check CI", runAt, run_if_missed: true }),
     /recurring cron/,
   );
   assert.equal(created.length, 0);
@@ -93,7 +96,7 @@ test("in-thread schedules are one-shot check-backs", async () => {
   const { created, tool } = fixture();
 
   await assert.rejects(
-    () => tool.execute("t1", { prompt: "Check CI", cron: "0 8 * * *", in_thread: true }),
+    () => tool.execute("t1", { title: "Check CI", prompt: "Check CI", cron: "0 8 * * *", in_thread: true }),
     /runAt/,
   );
   assert.equal(created.length, 0);
@@ -119,7 +122,7 @@ test("can update missed-run catch-up", async () => {
       return {
         id,
         channelId: "C1",
-        prompt: "Check backups",
+        title: "Backup check", prompt: "Check backups",
         cron: "0 8 * * *",
         timezone: "UTC",
         createdBy: "U1",
@@ -154,14 +157,14 @@ function editableFixture(t: { after(fn: () => void): void }) {
     maxPerChannel: 3, minIntervalMinutes: 5, defaultTimezone: "UTC",
   }, async () => ({ status: "completed" }));
   t.after(() => service.stop());
-  const task = service.create({ channelId: "C1", prompt: "Check backups", cron: "0 8 * * *", createdBy: "U1", quiet: true, runIfMissed: true });
+  const task = service.create({ channelId: "C1", title: "Backup check", prompt: "Check backups", cron: "0 8 * * *", createdBy: "U1", quiet: true, runIfMissed: true });
   const tools = createScheduleTools({ service, channelId: "C1", currentUserId: () => "U2", defaultTimezone: "UTC" });
   return { service, task, tool: tools[2] as any };
 }
 
 test("update tool exposes all editable settings but no channel, attribution or thread selector", (t) => {
   const { tool } = editableFixture(t);
-  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["id", "prompt", "cron", "runAt", "timezone", "quiet", "run_if_missed"].sort());
+  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["id", "title", "prompt", "cron", "runAt", "timezone", "quiet", "run_if_missed"].sort());
   assert.deepEqual(tool.parameters.required, ["id"]);
 });
 
@@ -204,7 +207,7 @@ test("tool rejects empty and invalid edits without changing the original task", 
 
 test("tool cannot edit a task in another channel even with an extra channel argument", async (t) => {
   const { service, task, tool } = editableFixture(t);
-  const foreign = service.create({ channelId: "C2", prompt: "Private task", cron: "0 8 * * *", createdBy: "U3" });
+  const foreign = service.create({ channelId: "C2", title: "Private check", prompt: "Private task", cron: "0 8 * * *", createdBy: "U3" });
   await assert.rejects(() => tool.execute("t1", { id: foreign.id, prompt: "overwrite", channelId: "C2" }), /No scheduled task .* in this channel/);
   assert.deepEqual(service.list("C2"), [foreign]);
   assert.deepEqual(service.list("C1"), [task]);
