@@ -85,7 +85,7 @@ interface RunState {
   runId: string;
   channel: PresenceChannel;
   chain: Promise<unknown>;
-  cancel?: () => void;
+  queued?: { at: number; cancel: () => void };
   lastEditAt: number;
   /** What the post last drew, so an unchanged run is not edited. */
   lastRendered: string;
@@ -167,22 +167,25 @@ export class FactoryPresence {
   }
 
   private queue(state: RunState, delayMs: number): void {
-    const wait = Math.max(delayMs, state.blockedUntil - this.now(), 0);
-    if (state.cancel) {
-      // Something is already queued. Keep whichever is sooner: the later change will be drawn by it anyway, from the stored run.
-      if (wait > 0) return;
-      state.cancel();
+    const now = this.now();
+    const wait = Math.max(delayMs, state.blockedUntil - now, 0);
+    const at = now + wait;
+    if (state.queued) {
+      // Keep the earlier absolute deadline: a pin retry must not hold a throttled card update until its much later retry time.
+      // The draw reads the latest run, and pin reconciliation independently respects its own retry deadline.
+      if (state.queued.at <= at) return;
+      state.queued.cancel();
     }
-    state.cancel = this.schedule(() => {
-      state.cancel = undefined;
+    state.queued = { at, cancel: this.schedule(() => {
+      state.queued = undefined;
       void this.exclusive(state, () => this.draw(state)).catch((error) => logger.warn(`factory run ${state.runId}: Slack presence failed: ${error}`));
-    }, wait);
+    }, wait) };
   }
 
   /** Draw everything pending now and wait for it: for a test, and for shutdown. */
   async flush(): Promise<void> {
     for (const state of this.states.values()) {
-      if (state.cancel) { state.cancel(); state.cancel = undefined; await this.exclusive(state, () => this.draw(state)).catch(() => undefined); }
+      if (state.queued) { state.queued.cancel(); state.queued = undefined; await this.exclusive(state, () => this.draw(state)).catch(() => undefined); }
       await state.chain;
     }
   }
@@ -508,8 +511,8 @@ export class FactoryPresence {
   /** Redraw the status post now, from the stored run: after a click, so the buttons give way to who decided. */
   async redraw(channel: PresenceChannel, runId: string): Promise<void> {
     const state = this.state(channel, runId);
-    state.cancel?.();
-    state.cancel = undefined;
+    state.queued?.cancel();
+    state.queued = undefined;
     await this.exclusive(state, () => this.draw(state)).catch((error) => logger.warn(`factory run ${runId}: could not redraw the status post: ${error}`));
   }
 }

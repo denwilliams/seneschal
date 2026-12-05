@@ -216,6 +216,67 @@ test("rate limiting remains respected across an urgent terminal update without l
   assert.equal(s.run().slack.pin, null, "the retry survives the urgent update");
 });
 
+for (const [code, waitMs] of [["ratelimited", 600_000], ["missing_scope", 10_000]] as const) {
+  test(`a pending pin ${code} retry does not delay a throttled running-stage update`, async (t) => {
+    const s = await setup(t);
+    let attempts = 0;
+    s.slack.onCall = (call) => {
+      if (call.op === "addPin") { attempts++; throw slackError(code, code === "ratelimited" ? { retry_after: 600 } : {}); }
+    };
+    s.presence.notify(s.channel, s.run());
+    await s.clock.advance(0);
+    assert.match(JSON.stringify(s.slack.posts()[0]), /Running \(review\)/);
+    assert.equal(attempts, 1);
+
+    await s.clock.advance(1000);
+    s.run().current = "merge";
+    s.presence.notify(s.channel, s.run());
+    await s.clock.advance(2999);
+    assert.equal(s.slack.updates().length, 0, "retain the four-second card throttle");
+    await s.clock.advance(1);
+    assert.equal(s.slack.updates().length, 1, "draw at the card deadline, not the pin retry deadline");
+    assert.match(JSON.stringify(s.slack.updates()[0]), /Running \(merge\)/);
+    assert.equal(attempts, 1, "an earlier card update must not retry pins early");
+    assert.equal(s.clock.pending, 1, "retain the pin retry after drawing the card");
+
+    await s.clock.advance(waitMs - 4001);
+    assert.equal(attempts, 1);
+    s.slack.onCall = (call) => { if (call.op === "addPin") attempts++; };
+    await s.clock.advance(1);
+    assert.equal(attempts, 2, "retry pins at the original deadline");
+    assert.equal(s.run().slack.pin?.ts, s.run().slack.ts);
+    assert.equal(s.clock.pending, 0);
+    assert.equal(s.slack.posts().filter((p) => !p.threadTs).length, 1);
+  });
+}
+
+test("a later pin retry request preserves an already queued earlier card update", async (t) => {
+  const s = await setup(t);
+  let attempts = 0;
+  s.slack.onCall = (call) => {
+    if (call.op === "addPin") {
+      attempts++;
+      // A lifecycle event arrives while the draw's pin call is in progress.
+      s.run().current = "merge";
+      s.presence.notify(s.channel, s.run());
+      throw slackError("ratelimited", { retry_after: 600 });
+    }
+  };
+  s.presence.notify(s.channel, s.run());
+  await s.clock.advance(0);
+  assert.equal(s.clock.pending, 1);
+  await s.clock.advance(3999);
+  assert.equal(s.slack.updates().length, 0);
+  await s.clock.advance(1);
+  assert.match(JSON.stringify(s.slack.updates()[0]), /Running \(merge\)/);
+  assert.equal(attempts, 1);
+  assert.equal(s.clock.pending, 1, "the card draw requeues the remaining pin retry");
+  s.slack.onCall = undefined;
+  await s.clock.advance(596_000);
+  assert.equal(s.run().slack.pin?.ts, s.run().slack.ts);
+  assert.equal(s.clock.pending, 0);
+});
+
 test("list permission failure never removes a pin and does not suppress waiting instructions", async (t) => {
   const s = await setup(t); await s.draw();
   s.slack.onCall = (call) => { if (call.op === "listPins") throw slackError("missing_scope"); };
