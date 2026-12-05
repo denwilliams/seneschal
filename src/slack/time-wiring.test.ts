@@ -97,7 +97,7 @@ for (const mode of ["live", "quiet scheduled"] as const) {
       finally { await session.dispose(); }
     } else {
       const result = await f.harness.runQuietScheduledTask(f.channel, {
-        id: "clock", channelId: "C1", createdBy: "U1", prompt: "Check both clocks", quiet: true,
+        id: "clock", title: "Clock check", channelId: "C1", createdBy: "U1", prompt: "Check both clocks", quiet: true,
         timezone: "America/New_York", createdAt: new Date().toISOString(), runCount: 0,
       });
       assert.equal(result.status, "completed");

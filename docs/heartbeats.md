@@ -4,6 +4,13 @@ Heartbeats are opt-in monitoring loops, not time-of-day reminders. They reuse th
 scheduler, per-channel `schedules.json`, run ledger and quiet agent runner. Ordinary
 cron schedules and one-shot check-backs are unchanged.
 
+New heartbeats require an explicit display `title` as well as `interval_minutes`
+through `update_heartbeat`. Titles are 1–80 Unicode code points, trimmed, single-line
+and without control characters. `read_heartbeat` returns the title separately from
+the prompt; `update_heartbeat` can replace it without changing the prompt or cadence.
+Omitted titles on existing heartbeats are preserved, including migrated titles.
+See README scheduling documentation for the one-time legacy title migration.
+
 ## Assistant-facing behavior
 
 With scheduling enabled for a channel, `read_heartbeat` reads its saved prompt,
@@ -19,7 +26,7 @@ For “keep an eye out for an email from John”:
 3. Save with `prompt` and `expected_prompt` (the exact old prompt). A concurrent
    edit fails rather than overwriting another conversation's watches: read again
    and merge the intended edit.
-4. On initial configuration, explicitly choose `interval_minutes`, for example
+4. On initial configuration, provide a short `title` and explicitly choose `interval_minutes`, for example
    15 for an active channel or 60 for a less important channel. There is no default
    enabled heartbeat, and no need to pick a time of day.
 

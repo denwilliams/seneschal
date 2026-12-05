@@ -71,7 +71,7 @@ export function fixture(opts: { dm?: boolean; live?: boolean; maxClients?: numbe
   const task = tasks.start({ channelId, summary: `build ${SECRET}`, kind: "code", threadKey: "1700000000.000100" } as never);
   tasks.addLinks(task.id, [{ url: "https://example.com/pr/1", label: `PR about ${SECRET}` }]);
   const schedules = new ScheduleStore(dataDir);
-  schedules.create({ channelId, prompt: `daily ${SECRET}`, cron: "0 9 * * *", createdBy: "U1", timezone: "UTC" }, { maxPerChannel: 5, minIntervalMinutes: 1, defaultTimezone: "UTC" });
+  schedules.create({ channelId, title: `Daily ${SECRET}`, prompt: `daily ${SECRET}`, cron: "0 9 * * *", createdBy: "U1", timezone: "UTC" }, { maxPerChannel: 5, minIntervalMinutes: 1, defaultTimezone: "UTC" });
   // A failed scheduled run: the error text is free text that can carry what was asked.
   const scheduleFile = join(root, "schedules.json");
   const scheduled = JSON.parse(readFileSync(scheduleFile, "utf8")) as { tasks: { lastError?: string }[] };
