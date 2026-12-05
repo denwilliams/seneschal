@@ -13,6 +13,7 @@ struct ConversationTarget: Equatable {
 
 struct ConversationView: View {
     private static let bottomID = "conversation.bottom"
+    @State private var settleUntil: Date?
     @Bindable var model: ConversationModel
     let target: ConversationTarget
     /// Why sending is off, when it is.
@@ -95,17 +96,29 @@ struct ConversationView: View {
                 .frame(maxWidth: Theme.readableWidth, alignment: .leading)
                 .padding(.horizontal, 20).padding(.vertical, 16)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    // A lazy stack only learns its rows' real heights as they come on screen, so one jump to the
+                    // end lands short of the newest message. While the conversation is opening, follow the end
+                    // each time the measured height changes; that stops once it settles or the person scrolls.
+                    guard let until = settleUntil, Date() < until else { settleUntil = nil; return }
+                    DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                }
             }
             .defaultScrollAnchor(.bottom)
-            // A lazy stack that fills after first layout does not always honour the default anchor
-            // (seen on iOS), so jump to the end when history first arrives and when the person sends.
+            .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in settleUntil = nil })
             .onChange(of: model.state.entries.isEmpty) { _, isEmpty in
-                if !isEmpty { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+                if !isEmpty {
+                    settleUntil = Date().addingTimeInterval(1.5)
+                    DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                }
             }
             .onChange(of: model.state.outgoing.count) { old, new in
                 if new > old { withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
             }
-            .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .onAppear {
+                settleUntil = Date().addingTimeInterval(1.5)
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
         }
     }
 }

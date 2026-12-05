@@ -96,7 +96,8 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   Deploy and review-round approvals stay in Slack. Task workflow stop and bump, starting a run and
   timeline approvals are not in the app. A card can lag a decision made in Slack until the next tree
   update; acting on it then is refused by the harness.
-- On iPhone the main conversation can open one message short of the newest.
+- Fixed: on iPhone the main conversation opened one message short of the newest. The transcript now follows the end while its rows are first measured (1.5 s, or until the person scrolls). Checked in the simulator against the mock.
+- Live check 2026-12-05: against the real harness host the Mac app reaches the Cloudflare Access sign-in screen. Nothing past sign-in has been run.
 - The Mac self-capture draws user bubbles, code blocks and task cards as blank white boxes; the
   iPhone screenshots show them properly.
 - No attachments or notifications.
