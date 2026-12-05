@@ -19,13 +19,18 @@ settings:
 packages:
   SeneschalCore:
     path: Packages/SeneschalCore
+  # On-device speech recognition (Parakeet through Core ML). Apple silicon only.
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    from: "0.18.5"
 targets:
   SeneschalMac:
     type: application
     platform: macOS
-    sources: [SharedUI, macOS]
+    sources: [SharedUI, Speech, macOS]
     dependencies:
       - package: SeneschalCore
+      - package: FluidAudio
     settings:
       base:
         PRODUCT_NAME: Seneschal
@@ -39,9 +44,10 @@ targets:
   SeneschalPhone:
     type: application
     platform: iOS
-    sources: [SharedUI, iOS]
+    sources: [SharedUI, Speech, iOS]
     dependencies:
       - package: SeneschalCore
+      - package: FluidAudio
     settings:
       base:
         PRODUCT_NAME: Seneschal

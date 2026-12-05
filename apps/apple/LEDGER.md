@@ -15,13 +15,20 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
    messages.
 3. **Milestone 1, send (mock only).** Composer with an explicit target, idempotent send, queued
    state, retry with the same key after an uncertain outcome, discard of a failed message.
+4. **Voice input (dictation).** A microphone in the composer on Mac and iPhone. Speech is transcribed
+   on the device with Parakeet TDT 0.6b v3 (FluidAudio, Core ML) and becomes editable composer text.
+   It never sends on its own; replies stay text. Needs no server change.
 
 ## Verification
 
-- `swift test`: 42 tests pass. 38 are deterministic (wire decoding, SSE parsing, duplicate and
+- `swift test`: 50 tests pass. 46 are deterministic, 8 of them for dictation (insert without sending, a second
+  composer cannot take over, microphone denied, nothing heard, model failure and retry, cancel).
+  The deterministic set also covers (wire decoding, SSE parsing, duplicate and
   out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported, uncertain
   send). 4 run against the real console server code over its fixture when `SENESCHAL_TEST_SERVER` is set.
 - `xcodebuild` succeeds for `SeneschalMac` and `SeneschalPhone` (simulator).
+- Voice: the Mac app transcribed a synthesized recording through the real model and the real composer
+  path, word for word apart from "six thirty" becoming "6.30". The model download was 470 MB.
 - Mac app run against the mock and against the real console dev server; iPhone app run in the
   simulator against the mock. Evidence in `docs/screenshots/companion-app/`.
 
@@ -32,6 +39,10 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 - The real-server checks use the console dev server over fixture data, not a running harness with Slack.
 - No credential screen or Keychain storage (deliberately waiting on the identity decision); a harness behind Cloudflare Access is not reachable yet.
 - iOS is compile-and-smoke only (the transcript now opens at the newest message, checked on a 2,400 entry conversation).
+- Voice has not been tried with a live microphone: the permission prompt needs a person. iPhone voice
+  compiles but has not been run. Apple silicon only. The first use downloads the 470 MB model (it took
+  about half an hour on this connection); it is not bundled, because that would put it in git or need
+  a build step that fetches it. There is no download progress bar, and no spoken replies.
 - No Context, Workspace or Scheduled destinations, decision cards, attachments or notifications.
 - No UI tests; view behaviour is covered through the models.
 

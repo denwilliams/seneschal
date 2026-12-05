@@ -1,5 +1,6 @@
 import SwiftUI
 import SeneschalCore
+import FluidAudio
 
 /// Ways to drive the app from the command line, for development and for capturing UI evidence. In a release build every
 /// one of these is inert and the app only ever uses what the person entered.
@@ -8,8 +9,12 @@ import SeneschalCore
 ///   SENESCHAL_APPEARANCE=dark|light
 ///   SENESCHAL_OPEN_PROJECT=<id>  SENESCHAL_OPEN_THREAD=<key>
 ///   SENESCHAL_SEND="text"                     send to the main conversation once connected
+///   SENESCHAL_DICTATE_FILE=name.wav           dictate this recording (read from the app's temporary directory) into the
+///                                             main composer instead of using the microphone; the real speech model runs.
+///                                             SENESCHAL_DICTATE_HOLD=<seconds> keeps "listening" on screen first.
 ///   SENESCHAL_SCREENSHOT=name.png  SENESCHAL_SCREENSHOT_AFTER=<seconds>   write the window to a PNG in the app's own
-///                                             temporary directory (it is sandboxed), print the path, then quit
+///                                             temporary directory (it is sandboxed), print the path, then quit.
+///                                             SENESCHAL_SCREENSHOT_MODE=view draws the views instead, for a locked screen
 @MainActor
 enum DevelopmentHooks {
     private static let env = ProcessInfo.processInfo.environment
@@ -19,6 +24,16 @@ enum DevelopmentHooks {
         if env["SENESCHAL_SERVER"] != nil { return AppModel(settings: InMemorySettings()) }
         #endif
         return AppModel()
+    }
+
+    static func makeDictation() -> DictationModel {
+        #if DEBUG && arch(arm64)
+        if let name = env["SENESCHAL_DICTATE_FILE"] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent((name as NSString).lastPathComponent)
+            return DictationModel(recognizer: ParakeetRecognizer(), capture: RecordedCapture(url: url))
+        }
+        #endif
+        return Speech.makeDictation()
     }
 
     static func applyAppearance() {
@@ -43,8 +58,25 @@ enum DevelopmentHooks {
         await app.restore()
     }
 
-    static func runScript(_ app: AppModel) {
+    static func runScript(_ app: AppModel, dictation: DictationModel) {
         #if DEBUG
+        if env["SENESCHAL_DICTATE_FILE"] != nil {
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let conversation = app.mainConversation else { return }
+                let owner = "\(conversation.channelId)/\(conversation.threadKey)"
+                let insert: @MainActor (String) -> Void = { text in
+                    conversation.composerText = DictationModel.merge(conversation.composerText, with: text)
+                    print("transcript: \(text)")
+                }
+                dictation.toggle(owner: owner, insert: insert)
+                try? await Task.sleep(for: .seconds(Double(env["SENESCHAL_DICTATE_HOLD"] ?? "") ?? 1))
+                dictation.toggle(owner: owner, insert: insert)
+                while dictation.isBusy { try? await Task.sleep(for: .milliseconds(200)) }
+                if case .failed(let error) = dictation.phase { print("dictation failed: \(error.userMessage)") }
+                fflush(stdout)
+            }
+        }
         if let text = env["SENESCHAL_SEND"] {
             Task {
                 try? await Task.sleep(for: .seconds(1.5))
@@ -72,10 +104,31 @@ enum DevelopmentHooks {
               let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
         let create = unsafeBitCast(symbol, to: CreateImage.self)
         // .null bounds, this window only, its own frame without the shadow, at full resolution.
-        guard let image = create(.null, 1 << 3, UInt32(window.windowNumber), 1 | (1 << 3))?.takeRetainedValue() else { print("screenshot: unavailable"); return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent((path as NSString).lastPathComponent)
+        if env["SENESCHAL_SCREENSHOT_MODE"] == "view", let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            // While the screen is locked the window server composites nothing, so draw the view tree instead. This
+            // misses window chrome and some AppKit-backed lists, which is why it is not the default.
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            print("screenshot: \(url.path)")
+            return
+        }
+        guard let image = create(.null, 1 << 3, UInt32(window.windowNumber), 1 | (1 << 3))?.takeRetainedValue() else { print("screenshot: unavailable"); return }
         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
         print("screenshot: \(url.path)")
     }
     #endif
 }
+
+#if DEBUG
+/// Stands in for the microphone with a recording, so the whole dictation path can be exercised without a person speaking.
+@MainActor
+private final class RecordedCapture: AudioCapture {
+    let url: URL
+    init(url: URL) { self.url = url }
+    func start() async throws {}
+    func stop() -> [Float] {
+        do { return try AudioConverter().resampleAudioFile(path: url.path) } catch { print("recording unreadable: \(error)"); return [] }
+    }
+}
+#endif

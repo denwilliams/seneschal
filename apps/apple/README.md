@@ -6,6 +6,7 @@ A native client for the harness. Product inventory and the client contract are i
 ```
 Packages/SeneschalCore   models, HTTP and SSE client, conversation state, app model, tests
 SharedUI                 SwiftUI views used by both apps
+Speech                   microphone capture and the on-device Parakeet recognizer (FluidAudio)
 macOS, iOS               the two app targets
 MockHarness/server.mjs   deterministic synthetic harness for development and screenshots
 project.yml              xcodegen spec (the .xcodeproj is generated, not committed)
@@ -58,3 +59,16 @@ cd apps/apple/Packages/SeneschalCore && SENESCHAL_TEST_SERVER=http://127.0.0.1:4
 
 `scripts/mac-screenshot.sh <out.png> [VAR=value ...]` launches the debug Mac app, captures its own
 window and exits. The variables are listed in `macOS/DevelopmentHooks.swift` (debug builds only).
+
+## Voice input
+
+The composer has a microphone (Shift-Command-D on the Mac). Speech is turned into text on the device
+with Parakeet TDT 0.6b v3 through the FluidAudio package, and lands in the composer as editable text.
+It never sends on its own, and replies are text only.
+
+- Apple silicon only. Elsewhere the microphone is hidden.
+- The model is not in the repository or the app bundle. The first use downloads it from Hugging Face
+  (`FluidInference/parakeet-tdt-0.6b-v3-coreml`) into the app's Application Support folder; after that
+  it works offline. Audio is held in memory only and never leaves the device.
+- To exercise the whole path without speaking, put a recording in the debug app's temporary directory
+  and launch with `SENESCHAL_DICTATE_FILE=<name>`; the transcript is printed. `say -o` makes a recording.

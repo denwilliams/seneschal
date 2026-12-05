@@ -4,11 +4,13 @@ import SeneschalCore
 @main
 struct SeneschalPhoneApp: App {
     @State private var app = PhoneHooks.makeAppModel()
+    @State private var dictation = Speech.makeDictation()
 
     var body: some Scene {
         WindowGroup {
             PhoneRootView()
                 .environment(app)
+                .environment(dictation)
                 .task { await PhoneHooks.connect(app) }
         }
     }

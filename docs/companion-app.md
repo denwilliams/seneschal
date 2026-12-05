@@ -78,6 +78,12 @@ the owner's identity, with the harness mirroring the message into the Slack chan
 normal pipeline under a `companion:<idempotency key>` request id, so there stays one canonical
 conversation.
 
+## Voice input
+
+Dictation is client only. Audio is captured in memory, transcribed on the device with Parakeet, and
+placed in the composer as text, so the harness sees an ordinary message. The only network use is the
+one-time model download from Hugging Face. See `apps/apple/README.md`.
+
 ## Not supported yet
 
 Sending against a real harness, a credential screen and Keychain storage, the Context, Workspace and

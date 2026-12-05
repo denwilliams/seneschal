@@ -4,16 +4,18 @@ import SeneschalCore
 @main
 struct SeneschalMacApp: App {
     @State private var app = DevelopmentHooks.makeAppModel()
+    @State private var dictation = DevelopmentHooks.makeDictation()
 
     var body: some Scene {
         WindowGroup("Seneschal") {
             MacRootView()
                 .environment(app)
+                .environment(dictation)
                 .frame(minWidth: 900, minHeight: 560)
                 .task {
                     DevelopmentHooks.applyAppearance()
                     await DevelopmentHooks.connect(app)
-                    DevelopmentHooks.runScript(app)
+                    DevelopmentHooks.runScript(app, dictation: dictation)
                 }
         }
         .defaultSize(width: 1240, height: 780)

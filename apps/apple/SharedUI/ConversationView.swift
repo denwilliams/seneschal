@@ -126,6 +126,11 @@ struct Composer: View {
     let target: ConversationTarget
     let unavailableReason: String?
     @FocusState private var focused: Bool
+    @Environment(DictationModel.self) private var dictation
+
+    /// Identifies this composer to the shared microphone, so speech lands only in the conversation it was started from.
+    private var dictationOwner: String { "\(model.channelId)/\(model.threadKey)" }
+    private var dictationPhase: DictationModel.Phase { dictation.phase(for: dictationOwner) }
 
     private var canSend: Bool {
         unavailableReason == nil && !model.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -156,6 +161,7 @@ struct Composer: View {
                     TextField(target.placeholder, text: $model.composerText, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...8).focused($focused)
                         .onSubmit { send() }
+                    if dictation.isAvailable { microphoneButton }
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill").font(.title2)
                     }
@@ -165,6 +171,7 @@ struct Composer: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: 12).strokeBorder(focused ? Theme.accent.opacity(0.7) : Theme.hairline))
+                dictationStatus
             }
         }
         .frame(maxWidth: Theme.readableWidth)
@@ -175,5 +182,53 @@ struct Composer: View {
     private func send() {
         guard canSend else { return }
         model.send()
+    }
+
+    private func toggleDictation() {
+        dictation.dismissError()
+        dictation.toggle(owner: dictationOwner) { text in
+            model.composerText = DictationModel.merge(model.composerText, with: text)
+            focused = true
+        }
+    }
+
+    private var microphoneButton: some View {
+        let recording = dictationPhase == .recording
+        let working = dictationPhase == .preparing || dictationPhase == .transcribing
+        return Button(action: toggleDictation) {
+            if working { ProgressView().controlSize(.small).frame(width: 22, height: 22) } else {
+                Image(systemName: recording ? "stop.circle.fill" : "mic").font(.title2)
+                    .foregroundStyle(recording ? Color.red : Color.secondary)
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(working || (dictation.isBusy && dictation.owner != dictationOwner))
+        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .accessibilityLabel(recording ? "Stop dictation" : "Dictate a message")
+        .help(recording ? "Stop and turn speech into text" : "Dictate (Shift-Command-D). Speech becomes text you can edit before sending.")
+    }
+
+    @ViewBuilder private var dictationStatus: some View {
+        switch dictationPhase {
+        case .idle: EmptyView()
+        case .recording:
+            HStack(spacing: 6) {
+                Circle().fill(.red).frame(width: 7, height: 7)
+                Text("Listening. Press the microphone again when you are done.")
+                Spacer()
+                Button("Cancel") { dictation.cancel() }.buttonStyle(.borderless)
+            }.font(.caption).foregroundStyle(.secondary)
+        case .preparing:
+            Text(dictation.modelReady ? "Getting ready…" : "Getting the speech model ready. The first time downloads it, which can take a few minutes.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .transcribing:
+            Text("Turning speech into text…").font(.caption).foregroundStyle(.secondary)
+        case .failed(let error):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Label(error.userMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Spacer()
+                Button("Dismiss") { dictation.dismissError() }.buttonStyle(.borderless)
+            }.font(.caption)
+        }
     }
 }
