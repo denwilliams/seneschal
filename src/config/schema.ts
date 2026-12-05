@@ -1504,11 +1504,20 @@ export const HarnessConfigSchema = z.object({
         enabled: z.boolean().default(false),
         /** Verified Access email (lowercase) to the Slack user id that person is in this workspace. */
         users: z.record(z.string().email().max(254).regex(/^[^A-Z]+$/, "must be lowercase"), z.string().regex(/^[UW][A-Z0-9]{2,20}$/)).default({}),
+        /**
+         * Let a listed person approve or decline a merge from the console or the companion app as the Slack user they map
+         * to, without the Slack challenge. Off by default. It also needs `actions`. The repository's approver rules and
+         * the channel's allow-list still decide whether that user may approve, and the merge gate still re-checks the commit.
+         */
+        approveMerges: z.boolean().default(false),
       }).strict().optional(),
     })
     .superRefine((value, ctx) => {
       if (value.companion?.enabled && !(value.enabled && value.cloudflareAccess?.enabled)) {
         ctx.addIssue({ code: "custom", path: ["companion", "enabled"], message: "requires an enabled webConsole with cloudflareAccess enabled: the companion app speaks as the person Access verified" });
+      }
+      if (value.companion?.approveMerges && !(value.companion.enabled && value.actions)) {
+        ctx.addIssue({ code: "custom", path: ["companion", "approveMerges"], message: "requires companion.enabled and webConsole.actions" });
       }
       if (value.enabled && !value.baseUrl) {
         ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "is required when webConsole is enabled" });

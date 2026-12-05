@@ -354,7 +354,7 @@
       {
         "id": "factory-console",
         "title": "Factory dashboard & run controls",
-        "description": "See issues, PRs, merges and detailed workflow attempts. Optional console actions allow selected run controls and list editing; they do not replace Slack merge authorization.",
+        "description": "See issues, PRs, merges and detailed workflow attempts. Optional console actions allow selected run controls and list editing; merge decisions need a verified Slack approver, or, where the operator allows it, a Cloudflare Access account mapped to one.",
         "sources": [
           "src/console2/factory.ts",
           "src/console2/workflows.ts",
@@ -364,7 +364,7 @@
       {
         "id": "companion-send",
         "title": "Messages from a native companion client",
-        "description": "Optionally let a signed-in person send a message from a native client. It is off by default, needs Cloudflare Access session validation, and only accepts people whose verified email is mapped to a Slack user in config. The message is posted in the Slack channel with attribution and runs through the normal pipeline. Threads are still created only by the agent, and merge and deploy approvals stay in Slack.",
+        "description": "Optionally let a signed-in person send a message from a native client. It is off by default, needs Cloudflare Access session validation, and only accepts people whose verified email is mapped to a Slack user in config. The message is posted in the Slack channel with attribution and runs through the normal pipeline. Threads are still created only by the agent. Merge approval stays in Slack unless the operator turns on a separate switch that lets a mapped person approve or decline as their Slack user, under the same approver rules; deploy approvals stay in Slack.",
         "sources": [
           "src/console2/companion.ts",
           "src/slack/companion-target.ts",

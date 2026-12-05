@@ -52,6 +52,15 @@ only.
   the person confirms it in the run's Slack thread as a current approver. Only then does the harness
   offer approve and decline. The verification value is the one a browser holds as a cookie; the app
   keeps it in memory only, takes it only from the answer to a verify request, and it lasts ten minutes.
+- Decided by the owner on 2026-12-05: a mapped person may approve from the app without the Slack
+  challenge, when the operator sets `webConsole.companion.approveMerges: true` (default false; it
+  needs `companion.enabled` and `webConsole.actions`). The verified Access email is mapped through
+  `companion.users` to a Slack user, and the harness treats that user as the approver for the run's
+  current wait and reviewed commit. The repository's approver rules and the channel allow-list still
+  decide whether that user may approve, the service checks again at the moment of the decision, and
+  the merge gate re-checks the commit. The audit record carries `approver`, `approverVia:
+  "cloudflare_access"` and `accessEmail`. It applies to the web console too, since it is the same
+  route. The trade-off: whoever holds that person's Access session can approve merges.
 - Deploy approval and more review rounds are not console actions, so the app can only stop those runs.
 - Every action is written to the factory audit record as a console action with its remote address
   and, behind Cloudflare Access, the verified account's email (`accessEmail`). The email grants nothing.
@@ -103,6 +112,7 @@ webConsole:
     enabled: true                 # default false
     users:
       you@example.com: U0123ABCDEF   # verified Access email (lowercase) to Slack user id
+    approveMerges: false          # default; true lets a listed approver decide merges without the Slack challenge (needs actions: true)
 ```
 
 `companion.enabled` is refused at config validation unless `webConsole.enabled` and

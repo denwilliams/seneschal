@@ -93,6 +93,13 @@ export async function handleCompanionMessage(target: { channelId: string; thread
   }
 }
 
+/** The Slack user a verified Access account may approve merges as, only when the operator turned `approveMerges` on. */
+export function mergeApprover(source: Console2Source, identity: AccessIdentity | undefined): string | undefined {
+  if (source.actionsEnabled !== true || !source.config().webConsole?.companion?.approveMerges) return undefined;
+  const speaker = companionSpeaker(source, identity);
+  return "userId" in speaker ? speaker.userId : undefined;
+}
+
 /** The only place a session is ever handed to: the companion app's own callback, which the system sign-in sheet intercepts. */
 export const COMPANION_CALLBACK = "seneschal-companion://access-session";
 const STATE = /^[A-Za-z0-9-]{16,64}$/;

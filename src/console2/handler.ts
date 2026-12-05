@@ -6,7 +6,7 @@ import { extname, join, sep } from "node:path";
 import { REPO_ROOT } from "../config/load.ts";
 import { logger } from "../util/log.ts";
 import { mergeBrowser } from "./merge-verification.ts";
-import { companionCapabilities, handleCompanionMessage, handleCompanionSession } from "./companion.ts";
+import { companionCapabilities, handleCompanionMessage, handleCompanionSession, mergeApprover } from "./companion.ts";
 import { handleConfigAdmin } from "./admin.ts";
 import { handleSecretAdmin } from "./secrets.ts";
 import { ActionLimiter, handleConsoleAction, isChannelAction, isRunAction, isTaskAction, type ActionTarget } from "./actions.ts";
@@ -237,7 +237,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
   if (route.page === "secrets") return handleSecretAdmin(req, res, ctx);
   if (route.page === "action") {
     if (req.method !== "POST") { res.writeHead(405, { allow: "POST" }); return void res.end("Method not allowed"); }
-    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set(), ...(ctx.identity?.email ? { accessEmail: ctx.identity.email } : {}) });
+    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set(), ...(ctx.identity?.email ? { accessEmail: ctx.identity.email } : {}), ...(mergeApprover(ctx.source, ctx.identity) ? { accessApprover: mergeApprover(ctx.source, ctx.identity)! } : {}) });
   }
   if (route.page === "companion-session") return handleCompanionSession(req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed }, query);
   if (route.page === "message") return handleCompanionMessage(route, req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter() });
@@ -283,7 +283,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
     case "timeline": return sendJson(res, 200, buildTimeline(source, channel, query));
     case "workflows": return sendJson(res, 200, await buildWorkflows(source, channel));
     case "workflow": {
-      const found = await buildWorkflowRun(source, channel, route.runId, mergeBrowser(req));
+      const found = await buildWorkflowRun(source, channel, route.runId, mergeBrowser(req), mergeApprover(source, ctx.identity));
       return found ? sendJson(res, 200, found) : sendJson(res, 404, { error: "That channel has no such workflow run." });
     }
     case "factory": {

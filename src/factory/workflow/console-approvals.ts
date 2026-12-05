@@ -55,6 +55,17 @@ export class ConsoleMergeApprovals {
     session.userId = userId;
     return true;
   }
+  /**
+   * The same run/wait/commit-bound identity for a person the listener already verified through Cloudflare Access and the
+   * operator mapped to a Slack user. Only for an operator who turned `webConsole.companion.approveMerges` on; the caller
+   * checks that. The approver rules are applied here and again by the service at the moment of the decision.
+   */
+  async forAccessUser(userId: string, channelId: string, runId: string): Promise<{ view: MergeVerification; identity?: ConsoleMergeIdentity }> {
+    if (!userId) return { view: { state: "unverified" } };
+    const run = await this.deps.run(channelId, runId);
+    if (!run || run.status !== "waiting" || run.wait.kind !== "merge" || !run.pr.reviewedHead || !this.deps.allowed(channelId, run, userId)) return { view: { state: "unverified" } };
+    return { view: { state: "verified" }, identity: { userId, runId, head: run.pr.reviewedHead, since: run.wait.since } };
+  }
   async status(browser: string, channelId: string, runId: string): Promise<{ view: MergeVerification; identity?: ConsoleMergeIdentity }> {
     this.prune();
     const session = this.sessions.get(browser);

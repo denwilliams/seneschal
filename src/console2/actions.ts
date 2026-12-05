@@ -88,6 +88,8 @@ export interface ActionContext {
   inflight: Set<string>;
   /** The Cloudflare Access account this listener verified, when there is one. Only written to the audit record; it grants nothing. */
   accessEmail?: string;
+  /** The Slack user that account may approve merges as. Set only when the operator turned `webConsole.companion.approveMerges` on. */
+  accessApprover?: string;
 }
 
 function reply(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
@@ -162,8 +164,10 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   const channel = findChannel(source, target.channelId);
   if (!channel) return reply(res, 404, { error: "That channel is not known to this harness." });
   const direct = isDirect(channel);
-  const identity = target.runId && (target.action === "approve" || target.action === "decline")
-    ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId))?.identity : undefined;
+  const deciding = !!target.runId && (target.action === "approve" || target.action === "decline");
+  const slackVerified = deciding ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId!))?.identity : undefined;
+  const accessVerified = deciding && !slackVerified && ctx.accessApprover ? (await source.actions.mergeApprovals?.forAccessUser(ctx.accessApprover, channel.id, target.runId!))?.identity : undefined;
+  const identity = slackVerified ?? accessVerified;
   if ((target.action === "approve" || target.action === "decline") && !identity) return reply(res, 403, { error: "Verify this browser with a Slack approver for this run before approving or declining its merge." });
   const service = taskAction ? undefined : source.actions.service(channel.id, remote, identity);
   if (!taskAction && !service) return reply(res, 404, { error: "This channel is not a software factory." });
@@ -172,7 +176,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   if (ctx.inflight.has(lock)) return reply(res, 409, { error: "That is already being done." });
   ctx.inflight.add(lock);
   const audit = (outcome: "ok" | "refused" | "error", fields: Record<string, unknown> = {}) =>
-    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), outcome, ...fields });
+    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), ...(accessVerified ? { approver: accessVerified.userId, approverVia: "cloudflare_access" } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), outcome, ...fields });
   try {
     let message: string;
     let runId = target.runId;

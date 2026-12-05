@@ -235,7 +235,7 @@ export async function buildWorkflows(source: Console2Source, channel: ChannelRec
 }
 
 /** One run, or undefined when the channel has no such run (or its store is not open). */
-export async function buildWorkflowRun(source: Console2Source, channel: ChannelRecord, runId: string, browser = ""): Promise<WorkflowRunResponse | undefined> {
+export async function buildWorkflowRun(source: Console2Source, channel: ChannelRecord, runId: string, browser = "", accessApprover?: string): Promise<WorkflowRunResponse | undefined> {
   const runtime = source.runtime(channel.id);
   if (!runtime) return undefined;
   if (runId.startsWith("workflow_")) {
@@ -267,6 +267,11 @@ export async function buildWorkflowRun(source: Console2Source, channel: ChannelR
     return undefined;
   }
   if (!run) return undefined;
-  const verification = actionsOn(source) ? await source.actions?.mergeApprovals?.status(browser, channel.id, runId) : undefined;
+  let verification = actionsOn(source) ? await source.actions?.mergeApprovals?.status(browser, channel.id, runId) : undefined;
+  // A person the operator lets approve through Cloudflare Access needs no Slack challenge, so the run offers the decision itself.
+  if (verification && verification.view.state !== "verified" && accessApprover) {
+    const access = await source.actions?.mergeApprovals?.forAccessUser(accessApprover, channel.id, runId);
+    if (access?.identity) verification = access;
+  }
   return { channelId: channel.id, run: workflowRunView(run, isDirect(channel), source.resolve(channel), { actions: actionsOn(source), mergeVerification: verification?.view }) };
 }
