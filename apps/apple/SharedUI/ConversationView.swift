@@ -33,7 +33,7 @@ struct ConversationView: View {
     private var composerUnavailableReason: String? {
         if let sendUnavailableReason { return sendUnavailableReason }
         if model.state.redacted { return "Direct messages are shown as hidden and cannot be answered from the app." }
-        if model.state.loadedOnce && !model.state.available { return "This conversation cannot be read right now, so it cannot take a message." }
+        // A project whose store is closed is not locked: the harness opens the store for the next message, here as in Slack.
         return nil
     }
 
@@ -45,13 +45,17 @@ struct ConversationView: View {
                 } description: { Text(error.userMessage) } actions: {
                     Button("Try again") { model.requestRefresh() }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else if !model.state.available {
-            ContentUnavailableView("Conversation unavailable", systemImage: "tray", description: Text(model.state.unavailableReason ?? "The harness cannot read this conversation right now."))
+        } else if !model.state.available && model.state.outgoing.isEmpty {
+            ContentUnavailableView("Conversation unavailable", systemImage: "tray", description: Text((model.state.unavailableReason ?? "The harness cannot read this conversation right now.")
+                + (composerUnavailableReason == nil ? "\n\nYou can still send a message. The harness opens the project for it, as it does for a message in Slack." : "")))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.state.entries.isEmpty && model.state.outgoing.isEmpty && model.state.draft == nil {
             ContentUnavailableView("No messages yet", systemImage: "bubble.left.and.bubble.right", description: Text(target.thread == nil ? "This is the start of the project's main conversation." : "Nothing has been said in this thread yet."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             transcript
         }
