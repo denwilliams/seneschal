@@ -52,6 +52,21 @@ const channels = [
   { id: "D0DIRECT", isDm: true, linkable: true, live: true, threads: [] },
 ];
 
+// Runs parked on a person, as `/workflows` and `/workflows/:id` report them. The app only explains these.
+const workflowRuns = [
+  { runId: "run_merge25", repo: "example/seneschal", issue: 24, issueTitle: "Show a title for each scheduled job", status: "waiting", current: "merge",
+    waiting: { kind: "merge", since: iso(-55) }, round: 1, risk: { scored: true, final: 2, reason: "Small, well tested change to display code." }, stages: [],
+    pr: { number: 25, url: "https://github.com/example/seneschal/pull/25", merged: false }, by: { source: "agent", threadKey: "1796440000.000200" },
+    origin: "slack", updates: { trusted: 0, untrusted: 0 }, startedAt: iso(-190), costUsd: 1.84, updatesReceived: [],
+    reason: "Reviewed at adb9423.",
+    guidance: { summary: "Waiting for a person to authorize the merge. Review approval is not merge authorization.", elsewhere: ["An approver presses Approve on the run's post in Slack.", "Ask the channel's agent (check_factory_run shows where it is)."] } },
+  { runId: "run_flaky31", repo: "example/seneschal", issue: 31, issueTitle: "Retry the weather lookup once before failing", status: "needs_decision", current: "test",
+    waiting: { kind: "failed", since: iso(-20) }, recovery: { stage: "test", attempt: 2, ended: false, answers: ["retry", "skip", "abort"], restartFrom: ["build"] },
+    round: 0, risk: { scored: false }, stages: [], by: { source: "intake" }, origin: "intake", updates: { trusted: 0, untrusted: 0 }, startedAt: iso(-90), costUsd: 0.62, updatesReceived: [],
+    reason: "The test stage timed out twice.",
+    guidance: { summary: "Waiting for a decision on the failed test stage.", elsewhere: ["Reply retry, skip or abort on the run's post in Slack."] } },
+];
+
 // --- Seed history -----------------------------------------------------------------------------------------------------
 {
   const c = "C0SENESCHAL";
@@ -60,7 +75,7 @@ const channels = [
   add(c, "main", "user", "<@U0DENNIS> says:\n\nNice. How does the web console read a transcript? I want the native app to use the same thing.", { at: iso(-120) });
   add(c, "main", "assistant", "It pages through one route and merges by entry key. Roughly:\n\n```ts\n// GET /console2/api/v1/channels/:id/threads/:key?before=<entry id>&limit=<n>\nexport interface TranscriptResponse {\n  channelId: string;\n  threadKey: string;\n  running: boolean;\n  entries: TranscriptEntry[];\n  /** Pass back as `before` for the page of older entries. */\n  nextBefore?: number;\n}\n```\n\nLive activity comes from a server-sent event stream opened per thread. After a reconnect the client **re-reads the newest page** instead of trusting what it remembered, so nothing is shown twice.\n\n> Tool arguments and results are never copied out. Only the tool's name and whether it failed.", { at: iso(-119), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "b1", name: "read", status: "ok" }, { callId: "b2", name: "grep", status: "ok" }, { callId: "b3", name: "read", status: "error" }] });
   add(c, "main", "user", "<@U0DENNIS> says:\n\nOK. Build the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-6) });
-  add(c, "main", "assistant", "That is a build task, so I started a thread for it: **Build the companion app skeleton**. I'll keep the details there and tell you here when it needs you.", { at: iso(-5), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "c1", name: "spawn_thread", status: "ok" }] });
+  add(c, "main", "assistant", "That is a build task, so I started a thread for it: **Build the companion app skeleton**. I'll keep the details there and tell you here when it needs you.", { at: iso(-5), model: "anthropic/claude-fable-5-2", toolCalls: [{ callId: "c1", name: "spawn_thread", status: "ok", thread: "1796450000.000100", title: "Build the companion app skeleton" }] });
 
   const t = "1796450000.000100";
   add(c, t, "user", "<@U0DENNIS> says:\n\nBuild the skeleton for the Mac and iPhone apps: shared Swift core, both targets compiling.", { at: iso(-5), inherited: true });
@@ -194,6 +209,9 @@ function surface(ch, name, query) {
       subagents: [{ name: "researcher", model: "synthetic", description: "Looks things up and reports back" }],
       knowledgeBases: [{ name: "garden-manuals" }], knowledgeFiles: [] };
   }
+  if (name === "workflows") {
+    return { channelId: ch.id, runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, ...summary }) => ({ ...summary, risk: { scored: true, final: summary.risk.final } })) : [] };
+  }
   if (name === "tasks") {
     return { channelId: ch.id, jobs: [], active: [], recent: [], approvals: [], blocked: [], activity: [],
       schedules: [
@@ -290,6 +308,10 @@ const server = createServer(async (req, res) => {
     const ch = channels.find((x) => x.id === parts[1]);
     if (!ch) return json(res, 404, { error: "That channel is not known to this harness." });
     if (parts.length === 4 && parts[2] === "threads") return json(res, 200, transcript(ch.id, parts[3], url.searchParams));
+    if (parts.length === 4 && parts[2] === "workflows") {
+      const run = ch.id === "C0SENESCHAL" ? workflowRuns.find((candidate) => candidate.runId === parts[3]) : undefined;
+      return run ? json(res, 200, { channelId: ch.id, run }) : json(res, 404, { error: "No such run." });
+    }
     if (parts.length === 3) {
       const body = surface(ch, parts[2], url.searchParams);
       if (body) return json(res, body.status ?? 200, body.status ? { error: body.error } : body);

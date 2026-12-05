@@ -46,6 +46,9 @@ public struct TreeChannel: Codable, Sendable, Hashable, Identifiable {
     public var hiddenNodes: Int?
     /// The conversation a message typed in the channel joins now, when the harness names one. It is the project's front door.
     public var front: String?
+    /// Revisions the harness bumps when the channel's state or its job runs change.
+    public var stateRev: Int?
+    public var jobVersion: Int?
 
     public init(id: String, name: String? = nil, isDm: Bool = false, linkable: Bool = true, state: ActivityState = .idle, activeTasks: Int = 0,
                 lastActivity: String? = nil, live: Bool = true, factory: String? = nil, nodes: [TreeNode] = [], hiddenNodes: Int? = nil, front: String? = nil) {
@@ -86,10 +89,14 @@ public struct ToolCallCard: Codable, Sendable, Hashable, Identifiable {
     public var callId: String
     public var name: String
     public var status: ToolCallStatus
+    /// For a step that started a thread: that thread's key.
+    public var thread: String?
+    /// The thread's public summary, when the harness gives it.
+    public var title: String?
     public var id: String { callId }
 
-    public init(callId: String, name: String, status: ToolCallStatus) {
-        self.callId = callId; self.name = name; self.status = status
+    public init(callId: String, name: String, status: ToolCallStatus, thread: String? = nil, title: String? = nil) {
+        self.callId = callId; self.name = name; self.status = status; self.thread = thread; self.title = title
     }
 }
 

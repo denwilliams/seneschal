@@ -29,13 +29,22 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
    runs the normal pipeline. The app signs in through the system sheet, keeps the Access session in
    the Keychain, returns to sign-in when it ends, and uses the channel's front conversation as main.
 
+7. **Milestone 2, read only (real server).** A thread the agent starts shows in the main conversation
+   as a task card with its title and live state, and opens the thread. Runs waiting on a merge,
+   deploy, review rounds, a question or a failed stage, and blocked conversations and tasks, show as
+   decision cards under "Needs you" and at the top of their thread: the action, the work, the pull
+   request, risk and reviewed revision, and where it is decided. Cards only explain and link. One
+   small server change: a `spawn_thread` card names the thread it opened.
+
 ## Verification
 
-- `swift test`: 71 tests, 0 failures. 66 are deterministic: conversations (wire decoding, SSE parsing,
+- `swift test`: 81 tests, 0 failures. 75 are deterministic: conversations (wire decoding, SSE parsing,
   duplicate and out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported,
   uncertain send), sign-in (callback checks, expired and refused sessions, relaunch, a session ending
-  while open, sign out), dictation and the project panes. 5 run against the real console server code
+  while open, sign out), dictation, the project panes and attention (card building, no card decides, one card per thread,
+  https links only, refresh only on a tree change, a failed read keeps the cards). 6 run against the real console server code
   when `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
+- Harness: `src/console2/console2.test.ts`, 63 tests pass, including the `spawn_thread` card.
 - Harness: `src/console2/companion.test.ts` and `src/slack/companion.test.ts`, 15 tests pass (off by
   default, unauthorized, forbidden, duplicate including concurrent, request guards, rate limit,
   attribution, thread reply, queued, refusals admit nothing, session handoff). `npm run typecheck` is
@@ -68,15 +77,23 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
   route, and a schedule's enabled state is not reported), opening file contents, the database browser,
   instructions (not exposed separately), and editing memory. Schedule times are shown in the device's
   time zone beside the job's own zone.
-- No decision cards, attachments or notifications.
+- **Milestone 2's gate is not met.** Decisions cannot be made from the app: no answer, approve, retry,
+  skip or stop. Doing that needs an owner decision on which existing workflow actions the app may
+  call and how they are authorized and audited. Timeline approvals are not shown. Cards follow tree
+  changes, so one can lag a decision made in Slack until the next tree update.
+- On iPhone the main conversation can open one message short of the newest.
+- The Mac self-capture draws user bubbles, code blocks and task cards as blank white boxes; the
+  iPhone screenshots show them properly.
+- No attachments or notifications.
 - No UI tests; view behaviour is covered through the models.
 
 ## Website
 
 `website/features.json` has a `companion-send` entry for the opt-in harness route. The app itself is
-unreleased and is not advertised.
+unreleased and is not advertised. The `spawn_thread` card field is internal to the console API and
+changes nothing a visitor or web console user sees, so the website is unchanged for slice 7.
 
 ## Next recommended slice
 
-A live check against the real harness behind Access, then Milestone 2 (thread attention and decision
-cards), then durable duplicate protection.
+A live check against the real harness behind Access, then the owner's decision on acting from a
+decision card, then durable duplicate protection.

@@ -29,7 +29,21 @@ and `/artifacts` (Workspace), and the `schedules` and `scheduleRuns` of `/tasks`
 is shown as plain text, folder paths are only ever built from names the server listed, and a published
 file opens in the browser only when its address stays on the connected harness.
 
-Not yet used: `/channels/:id/{session,tools,state,lists,database,timeline,factory,workflows}`. There is no
+What needs a person is read from the blocked conversations, blocked tasks and job runs of `/tasks`, from
+`/channels/:id/workflows`, and from `/workflows/:runId` for the guidance, reason and risk of a parked
+run (at most six detail reads per refresh). The app reads them again only when the tree reports a
+change for that project, never on a timer of its own. The approvals in the `/tasks` timeline are not
+used, because a request and its decision cannot be paired reliably there. Decision cards are read
+only: they say what is waiting, which work and reviewed revision it concerns, and where it is
+decided (Slack or the web console). The app has no route that approves, retries, skips or stops
+anything, so opening the app, reconnecting or drawing a card cannot start or repeat work.
+
+A tool call card normally carries the tool's name and outcome only. The one exception is a settled,
+successful `spawn_thread` call: its card also carries `thread` (the new thread's key, checked against
+the timestamp shape) and `title` (the summary, at most 160 characters, left out when redacted). That
+is how the main conversation links a task to its thread without guessing from timing.
+
+Not yet used: `/channels/:id/{session,tools,state,lists,database,timeline,factory}`. There is no
 route to edit or enable a schedule, to read a workspace file's contents, or to read instructions.
 
 ## Where the product is bound to Slack
@@ -136,4 +150,4 @@ one-time model download from Hugging Face. See `apps/apple/README.md`.
 ## Not supported yet
 
 Other identity options, durable duplicate protection, editing anything in Context, Workspace or
-Scheduled, decision cards, attachments, notifications, and search.
+Scheduled, acting on a decision from the app, attachments, notifications, and search.

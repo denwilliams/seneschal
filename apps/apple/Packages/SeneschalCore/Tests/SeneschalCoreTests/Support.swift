@@ -81,6 +81,22 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
         return SendReceipt(requestId: idempotencyKey, status: duplicate ? .duplicate : .accepted, disposition: .started)
     }
 
+    /// JSON the attention routes answer with, as the harness would. `nil` answers "unsupported".
+    var workJSON: String? = #"{"active":[],"blocked":[],"jobs":[]}"#
+    var workflowsJSON: String?
+    var runPagesJSON: [String: String] = [:]
+    private var _attentionReads: [String] = []
+    var attentionReads: [String] { locked { _attentionReads } }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String?, _ what: String) throws -> T {
+        locked { _attentionReads.append(what) }
+        guard let json else { throw HarnessError.unsupported }
+        return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+    func workOverview(channelId: String) async throws -> WorkOverview { try decode(WorkOverview.self, workJSON, "tasks") }
+    func workflows(channelId: String) async throws -> WorkflowsOverview { try decode(WorkflowsOverview.self, workflowsJSON, "workflows") }
+    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { try decode(WorkflowRunPage.self, runPagesJSON[runId], "run:\(runId)") }
+
     func events(channelId: String, threadKey: String) -> AsyncThrowingStream<ConsoleEvent, Error> {
         AsyncThrowingStream { continuation in
             locked { _eventsOpened += 1; _streams.append(continuation) }

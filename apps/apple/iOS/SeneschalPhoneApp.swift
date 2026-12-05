@@ -58,6 +58,8 @@ private struct PhoneProjectScreen: View {
     let projectId: String
     @State private var showsThreads = false
     @State private var surface: ProjectPane?
+    /// A thread opened from a reference in the main conversation.
+    @State private var referencedThread: String?
 
     var body: some View {
         Group {
@@ -90,6 +92,12 @@ private struct PhoneProjectScreen: View {
                         }
                     }
                     .navigationDestination(isPresented: $showsThreads) { PhoneThreadsScreen(project: project) }
+                    .navigationDestination(item: $referencedThread) { key in PhoneThreadScreen(project: project, threadKey: key) }
+                    .environment(\.openThread, OpenThreadAction { key in
+                        app.open(thread: key)
+                        referencedThread = key
+                    })
+                    .onChange(of: referencedThread) { _, key in if key == nil && !showsThreads { app.open(thread: nil) } }
             } else {
                 ProgressView()
             }
@@ -110,15 +118,31 @@ private struct PhoneThreadsScreen: View {
             openKey = key
         }
         .navigationTitle("Threads")
-        .navigationDestination(item: $openKey) { key in
-            if let thread = app.threadConversation, thread.threadKey == key {
-                let title = app.threadNode(key).map(DisplayText.threadTitle) ?? "Thread"
-                ConversationView(model: thread, target: ConversationTarget(project: project.displayName, thread: title), sendUnavailableReason: app.sendUnavailableReason)
-                    .navigationTitle(title)
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-        }
+        .navigationDestination(item: $openKey) { key in PhoneThreadScreen(project: project, threadKey: key) }
+        .environment(\.openThread, OpenThreadAction { key in
+            app.open(thread: key)
+            openKey = key
+        })
         .onChange(of: openKey) { _, key in if key == nil { app.open(thread: nil) } }
+    }
+}
+
+/// One thread's conversation, with whatever is waiting on a person in it shown above.
+private struct PhoneThreadScreen: View {
+    @Environment(AppModel.self) private var app
+    let project: TreeChannel
+    let threadKey: String
+
+    var body: some View {
+        if let thread = app.threadConversation, thread.threadKey == threadKey {
+            let title = app.threadTitle(threadKey)
+            VStack(spacing: 0) {
+                ThreadAttentionBanner(threadKey: threadKey)
+                ConversationView(model: thread, target: ConversationTarget(project: project.displayName, thread: title), sendUnavailableReason: app.sendUnavailableReason)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }
 

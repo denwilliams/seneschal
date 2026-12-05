@@ -55,6 +55,27 @@ final class RealServerTests: XCTestCase {
         XCTAssertEqual(surfaces.workspacePath, before)
     }
 
+    @MainActor
+    func testWhatNeedsAPersonIsReadFromTheRealTasksAndWorkflowRoutes() async throws {
+        let api = try api()
+        let tree = try await api.tree()
+        let project = try XCTUnwrap(tree.channels.first { $0.live && !$0.isDm })
+        let work = try await api.workOverview(channelId: project.id)
+        let workflows = try await api.workflows(channelId: project.id)
+        let attention = ProjectAttention(channelId: project.id, api: api)
+        await attention.refresh()
+        XCTAssertNil(attention.error)
+        let parked = workflows.runs.filter(\.needsPerson)
+        XCTAssertEqual(attention.cards.filter { $0.id.hasPrefix("run:") }.count, parked.count, "one card per run parked on a person")
+        for entry in work.blocked { XCTAssertTrue(attention.cards.contains { $0.threadKey == entry.threadKey }, "a blocked conversation is explained") }
+        if let run = parked.first {
+            let page = try await api.workflowRun(channelId: project.id, runId: run.runId)
+            XCTAssertEqual(page.run.runId, run.runId)
+            let card = try XCTUnwrap(attention.cards.first { $0.id == "run:\(run.runId)" })
+            if let summary = page.run.guidance?.summary, !summary.isEmpty { XCTAssertTrue(card.explanation?.contains(summary) == true) }
+        }
+    }
+
     func testTodaysHarnessIsReadOnlyAndRefusesAMessage() async throws {
         let api = try api()
         let caps = try await api.capabilities()
@@ -64,7 +85,14 @@ final class RealServerTests: XCTestCase {
         do {
             _ = try await api.send(channelId: project.id, threadKey: "main", text: "must not be admitted", idempotencyKey: UUID().uuidString)
             XCTFail("a read-only harness admitted a message")
-        } catch let error as HarnessError { XCTAssertEqual(error, .unsupported) }
+        } catch let error as HarnessError {
+            // A harness with the companion route turned off refuses with its reason; an older one has no such route.
+            switch error {
+            case .unsupported, .notFound: break
+            default: XCTFail("expected a refusal that says the harness takes no messages, got \(error)")
+            }
+            XCTAssertNotNil(caps.reason ?? (error == .unsupported ? "older harness" : nil), "the app is told why it is read only")
+        }
     }
 
     func testTheEventStreamOpensAndAnUnknownProjectIsRefused() async throws {

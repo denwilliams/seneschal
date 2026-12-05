@@ -77,6 +77,9 @@ public protocol HarnessAPI: Sendable {
     func scheduled(channelId: String) async throws -> ScheduledOverview
     func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing
     func publishedFiles(channelId: String) async throws -> PublishedFiles
+    func workOverview(channelId: String) async throws -> WorkOverview
+    func workflows(channelId: String) async throws -> WorkflowsOverview
+    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage
 }
 
 public extension HarnessAPI {
@@ -85,6 +88,9 @@ public extension HarnessAPI {
     func scheduled(channelId: String) async throws -> ScheduledOverview { throw HarnessError.unsupported }
     func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing { throw HarnessError.unsupported }
     func publishedFiles(channelId: String) async throws -> PublishedFiles { throw HarnessError.unsupported }
+    func workOverview(channelId: String) async throws -> WorkOverview { throw HarnessError.unsupported }
+    func workflows(channelId: String) async throws -> WorkflowsOverview { throw HarnessError.unsupported }
+    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { throw HarnessError.unsupported }
 }
 
 /// The network seam, so tests run against canned responses and no socket.
@@ -212,6 +218,9 @@ public struct HTTPHarnessAPI: HarnessAPI {
     public func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview { try await get(CapabilitiesOverview.self, url(["channels", channelId, "extend"])) }
     public func scheduled(channelId: String) async throws -> ScheduledOverview { try await get(ScheduledOverview.self, url(["channels", channelId, "tasks"])) }
     public func publishedFiles(channelId: String) async throws -> PublishedFiles { try await get(PublishedFiles.self, url(["channels", channelId, "artifacts"])) }
+    public func workOverview(channelId: String) async throws -> WorkOverview { try await get(WorkOverview.self, url(["channels", channelId, "tasks"])) }
+    public func workflows(channelId: String) async throws -> WorkflowsOverview { try await get(WorkflowsOverview.self, url(["channels", channelId, "workflows"])) }
+    public func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { try await get(WorkflowRunPage.self, url(["channels", channelId, "workflows", runId])) }
     public func workspace(channelId: String, path: String, offset: Int) async throws -> WorkspaceListing {
         var query: [URLQueryItem] = []
         if !path.isEmpty { query.append(URLQueryItem(name: "path", value: path)) }

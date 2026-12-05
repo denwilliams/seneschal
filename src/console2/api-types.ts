@@ -171,6 +171,10 @@ export interface ToolCallCard {
   callId: string;
   name: string;
   status: ToolCallStatus;
+  /** For a `spawn_thread` call that succeeded: the key of the thread it opened. */
+  thread?: string;
+  /** That thread's public summary, as posted at its root. Absent for a direct message. */
+  title?: string;
 }
 
 export type EntryRole = "user" | "assistant" | "tool" | "system";

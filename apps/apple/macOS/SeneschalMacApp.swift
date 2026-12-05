@@ -105,6 +105,11 @@ private struct ProjectDetail: View {
                         .frame(minWidth: 300, idealWidth: 400, maxWidth: 460)
                 }
             }
+            // A thread reference anywhere opens it in the detail pane, showing the pane if it was hidden.
+            .environment(\.openThread, OpenThreadAction { key in
+                app.open(thread: key)
+                showsPanel = true
+            })
             .navigationTitle(project.displayName)
             .navigationSubtitle(subtitle(project))
             .toolbar {
@@ -155,18 +160,21 @@ private struct ThreadPanel: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.background)
         .onAppear { if let pane = DevelopmentHooks.initialPane { paneName = pane } }
+        // Opening a thread from a card brings the Threads pane forward.
+        .onChange(of: app.openThreadKey) { _, key in if key != nil { paneName = ProjectPane.threads.rawValue } }
     }
 
     @ViewBuilder private var threads: some View {
         if let key = app.openThreadKey, let thread = app.threadConversation {
             let node = app.threadNode(key)
-            let title = node.map(DisplayText.threadTitle) ?? "Thread"
+            let title = app.threadTitle(key)
             PaneHeader(title: title, systemImage: "arrow.turn.down.right", state: node?.state ?? .idle, leading: {
                 Button { app.open(thread: nil) } label: { Label("Threads", systemImage: "chevron.left").labelStyle(.iconOnly) }
                     .buttonStyle(.borderless).help("Back to all threads")
                     .keyboardShortcut("[", modifiers: .command)
             })
             Divider()
+            ThreadAttentionBanner(threadKey: key)
             ConversationView(model: thread, target: ConversationTarget(project: project.displayName, thread: title), sendUnavailableReason: app.sendUnavailableReason)
                 .id(key)
         } else {

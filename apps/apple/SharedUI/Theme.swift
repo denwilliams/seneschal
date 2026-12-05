@@ -35,12 +35,14 @@ struct StateBadge: View {
         }
     }
 
-    private var label: String? {
+    private var label: String? { state == .idle || state == .unknown ? nil : Self.label(state) }
+
+    static func label(_ state: ActivityState) -> String {
         switch state {
         case .blocked: return "Needs you"
         case .running: return "Working"
         case .waiting: return "Waiting"
-        case .idle, .unknown: return nil
+        case .idle, .unknown: return "Idle"
         }
     }
 

@@ -37,7 +37,11 @@ struct EntryRow: View {
             if hidden { HiddenText() } else if let text = entry.text, !text.isEmpty {
                 MarkdownView(text: text).textSelection(.enabled)
             }
-            if let tools = entry.toolCalls, !tools.isEmpty { ToolChips(tools: tools.map { ($0.callId, $0.name, $0.status) }) }
+            // A step that started a thread is shown as a reference to that thread, not as a tool name.
+            let started = (entry.toolCalls ?? []).filter { $0.thread != nil }
+            let tools = (entry.toolCalls ?? []).filter { $0.thread == nil }
+            ForEach(started) { call in TaskCard(threadKey: call.thread ?? "", title: call.title) }
+            if !tools.isEmpty { ToolChips(tools: tools.map { ($0.callId, $0.name, $0.status) }) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(entry.inherited == true ? 0.7 : 1)

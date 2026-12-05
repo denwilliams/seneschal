@@ -27,6 +27,7 @@ struct ProjectRow: View {
 
 /// The selected project's threads: what the assistant is working on, and what is waiting on a person.
 struct ThreadList: View {
+    @Environment(AppModel.self) private var app
     let project: TreeChannel
     let open: (String) -> Void
 
@@ -35,13 +36,24 @@ struct ThreadList: View {
     private var recent: [TreeNode] { project.threads.filter { $0.state == .idle || $0.state == .unknown } }
 
     var body: some View {
-        if project.threads.isEmpty {
+        let cards = app.attention?.cards ?? []
+        if project.threads.isEmpty && cards.isEmpty {
             ContentUnavailableView("No threads", systemImage: "list.bullet.indent", description: Text(project.live
                 ? "When you ask for work in the main conversation, the assistant opens a thread for it. They appear here."
                 : "This project is not open in the harness, so its threads cannot be listed."))
         } else {
             List {
-                section("Needs you", attention)
+                if !cards.isEmpty {
+                    Section {
+                        ForEach(cards) { card in
+                            DecisionCardView(card: card).listRowSeparator(.hidden)
+                        }
+                    } header: { Text("Needs you") } footer: {
+                        if app.attention?.error != nil { Text("These could not be refreshed and may be out of date.") }
+                    }
+                }
+                // A thread with a card above is not listed a second time as needing you.
+                section(cards.isEmpty ? "Needs you" : "Also waiting", attention.filter { node in !cards.contains { $0.threadKey == node.id } })
                 section("Working", active)
                 section("Recent", recent)
                 if let hidden = project.hiddenNodes, hidden > 0 {
@@ -55,7 +67,7 @@ struct ThreadList: View {
         if !nodes.isEmpty {
             Section(title) {
                 ForEach(nodes) { node in
-                    Button { open(node.id) } label: { ThreadRow(node: node) }
+                    Button { open(node.id) } label: { ThreadRow(node: node, title: app.threadTitle(node.id)) }
                         .buttonStyle(.plain)
                 }
             }
@@ -65,11 +77,12 @@ struct ThreadList: View {
 
 struct ThreadRow: View {
     let node: TreeNode
+    let title: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(DisplayText.threadTitle(node)).lineLimit(2)
+                Text(title).lineLimit(2)
                 HStack(spacing: 6) {
                     if node.state != .idle && node.state != .unknown { StateBadge(state: node.state, showsLabel: true) }
                     if let date = DisplayText.date(node.lastActivity) {

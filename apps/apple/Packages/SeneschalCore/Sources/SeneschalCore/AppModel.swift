@@ -41,6 +41,9 @@ public final class AppModel {
     @ObservationIgnored private var api: HarnessAPI?
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
     @ObservationIgnored private var surfaceModels: [String: ProjectSurfaces] = [:]
+    @ObservationIgnored private var attentionModels: [String: ProjectAttention] = [:]
+    /// What the selected project's tree looked like when its attention was last read, so it is read again only on a change.
+    @ObservationIgnored private var attentionStamp: String?
     @ObservationIgnored private var treeTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration?
@@ -154,6 +157,7 @@ public final class AppModel {
         for model in conversations.values { model.stop() }
         conversations = [:]
         surfaceModels = [:]
+        attentionModels = [:]; attentionStamp = nil
         api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
         selectedProjectId = nil; openThreadKey = nil
     }
@@ -202,6 +206,38 @@ public final class AppModel {
             // The front door can move (the harness starts a new main conversation); follow it.
             syncFollowing()
         }
+        refreshAttentionIfChanged()
+    }
+
+    // MARK: Attention
+
+    /// What is waiting on a person in the selected project.
+    public var attention: ProjectAttention? {
+        guard let api, let project = selectedProjectId else { return nil }
+        if let existing = attentionModels[project] { return existing }
+        let model = ProjectAttention(channelId: project, api: api)
+        attentionModels[project] = model
+        return model
+    }
+
+    /// Read the selected project's attention again when its tree says something changed. Reading starts no work.
+    private func refreshAttentionIfChanged() {
+        guard let project = selectedProject, project.live, !project.isDm else { return }
+        let stamp = project.id + "|" + project.state.rawValue + "|" + String(project.stateRev ?? 0) + "|" + String(project.jobVersion ?? 0) + "|"
+            + project.nodes.map { "\($0.id):\($0.state.rawValue)" }.joined(separator: ",")
+        guard stamp != attentionStamp, let model = attention else { return }
+        attentionStamp = stamp
+        Task { await model.refresh() }
+    }
+
+    /// A thread's name: the summary it was started with when the main conversation shows it, else its label.
+    public func threadTitle(_ key: String) -> String {
+        if let entries = mainConversation?.state.entries {
+            for entry in entries.reversed() {
+                if let title = entry.toolCalls?.first(where: { $0.thread == key })?.title, !title.isEmpty { return title }
+            }
+        }
+        return threadNode(key).map(DisplayText.threadTitle) ?? "Thread"
     }
 
     public func select(project id: String?) { setSelection(id, persist: true) }
@@ -212,6 +248,8 @@ public final class AppModel {
         if persist { settings.set(id, for: SettingsKey.selectedProject) }
         openThreadKey = id.flatMap { settings.string(SettingsKey.openThread($0)) }
         syncFollowing()
+        attentionStamp = nil
+        refreshAttentionIfChanged()
     }
 
     public func open(thread key: String?) {
