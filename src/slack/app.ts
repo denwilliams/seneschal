@@ -39,7 +39,7 @@ import {
 import { ChannelRuntimes, channelStoreDir, type ChannelRuntime } from "../agent/channel-runtime.ts";
 import { recoverChannel, type RecoveryOutcome } from "../agent/recovery.ts";
 import { storeTranscriptSource } from "../agent/transcripts.ts";
-import { deliverRecoveredRequest, reconcileDeliveries, storeLedger } from "./delivery.ts";
+import { deliverRecoveredRequest, reconcileDeliveries, storeLedger, REPLY_EVENT_TYPE } from "./delivery.ts";
 import { assistantText, type TurnEvent } from "../agent/turn-events.ts";
 import { Scheduler, type ScheduledTaskRunResult } from "./scheduler.ts";
 import { scheduledPrompt, quietScheduledPrompt } from "./scheduled-prompts.ts";
@@ -1092,12 +1092,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       if (!m.user || m.user === this.botUserId) return;
       if (this.ignoreOwnPostAsMessage(m)) return;
 
-      // The thread's session directory is the record of participation, so this
-      // survives restarts without any separate bookkeeping.
+      // Participation and persisted ordinary response provenance both survive restart.
+      // Unknown roots require verified bot metadata tied to an existing delivery, never the current turn.
       const isDm = m.channel_type === "im";
       const inActiveThread =
         m.thread_ts !== undefined &&
-        isThreadActive(this.opts.dataDir, m.channel, m.thread_ts);
+        (isThreadActive(this.opts.dataDir, m.channel, m.thread_ts) ||
+          (!isDm && await this.isReplyPost(client, m.channel, m.user, m.thread_ts)));
       const mentionsBot = typeof m.text === "string" && m.text.includes(`<@${this.botUserId}>`);
       const isRootMessage = m.thread_ts === undefined;
       const respondToRootMessages =
@@ -2411,13 +2412,40 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     });
   }
 
-  private async handle(client: WebClient, msg: IncomingMessage, requestId?: string): Promise<void> {
+  /** Resolve an uncertain send before message eligibility/routing. Metadata alone grants no authority. */
+  private async isReplyPost(client: WebClient, channelId: string, userId: string, rootTs: string): Promise<boolean> {
+    const name = await this.channelName(client, channelId);
+    const { channel, rejected } = resolveChannel(this.config, this.opts.dataDir,
+      { id: channelId, ...(name ? { name } : {}), isDm: false }, this.registry);
+    if (!channel || rejected || (channel.allowUsers && !channel.allowUsers.includes(userId))) return false;
+    return withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+      if (await store.hasReplyPost(rootTs)) return true;
+      if (await store.hasThread(rootTs)) return false;
+      try {
+        const result = await client.conversations.replies({ channel: channelId, ts: rootTs, limit: 1, include_all_metadata: true });
+        const root = result.messages?.find((message) => message.ts === rootTs);
+        const metadata = root?.metadata as { event_type?: string; event_payload?: { request_id?: string } } | undefined;
+        if (root?.user !== this.botUserId || (root.thread_ts && root.thread_ts !== rootTs) || metadata?.event_type !== REPLY_EVENT_TYPE) return false;
+        const requestId = metadata.event_payload?.request_id;
+        return typeof requestId === "string" && await store.recordReplyPost(requestId, rootTs);
+      } catch (error) {
+        logger.warn(`could not resolve reply provenance: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    });
+  }
+
+  private replyInputs?: Map<string, Promise<void>>;
+
+  private async handle(client: WebClient, msg: IncomingMessage, requestId?: string, admittedReply = false): Promise<void> {
     // Capture arrival BEFORE asynchronous channel/history/workflow lookups. A slow lookup
     // must not turn pre-response input into an apparent reaction after completion.
     const arrivalKey = (msg.channelType === "im" || msg.channelId.startsWith("D")) && !msg.threadTs
       ? "dm" : msg.threadTs ?? msg.ts;
-    msg.steeringTarget = this.turnSteering?.get(msg.channelId + ":" + arrivalKey);
-    msg.arrivalRecorded = true;
+    if (!admittedReply) {
+      msg.steeringTarget = this.turnSteering?.get(msg.channelId + ":" + arrivalKey);
+      msg.arrivalRecorded = true;
+    }
     if (msg.files?.length) {
       logger.debug(
         `message in ${msg.channelId} has ${msg.files.length} attachment(s): ` +
@@ -2441,6 +2469,27 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
     if (channel.allowUsers && !channel.allowUsers.includes(msg.userId)) {
       logger.info(`user ${msg.userId} not allowed in ${msg.channelId}`);
+      return;
+    }
+
+    // Persist the input BEFORE waiting on a streaming source. Recovery re-enters here under
+    // current policies; stable Slack request IDs and the delivery ledger make replay harmless.
+    const replyPost = !isDm && msg.threadTs && await this.isReplyPost(client, msg.channelId, msg.userId, msg.threadTs);
+    if (replyPost && !admittedReply) {
+      const id = requestId ?? `slack:${channel.ref.id}:${msg.ts}`;
+      const { steeringTarget: _owner, ...input } = msg;
+      const retained = await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) =>
+        store.retainReplyInput(id, JSON.stringify(input)));
+      if (retained.done) return;
+      this.replyInputs ??= new Map();
+      const active = this.replyInputs.get(id);
+      if (active) return active;
+      const run = (async () => {
+        await this.handle(client, { ...JSON.parse(retained.messageJson), steeringTarget: msg.steeringTarget }, id, true);
+        await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(id));
+      })();
+      this.replyInputs.set(id, run);
+      try { await run; } finally { this.replyInputs.delete(id); }
       return;
     }
 
@@ -3753,6 +3802,16 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         .finally(() => this.resumedRequests.delete(request.requestId));
     }
     if (outcome.resumed) {
+      const replies = await runtime.store.pendingReplyInputs();
+      if (replies.length) setTimeout(() => {
+        // Do not acquire a runtime inside its own opening gate. Each reply waits only for its
+        // source; one busy discussion must not block recovery of independent threads.
+        for (const reply of replies) void this.handle(client, JSON.parse(reply.messageJson), reply.requestId)
+          // A no-longer-authorized speaker is rejected by handle too; retire that input rather
+          // than unexpectedly dispatching it if permissions are restored after another restart.
+          .then(() => withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(reply.requestId)))
+          .catch((err) => logger.warn(`reply recovery failed for ${reply.requestId}`, err));
+      }, 0).unref();
       // Do not acquire the runtime while its recovery gate is still opening.
       const pendingSpawns = [];
       for (const record of await runtime.store.threadTransitions()) {

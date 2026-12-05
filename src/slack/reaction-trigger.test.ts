@@ -35,6 +35,8 @@ function fixture(t: TestContext, overrides: Record<string, unknown> = {}) {
     runAgent: async (...args: any[]) => { calls.push(args); },
     // Event/auth tests stop at dispatch; persistent routing is exercised by coordinator.test.ts.
     runtimes: { acquire: async () => ({ release() {}, runtime: { store: {
+      hasReplyPost: async () => false,
+      hasThread: async () => true,
       coordinatorPostOrigin: async () => undefined,
       incomingThreadKey: async (_sourceTs: string, threadTs?: string) => threadTs ?? "coordinator",
     } } }) },

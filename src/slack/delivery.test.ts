@@ -317,3 +317,30 @@ test("channel delivery reconciles every history page after an unrecorded send, a
   await stream.fail("Must not publish a second message or an error notice while the first send is uncertain");
   assert.equal(s.thread.length, 0); assert.equal((await store.deliveryState(uncertain))?.state, "intended");
 });
+
+
+test("recovered channel multipart sends register every new and uncertain part as an answer anchor", async (t) => {
+  const s = slack(), f = await stores(t); let store = await f.open();
+  const requestId = "slack:C1:200.1";
+  await store.recordTurnOrigin("coordinator", { sourceTs: "200.1", requestId, userId: "U1", threadTs: "" });
+  // The ledger is used independently of live streams during recovery.
+  (s.client.conversations as any).history = async () => ({ messages: s.thread });
+  const ledger = () => storeLedger({ store, client: s.client, channel: "C1", threadTs: "", threadKey: "coordinator", requestId });
+  const real = ledger();
+  const crashing = { ...real, posted: async (ts: string, part = 0) => {
+    if (part === 1) throw new Error("crash after later part send");
+    return real.posted(ts, part);
+  } };
+  const text = "word ".repeat(2100);
+  await assert.rejects(deliverAnswer({ client: s.client, ledger: crashing, channel: "C1", threadTs: "", text }), /crash after later part send/);
+  assert.equal(s.thread.length, 2);
+  assert.equal(await store.hasReplyPost(s.thread[0]!.ts), true);
+  assert.equal(await store.hasReplyPost(s.thread[1]!.ts), false);
+  await f.close(store); store = await f.open();
+  await deliverAnswer({ client: s.client, ledger: ledger(), channel: "C1", threadTs: "", text });
+  assert.ok(s.thread.length > 2);
+  for (const part of s.thread) assert.equal(await store.hasReplyPost(part.ts), true);
+  const count = s.thread.length;
+  assert.equal(await deliverAnswer({ client: s.client, ledger: ledger(), channel: "C1", threadTs: "", text }), "already-delivered");
+  assert.equal(s.thread.length, count);
+});

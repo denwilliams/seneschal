@@ -34,7 +34,7 @@ import {
 } from "../../factory/workflow/intake-docs.ts";
 import { TaskWorkflowFamily, type TaskWorkflow } from "../../tasks/workflow.ts";
 import { logger } from "../../util/log.ts";
-import { CoordinatorDoc, PostRouteFamily, TurnOriginFamily, DestinationFamily, ThreadTransitionFamily, isCoordinatorKey, type PostRoute, type ThreadTransition } from "./thread-routing-docs.ts";
+import { CoordinatorDoc, PostRouteFamily, ReplyPostFamily, ReplyInputFamily, TurnOriginFamily, DestinationFamily, ThreadTransitionFamily, isCoordinatorKey, type PostRoute, type ReplyInput, type ThreadTransition } from "./thread-routing-docs.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -376,6 +376,11 @@ export class DurableChannelStore {
   async incomingThreadKey(sourceTs: string, threadTs?: string): Promise<string> {
     const post = await this.harness.snapshot(PostRouteFamily, threadTs || sourceTs, context);
     if (threadTs) {
+      const reply = await this.harness.snapshot(ReplyPostFamily, threadTs, context);
+      if (reply) {
+        if (!(await this.hasThread(threadTs))) await this.forkReplyThread({ ...reply, continued: false }, threadTs, reply.conversationId);
+        return threadTs;
+      }
       if (post?.continued) return post.key;
       // A person can deliberately open a thread beneath an ordinary coordinator post too.
       if (post && !(await this.hasThread(threadTs))) await this.forkReplyThread(post, threadTs);
@@ -391,10 +396,24 @@ export class DurableChannelStore {
     return origin?.sourceTs === rootTs ? { key: post.key, userId: origin.userId, requestId: origin.requestId } : undefined;
   }
 
-  private async forkReplyThread(post: PostRoute, targetKey: string): Promise<void> {
-    const source = await this.conversation(post.key, false);
+  private async forkReplyThread(post: PostRoute, targetKey: string, sourceId?: ConversationId): Promise<void> {
+    const source = sourceId ? await this.harness.conversation(sourceId, context) : await this.conversation(post.key, false);
+    if (!source) throw new Error("Reply source conversation is missing");
+    let requestId = post.requestId;
+    if (sourceId && requestId) {
+      // A streaming response is already a valid anchor. Wait for committed source context, never
+      // copy its pending tool calls/tasks or submit its work again. Later coordinator turns are excluded.
+      const originalId = requestId;
+      for (;;) {
+        await this.awaitRequest(source.id, requestId);
+        const receipt = await this.harness.snapshot(RequestDoc, source.id, originalId, context);
+        const lastId = receipt?.steeringIds?.at(-1) ?? originalId;
+        if (lastId === requestId) break;
+        requestId = lastId;
+      }
+    }
     // A reply to an older post must not inherit unrelated coordinator turns admitted since then.
-    const request = post.requestId ? await this.storage.submissionByRequest(source.id, post.requestId, context) : undefined;
+    const request = requestId ? await this.storage.submissionByRequest(source.id, requestId, context) : undefined;
     const view = post.requestId ? undefined : await source.context(context);
     const boundary = request?.type === "input"
       ? request.answer ?? request.entry
@@ -1547,6 +1566,54 @@ export class DurableChannelStore {
       return true;
     }, context);
     return marked ? this.harness.abortTask(live.taskId, context) : "terminal";
+  }
+
+  /** Register every ordinary channel response part, including replacements and reconciled sends.
+   * Only a persisted top-level coordinator delivery can grant this routing eligibility.
+   */
+  async recordReplyPost(requestId: string, ts: string): Promise<boolean> {
+    const delivery = await this.deliveryState(requestId);
+    if (!delivery || delivery.threadTs !== "" || !isCoordinatorKey(delivery.threadKey) || !requestId.startsWith("slack:")) return false;
+    const conversationId = await this.threadId(delivery.threadKey);
+    if (!conversationId) return false;
+    await this.harness.commit(async (tx) => {
+      const post = await tx.doc(ReplyPostFamily, ts, { key: delivery.threadKey, requestId, conversationId });
+      if (post.key !== delivery.threadKey || post.requestId !== requestId) throw new Error("Reply post provenance changed");
+    }, context);
+    return true;
+  }
+
+  async hasReplyPost(ts: string): Promise<boolean> {
+    return !!(await this.harness.snapshot(ReplyPostFamily, ts, context));
+  }
+
+  async retainReplyInput(requestId: string, messageJson: string): Promise<ReplyInput> {
+    return this.harness.commit(async (tx) => ({ ...await tx.doc(ReplyInputFamily, requestId, { requestId, messageJson, done: false }) }), context);
+  }
+
+  async completeReplyInput(requestId: string): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const input = await tx.doc(ReplyInputFamily, requestId, { requestId, messageJson: "", done: true });
+      input.done = true;
+      input.messageJson = "";
+    }, context);
+  }
+
+  async pendingReplyInputs(): Promise<ReplyInput[]> {
+    const out: ReplyInput[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.storage.scanDocuments(
+        { scope: { kind: "session" }, at: "current", kind: "slack.reply-input" }, 200, cursor, context,
+      );
+      for (const record of page.items) {
+        if (!record.key) continue;
+        const input = await this.harness.snapshot(ReplyInputFamily, record.key, context);
+        if (input && !input.done) out.push({ ...input });
+      }
+      cursor = page.next;
+    } while (cursor);
+    return out.sort((a, b) => JSON.parse(a.messageJson).ts.localeCompare(JSON.parse(b.messageJson).ts, "en", { numeric: true }));
   }
 
   async deliveryState(requestId: string): Promise<DeliveryRecord | undefined> {

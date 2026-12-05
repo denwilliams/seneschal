@@ -1,63 +1,17 @@
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import type { WebClient } from "@slack/web-api";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { HarnessApp } from "./app.ts";
-import { HarnessConfigSchema } from "../config/schema.ts";
-import { ChannelRegistry } from "../workspace/registry.ts";
-import { resolveChannel } from "../workspace/resolve.ts";
-import { TaskStatusStore } from "../tasks/store.ts";
-import { ChannelRuntimes } from "../agent/channel-runtime.ts";
-import { SessionPool, withChannelRuntime } from "../agent/session.ts";
+import { withChannelRuntime } from "../agent/session.ts";
 import { ensureThreadRoot, spawnedRequestId } from "./thread-conversations.ts";
-import type { DurableChannelStore } from "../agent/durable/channel-store.ts";
+import { fixture, gate, until, type Post } from "./fixtures/coordinator.ts";
 
-const gate = () => { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; };
-async function until(check: () => unknown | Promise<unknown>) {
-  for (let i = 0; i < 1000; i++) { if (await check()) return; await new Promise((r) => setTimeout(r, 5)); }
-  throw new Error("Condition not reached");
-}
-type Post = { channel: string; ts: string; thread_ts?: string; text: string; metadata?: any };
-async function fixture(t: TestContext, schedules = false) {
-  const dataDir = mkdtempSync(join(tmpdir(), "coordinator-test-"));
-  const faux = fauxProvider({ provider: "fixture", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
-  const modelRuntime = await ModelRuntime.create({ authPath: join(dataDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
-  modelRuntime.registerNativeProvider(faux.provider);
-  const config = HarnessConfigSchema.parse({ channels: { general: { model: "fixture/model", tools: ["read"], schedules, dreams: false,
-    context: { channelBackfill: 0, threadBackfill: 0, dmBackfill: 0 } } }, ui: { showToolActivity: false } });
-  const registry = new ChannelRegistry(dataDir);
-  const channel = resolveChannel(config, dataDir, { id: "C1", name: "general", isDm: false }, registry).channel!;
-  const messages: Post[] = [], calls: any[] = []; let sequence = 0;
-  const client = {
-    chat: {
-      postMessage: async (args: any) => { calls.push(["post", args]); const post = { ...args, ts: `900.${++sequence}` }; messages.push(post); return { ok: true, ts: post.ts }; },
-      update: async (args: any) => { calls.push(["update", args]); Object.assign(messages.find((m) => m.ts === args.ts)!, args); return { ok: true }; },
-      delete: async (args: any) => { calls.push(["delete", args]); messages.splice(messages.findIndex((m) => m.ts === args.ts), 1); return { ok: true }; },
-    },
-    conversations: {
-      history: async () => ({ ok: true, messages: messages.filter((m) => !m.thread_ts) }),
-      replies: async (args: any) => ({ ok: true, messages: messages.filter((m) => m.thread_ts === args.ts || m.ts === args.ts) }),
-    },
-    reactions: { add: async () => ({ ok: true }), remove: async () => ({ ok: true }) },
-  } as unknown as WebClient;
-  const harness: any = Object.assign(Object.create(HarnessApp.prototype), {
-    config, registry, opts: { botToken: "fixture", dataDir, modelRuntime }, botUserId: "UBOT", app: { client },
-    taskStore: new TaskStatusStore(dataDir), pool: new SessionPool(), pendingThread: new Map(), pendingUser: new Map(),
-    resumedRequests: new Set(), turnQueue: new Map(), turnSteering: new Map(), threadDestinations: new Map(), routingStreams: new Map(), threadDispatches: new Set(),
-    dreamer: { register() {} }, channelName: async () => "general", scheduleRecentConversationSummary() {}, recordReplyActivity() {},
-  });
-  harness.runtimes = new ChannelRuntimes({ modelRuntime, gate: async (runtime) => { await harness.recoverInterruptedWork(runtime); } });
-  const store = () => withChannelRuntime(harness.baseSessionOptions(channel, config), (runtime) => Promise.resolve(runtime.store)) as Promise<DurableChannelStore>;
-  const send = (ts: string, text: string, threadTs?: string, userId = "U1") => harness.handle(client, { channelId: "C1", channelType: "channel", userId, ts, text, ...(threadTs ? { threadTs } : {}) });
-  const restart = async () => { await harness.pool.disposeAll(); await harness.runtimes.closeAll(); harness.pool = new SessionPool(); harness.threadDestinations.clear(); await store(); };
-  t.after(async () => { await until(() => harness.turnQueue.size === 0 && harness.threadDispatches.size === 0); await harness.pool.disposeAll(); await harness.runtimes.closeAll(); rmSync(dataDir, { recursive: true, force: true }); });
-  return { dataDir, faux, harness, client, channel, messages, calls, store, send, restart };
-}
 const tool = (name: string, args = {}, id = name) => fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: "toolUse" });
 function offeredTools(context: TranscriptContext): Set<string> {
   const names = new Set<string>();
@@ -273,4 +227,210 @@ test("scheduled in-thread follow-ups rebuild a restricted profile and later huma
   await f.send("90.2", "A human follow-up", "90.1");
   assert.equal(f.messages.find((m) => m.text === "Scheduled follow-up")?.thread_ts, "90.1");
   assert.equal(f.messages.find((m) => m.text === "Human follow-up")?.thread_ts, "90.1");
+});
+
+// #27: ordinary agent channel answers are conversation anchors, not invitations to a new trunk fork.
+for (const mentioned of [false, true]) for (const restart of [false, true]) for (const older of [false, true]) {
+  test(`agent-answer first reply through Slack listeners (mention=${mentioned}, restart=${restart}, older=${older})`, async (t) => {
+    const f = await fixture(t);
+    f.faux.setResponses([fauxAssistantMessage("Source answer token"), fauxAssistantMessage("Later unrelated answer"),
+      async (context) => {
+        const text = JSON.stringify(context.messages);
+        assert.match(text, /Source question token/); assert.match(text, /Source answer token/);
+        assert.doesNotMatch(text, /Later unrelated question|Later unrelated answer/);
+        return fauxAssistantMessage("Thread response token");
+      }, async (context) => {
+        assert.match(JSON.stringify(context.messages), /Thread response token/);
+        return fauxAssistantMessage("Thread follow-up token");
+      }]);
+    await f.emit("100.1", "<@UBOT> Source question token");
+    const root = f.messages[0]!.ts;
+    // Keep response ordering simple while still checking current versus older boundaries.
+    if (older) await f.emit("101.1", "<@UBOT> Later unrelated question");
+    else f.faux.setResponses([async (context) => {
+      assert.match(JSON.stringify(context.messages), /Source question token/);
+      assert.match(JSON.stringify(context.messages), /Source answer token/);
+      return fauxAssistantMessage("Thread response token");
+    }, async (context) => {
+      assert.match(JSON.stringify(context.messages), /Thread response token/);
+      return fauxAssistantMessage("Thread follow-up token");
+    }]);
+    if (restart) await f.restart();
+    const count = f.faux.state.callCount;
+    await f.emit("100.2", `${mentioned ? "<@UBOT> " : ""}Continue this answer`, root, "U2");
+    assert.equal(f.faux.state.callCount, count + 1, "exactly one listener handles the reply");
+    assert.equal(f.messages.find((m) => m.text === "Thread response token")?.thread_ts, root);
+    await f.restart();
+    await f.emit("100.2", `${mentioned ? "<@UBOT> " : ""}Continue this answer`, root, "U2");
+    assert.equal(f.faux.state.callCount, count + 1, "event replay cannot rerun the reply");
+    await f.emit("100.3", "More detail", root, "U2");
+    assert.equal(f.messages.find((m) => m.text === "Thread follow-up token")?.thread_ts, root);
+    assert.equal((await (await f.store()).listThreads()).length, 2, "one coordinator and one reply conversation");
+  });
+}
+
+for (const mentioned of [false, true]) test(`streaming answer reply waits for source completion without rerun (mention=${mentioned})`, async (t) => {
+  const f = await fixture(t), entered = gate(), finish = gate(); t.after(() => finish.resolve());
+  f.faux.setResponses([async () => { entered.resolve(); await finish.promise; return fauxAssistantMessage("Completed source work"); },
+    async (context) => {
+      const text = JSON.stringify(context.messages);
+      if (text.includes("Unrelated queued input")) return fauxAssistantMessage("Unrelated queued answer");
+      assert.match(text, /Source work prompt/); assert.match(text, /Completed source work/);
+      assert.doesNotMatch(text, /Unrelated queued input|Unrelated queued answer/);
+      return fauxAssistantMessage("Reply under streaming answer");
+    }, async (context) => {
+      const text = JSON.stringify(context.messages);
+      if (text.includes("Unrelated queued input")) return fauxAssistantMessage("Unrelated queued answer");
+      assert.match(text, /Completed source work/); assert.doesNotMatch(text, /Unrelated queued input|Unrelated queued answer/);
+      return fauxAssistantMessage("Reply under streaming answer");
+    }]);
+  const first = f.emit("110.1", "<@UBOT> Source work prompt"); await entered.promise;
+  const stream = f.harness.routingStreams.get("C1:coordinator").stream;
+  stream.appendText("Interim source output"); await stream.flush();
+  const root = f.messages[0]!.ts;
+  const reply = f.emit("110.2", `${mentioned ? "<@UBOT> " : ""}Continue the streaming answer`, root, "U2");
+  const duplicate = f.emit("110.2", `${mentioned ? "<@UBOT> " : ""}Continue the streaming answer`, root, "U2");
+  const unrelated = f.emit("111.1", "<@UBOT> Unrelated queued input");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(f.faux.state.callCount, 1, "the reply waits; no source work is cloned");
+  finish.resolve(); await Promise.all([first, reply, duplicate, unrelated]);
+  assert.equal(f.faux.state.callCount, 3);
+  assert.equal(f.messages.find((m) => m.text === "Completed source work")?.thread_ts, undefined);
+  assert.equal(f.messages.find((m) => m.text === "Reply under streaming answer")?.thread_ts, root);
+  assert.equal(f.messages.find((m) => m.text === "Unrelated queued answer")?.thread_ts, undefined);
+  assert.deepEqual(await (await f.store()).threadTransitions(), [], "agent roots do not steal a current source turn or its principal");
+});
+
+test("all multipart answer roots retain the exact source after restart", async (t) => {
+  const f = await fixture(t);
+  f.faux.setResponses([fauxAssistantMessage("Multipart source answer " + "word ".repeat(1800)), fauxAssistantMessage("Later answer excluded")]);
+  await f.emit("120.1", "<@UBOT> Multipart source prompt");
+  const roots = [...f.messages]; assert.ok(roots.length > 1);
+  await f.emit("121.1", "<@UBOT> Later prompt excluded"); await f.restart();
+  f.faux.setResponses(roots.map((root) => async (context) => {
+    const text = JSON.stringify(context.messages);
+    assert.match(text, /Multipart source prompt|Multipart source answer/);
+    assert.doesNotMatch(text, /Later prompt excluded|Later answer excluded|Sibling reply/);
+    return fauxAssistantMessage(`Sibling reply ${root.ts}`);
+  }));
+  for (const [index, root] of roots.entries()) {
+    assert.equal(await (await f.store()).hasReplyPost(root.ts), true);
+    await f.emit(`122.${index}`, "Continue this part", root.ts);
+    assert.equal(f.messages.find((m) => m.text === `Sibling reply ${root.ts}`)?.thread_ts, root.ts);
+  }
+});
+
+test("eligibility recovers unrecorded response parts only from own metadata and a channel-local delivery", async (t) => {
+  const f = await fixture(t);
+  f.faux.setResponses([fauxAssistantMessage("Original answer"), async (context) => {
+    assert.match(JSON.stringify(context.messages), /Original source prompt/);
+    assert.match(JSON.stringify(context.messages), /Original answer/);
+    return fauxAssistantMessage("Reconciled root reply");
+  }]);
+  await f.emit("130.1", "<@UBOT> Original source prompt");
+  // Slack accepted a replacement/later part but the process stopped before recording its timestamp.
+  f.messages.push({ channel: "C1", ts: "950.1", text: "Unrecorded part", user: "UBOT",
+    metadata: { event_type: "harness_reply", event_payload: { request_id: "slack:C1:130.1", part: 1 } } } as Post);
+  await f.restart();
+  assert.equal(await (await f.store()).hasReplyPost("950.1"), false);
+  await f.emit("130.2", "Continue unrecorded part", "950.1", "U2");
+  assert.equal(await (await f.store()).hasReplyPost("950.1"), true);
+  assert.equal(f.messages.find((m) => m.text === "Reconciled root reply")?.thread_ts, "950.1");
+  await f.emit("130.2", "Continue unrecorded part", "950.1", "U2");
+  assert.equal(f.faux.state.callCount, 2);
+  const valid = f.messages.find((m) => m.ts === "950.1")!;
+  f.messages.push({ ...valid, ts: "950.2", user: "UOTHER" } as Post);
+  f.messages.push({ ...valid, ts: "950.3", metadata: { event_type: "harness_reply", event_payload: { request_id: "slack:COTHER:999.1" } } });
+  await f.emit("130.3", "Unknown user root", "950.2");
+  await f.emit("130.4", "Unknown delivery", "950.3");
+  await f.emit("130.5", "Unknown root", "950.4");
+  assert.equal(f.faux.state.callCount, 2, "unknown posts and copied metadata do not become eligible");
+  f.faux.setResponses([async (context) => {
+    assert.doesNotMatch(JSON.stringify(context.messages), /Original source prompt|Original answer/);
+    return fauxAssistantMessage("Unknown mentioned thread answer");
+  }]);
+  await f.emit("130.6", "<@UBOT> Unknown mentioned root", "950.4");
+  assert.equal(f.messages.find((m) => m.text === "Unknown mentioned thread answer")?.thread_ts, "950.4");
+});
+
+test("reply provenance does not bypass allowed users or copy the original speaker's authority", async (t) => {
+  const f = await fixture(t), entered = gate(), finish = gate(); t.after(() => finish.resolve());
+  f.harness.config.channels.general.allowUsers = ["U1", "U2"];
+  f.faux.setResponses([fauxAssistantMessage("Allowed source answer"), async () => {
+    entered.resolve(); await finish.promise; return fauxAssistantMessage("Allowed reply answer");
+  }]);
+  await f.emit("140.1", "<@UBOT> Allowed source prompt"); const root = f.messages[0]!.ts;
+  await f.emit("140.2", "Not allowed", root, "UDENIED");
+  await f.emit("140.3", "<@UBOT> Also not allowed", root, "UDENIED");
+  assert.equal(f.faux.state.callCount, 1);
+  const reply = f.emit("140.4", "Allowed reply", root, "U2"); await entered.promise;
+  const store = await f.store();
+  const requests = await store.liveRequests(await store.conversationIdFor(root));
+  assert.ok(requests.some((request) => request.requestId === "slack:C1:140.4" && request.userId === "U2"));
+  finish.resolve(); await reply;
+});
+
+
+test("SIGKILL after streaming reply admission recovers the reply without Slack redelivery or cloned source work", { timeout: 20000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reply-crash-"));
+  const child = fork(fileURLToPath(new URL("./fixtures/reply-crash-child.ts", import.meta.url)), [dir], {
+    execArgv: ["--experimental-strip-types"], stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+  const [saved] = await once(child, "message") as [{ answerTs: string; messages: Post[] }];
+  child.kill("SIGKILL"); await once(child, "exit");
+  const f = await fixture(t, false, dir);
+  f.messages.push(...saved.messages);
+  f.faux.setResponses([async (context) => {
+    assert.match(JSON.stringify(context.messages), /Busy source prompt/);
+    assert.doesNotMatch(JSON.stringify(context.messages), /Durable waiting reply/);
+    return fauxAssistantMessage("Recovered source answer");
+  }, async (context) => {
+    const text = JSON.stringify(context.messages);
+    assert.match(text, /Busy source prompt/); assert.match(text, /Recovered source answer/);
+    assert.match(text, /Durable waiting reply/);
+    return fauxAssistantMessage("Recovered waiting reply");
+  }]);
+  // Opening the store triggers the real app recovery gate; there is deliberately no replay yet.
+  await f.store();
+  await until(() => f.messages.some((m) => m.text === "Recovered waiting reply"));
+  await until(async () => (await (await f.store()).pendingReplyInputs()).length === 0);
+  assert.equal(f.messages.find((m) => m.text === "Recovered waiting reply")?.thread_ts, saved.answerTs);
+  assert.equal(f.faux.state.callCount, 2, "one resumed source inference and one child inference");
+  await f.emit("150.2", "Durable waiting reply", saved.answerTs, "U2");
+  assert.equal(f.faux.state.callCount, 2);
+  assert.equal((await (await f.store()).listThreads()).length, 2);
+});
+
+
+test("replacement streaming timestamps and frozen answer parts retain provenance", async (t) => {
+  const f = await fixture(t), entered = gate(), finish = gate(); t.after(() => finish.resolve());
+  f.faux.setResponses([async () => { entered.resolve(); await finish.promise; return fauxAssistantMessage("Complete replacement answer"); }]);
+  const source = f.emit("160.1", "<@UBOT> Replacement source prompt"); await entered.promise;
+  const stream = f.harness.routingStreams.get("C1:coordinator").stream;
+  stream.appendText("First preview"); await stream.flush();
+  const first = f.messages[0]!.ts;
+  await stream.postInterjection("Progress is not an answer anchor");
+  stream.appendText("Second preview"); await stream.flush();
+  const second = f.messages.at(-1)!.ts;
+  assert.notEqual(first, second);
+  const update = f.client.chat.update;
+  f.client.chat.update = async (args: any) => {
+    if (args.ts === second) throw { data: { error: "message_not_found" } };
+    return update(args);
+  };
+  finish.resolve(); await source;
+  const replacement = f.messages.at(-1)!.ts;
+  assert.notEqual(replacement, second);
+  const store = await f.store();
+  for (const ts of [first, second, replacement]) assert.equal(await store.hasReplyPost(ts), true);
+  assert.equal(await store.hasReplyPost(f.messages.find((m) => m.text === "Progress is not an answer anchor")!.ts), false);
+  await f.restart();
+  f.faux.setResponses([async (context) => {
+    assert.match(JSON.stringify(context.messages), /Replacement source prompt/);
+    assert.match(JSON.stringify(context.messages), /Complete replacement answer/);
+    return fauxAssistantMessage("Replacement thread answer");
+  }]);
+  await f.emit("160.2", "Continue replacement", replacement);
+  assert.equal(f.messages.find((m) => m.text === "Replacement thread answer")?.thread_ts, replacement);
 });
