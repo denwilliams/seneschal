@@ -46,12 +46,19 @@ export const CHANNEL_ACTIONS = {
   poll: NONE,
 } satisfies Record<string, z.ZodType>;
 
+/** What may be done to a durable task record. `alike` also retires the other blocked records of the same work (a job that hit the same wall on every run). */
+export const RECORD_ACTIONS = { dismiss: z.object({ alike: z.boolean().optional() }).strict() } satisfies Record<string, z.ZodType>;
+export type RecordActionName = keyof typeof RECORD_ACTIONS;
+export const isRecordAction = (name: string): name is RecordActionName => Object.hasOwn(RECORD_ACTIONS, name);
+export const DISMISSED_DETAIL = "Dismissed from the console.";
+
 export type RunActionName = keyof typeof RUN_ACTIONS;
 export type ChannelActionName = keyof typeof CHANNEL_ACTIONS;
 export const isRunAction = (name: string): name is RunActionName => Object.hasOwn(RUN_ACTIONS, name);
 export const isChannelAction = (name: string): name is ChannelActionName => Object.hasOwn(CHANNEL_ACTIONS, name);
 
-export type ActionTarget = { channelId: string; action: RunActionName | TaskActionName; runId: string } | { channelId: string; action: ChannelActionName; runId?: undefined };
+export type ActionTarget = { channelId: string; action: RunActionName | TaskActionName; runId: string } | { channelId: string; action: ChannelActionName; runId?: undefined }
+  | { channelId: string; action: RecordActionName; taskId: string; runId?: undefined };
 
 /** A sliding window per caller and overall, so a script or a stuck button cannot hammer GitHub through the harness. */
 export class ActionLimiter {
@@ -86,6 +93,10 @@ export interface ActionContext {
   limiter: ActionLimiter;
   /** Actions in flight, so a double click runs once. Shared by the server. */
   inflight: Set<string>;
+  /** The Cloudflare Access account this listener verified, when there is one. Only written to the audit record; it grants nothing. */
+  accessEmail?: string;
+  /** The Slack user that account may approve merges as. Set only when the operator turned `webConsole.companion.approveMerges` on. */
+  accessApprover?: string;
 }
 
 function reply(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
@@ -151,7 +162,8 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   let parsed: unknown;
   try { parsed = text.trim() === "" ? {} : JSON.parse(text); } catch { return reply(res, 400, { error: "That is not valid JSON." }); }
   const taskAction = target.runId?.startsWith("workflow_") === true;
-  const schema = taskAction ? TASK_ACTIONS[target.action as TaskActionName] : target.runId !== undefined ? RUN_ACTIONS[target.action as RunActionName] : CHANNEL_ACTIONS[target.action as ChannelActionName];
+  const recordId = "taskId" in target ? target.taskId : undefined;
+  const schema = recordId !== undefined ? RECORD_ACTIONS[target.action as RecordActionName] : taskAction ? TASK_ACTIONS[target.action as TaskActionName] : target.runId !== undefined ? RUN_ACTIONS[target.action as RunActionName] : CHANNEL_ACTIONS[target.action as ChannelActionName];
   if (!schema) return reply(res, 400, { error: "That action does not apply to this workflow kind." });
   const checked = (schema as z.ZodType).safeParse(parsed);
   if (!checked.success) return reply(res, 400, { error: `Not understood: ${checked.error.issues.slice(0, 3).map((issue) => `${issue.path.join(".") || "body"} ${issue.message}`).join("; ").slice(0, 200)}` });
@@ -160,20 +172,37 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   const channel = findChannel(source, target.channelId);
   if (!channel) return reply(res, 404, { error: "That channel is not known to this harness." });
   const direct = isDirect(channel);
-  const identity = target.runId && (target.action === "approve" || target.action === "decline")
-    ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId))?.identity : undefined;
+  const deciding = !!target.runId && (target.action === "approve" || target.action === "decline");
+  const slackVerified = deciding ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId!))?.identity : undefined;
+  const accessVerified = deciding && !slackVerified && ctx.accessApprover ? (await source.actions.mergeApprovals?.forAccessUser(ctx.accessApprover, channel.id, target.runId!))?.identity : undefined;
+  const identity = slackVerified ?? accessVerified;
   if ((target.action === "approve" || target.action === "decline") && !identity) return reply(res, 403, { error: "Verify this browser with a Slack approver for this run before approving or declining its merge." });
-  const service = taskAction ? undefined : source.actions.service(channel.id, remote, identity);
-  if (!taskAction && !service) return reply(res, 404, { error: "This channel is not a software factory." });
+  const service = taskAction || recordId !== undefined ? undefined : source.actions.service(channel.id, remote, identity);
+  if (!taskAction && recordId === undefined && !service) return reply(res, 404, { error: "This channel is not a software factory." });
 
-  const lock = `${channel.id}:${target.runId ?? "channel"}:${target.action}`;
+  const lock = `${channel.id}:${target.runId ?? recordId ?? "channel"}:${target.action}`;
   if (ctx.inflight.has(lock)) return reply(res, 409, { error: "That is already being done." });
   ctx.inflight.add(lock);
   const audit = (outcome: "ok" | "refused" | "error", fields: Record<string, unknown> = {}) =>
-    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, action: target.action, ...(target.runId ? { runId: target.runId } : {}), outcome, ...fields });
+    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), ...(accessVerified ? { approver: accessVerified.userId, approverVia: "cloudflare_access" } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), ...(recordId ? { taskId: recordId } : {}), outcome, ...fields });
   try {
     let message: string;
     let runId = target.runId;
+    if (recordId !== undefined) {
+      // Only a record of this channel that is parked on a person. Work in progress is stopped where it runs, not here.
+      const mine = (task: { channelId: string; channelName?: string }) => task.channelId === channel.id || (channel.name !== undefined && task.channelName === channel.name);
+      const parked = (task: { status: string }) => task.status === "blocked" || task.status === "waiting";
+      const all = source.tasks.all();
+      const record = all.find((task) => task.id === recordId && mine(task));
+      if (!record) { audit("refused", { reason: "unknown task" }); return reply(res, 404, { error: "No such task in this channel." }); }
+      if (!parked(record)) { audit("refused", { reason: `task is ${record.status}` }); return reply(res, 409, { error: "That task is no longer waiting on anyone, so there is nothing to dismiss." }); }
+      const alike = (checked.data as { alike?: boolean }).alike === true
+        ? all.filter((task) => task.id !== record.id && mine(task) && task.status === "blocked" && task.summary === record.summary && task.kind === record.kind) : [];
+      for (const task of [record, ...alike]) source.tasks.update(task.id, "abandoned", DISMISSED_DETAIL);
+      audit("ok", { dismissed: 1 + alike.length });
+      const done: ActionResponse = { ok: true, message: alike.length ? `Dismissed, with ${alike.length} earlier record${alike.length === 1 ? "" : "s"} of the same work.` : "Dismissed." };
+      return reply(res, 200, done);
+    }
     if (taskAction) {
       const runtime = source.runtime(channel.id);
       if (!runtime) return reply(res, 409, { error: "The channel store is not open." });
@@ -205,7 +234,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
         message = "Run started.";
         break;
       }
-      case "stop": case "bump": throw new TaskWorkflowControlError("That action only applies to a task workflow.");
+      case "stop": case "bump": case "dismiss": throw new TaskWorkflowControlError("That action does not apply to a workflow run.");
       case "poll":
         if (!source.actions.pollNow(channel.id)) return reply(res, 409, { error: "Issue intake is not on for this channel." });
         message = "Polling now.";

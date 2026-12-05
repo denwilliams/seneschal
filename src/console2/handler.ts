@@ -6,9 +6,10 @@ import { extname, join, sep } from "node:path";
 import { REPO_ROOT } from "../config/load.ts";
 import { logger } from "../util/log.ts";
 import { mergeBrowser } from "./merge-verification.ts";
+import { companionCapabilities, handleCompanionMessage, handleCompanionSession, mergeApprover } from "./companion.ts";
 import { handleConfigAdmin } from "./admin.ts";
 import { handleSecretAdmin } from "./secrets.ts";
-import { ActionLimiter, handleConsoleAction, isChannelAction, isRunAction, isTaskAction, type ActionTarget } from "./actions.ts";
+import { ActionLimiter, handleConsoleAction, isChannelAction, isRecordAction, isRunAction, isTaskAction, type ActionTarget } from "./actions.ts";
 import { channelOverview, findChannel } from "./data.ts";
 import { ConsoleLinks } from "./links.ts";
 import type { ChannelRecord } from "../workspace/registry.ts";
@@ -40,6 +41,11 @@ export type Console2Route =
   | { page: "tree" }
   | { page: "activity" }
   | { page: "identity" }
+  | { page: "capabilities" }
+  /** The page the companion app opens to pick up the person's Access session. */
+  | { page: "companion-session" }
+  /** A POST from the native companion app. Only when the operator turned `webConsole.companion` on. */
+  | { page: "message"; channelId: string; threadKey: string }
   | { page: "admin" }
   | { page: "secrets" }
   | { page: "events"; channelId?: string; threadKey?: string }
@@ -71,6 +77,8 @@ export function console2Route(pathname: string, query = new URLSearchParams()): 
   if (api.length === 1 && api[0] === "config") return { page: "admin" };
   if (api.length === 1 && api[0] === "secrets") return { page: "secrets" };
   if (api.length === 1 && api[0] === "identity") return { page: "identity" };
+  if (api.length === 1 && api[0] === "capabilities") return { page: "capabilities" };
+  if (api.length === 2 && api[0] === "companion" && api[1] === "session") return { page: "companion-session" };
   if (api.length === 1 && api[0] === "tree") return { page: "tree" };
   if (api.length === 1 && api[0] === "activity") return { page: "activity" };
   if (api.length === 1 && api[0] === "events") {
@@ -85,8 +93,10 @@ export function console2Route(pathname: string, query = new URLSearchParams()): 
   if (api.length === 3 && (api[2] === "session" || api[2] === "tasks" || api[2] === "tools" || api[2] === "extend" || api[2] === "memory" || api[2] === "state" || api[2] === "lists" || api[2] === "artifacts" || api[2] === "workspace" || api[2] === "database" || api[2] === "timeline" || api[2] === "factory" || api[2] === "workflows")) return { page: api[2], channelId };
   if (api.length === 4 && api[2] === "workflows" && RUN_ID.test(api[3]!)) return { page: "workflow", channelId, runId: api[3]! };
   if (api.length === 4 && api[2] === "threads" && THREAD_KEY.test(api[3]!)) return { page: "thread", channelId, threadKey: api[3]! };
+  if (api.length === 5 && api[2] === "threads" && api[4] === "messages" && THREAD_KEY.test(api[3]!)) return { page: "message", channelId, threadKey: api[3]! };
   // Actions: a closed list of names. Approving and merging are not on it, so asking for them is a route that does not exist.
   if (api.length === 6 && api[2] === "workflows" && api[4] === "actions" && RUN_ID.test(api[3]!) && (api[3]!.startsWith("workflow_") ? isTaskAction(api[5]!) : isRunAction(api[5]!))) return { page: "action", target: { channelId, runId: api[3]!, action: api[5] as Extract<ActionTarget, { runId: string }>["action"] } };
+  if (api.length === 6 && api[2] === "tasks" && api[4] === "actions" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(api[3]!) && isRecordAction(api[5]!)) return { page: "action", target: { channelId, taskId: api[3]!, action: api[5] } };
   if (api.length === 4 && api[2] === "factory" && isChannelAction(api[3]!)) return { page: "action", target: { channelId, action: api[3] } };
   return undefined;
 }
@@ -228,8 +238,10 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
   if (route.page === "secrets") return handleSecretAdmin(req, res, ctx);
   if (route.page === "action") {
     if (req.method !== "POST") { res.writeHead(405, { allow: "POST" }); return void res.end("Method not allowed"); }
-    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set() });
+    return handleConsoleAction(route.target, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter(), inflight: ctx.actions?.inflight ?? new Set(), ...(ctx.identity?.email ? { accessEmail: ctx.identity.email } : {}), ...(mergeApprover(ctx.source, ctx.identity) ? { accessApprover: mergeApprover(ctx.source, ctx.identity)! } : {}) });
   }
+  if (route.page === "companion-session") return handleCompanionSession(req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed }, query);
+  if (route.page === "message") return handleCompanionMessage(route, req, res, { source: ctx.source, ...(ctx.identity ? { identity: ctx.identity } : {}), originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter() });
   if (req.method === "POST") { res.writeHead(405, { allow: "GET, HEAD" }); return void res.end("Method not allowed"); }
   if (route.page === "app") return serveAppFile(res, route.file, req.method ?? "GET", undefined, ctx.accessProtected);
   // A browser sends Origin on cross-origin requests; the API is for this app's own origin only. Not CORS: nothing is allowed.
@@ -237,6 +249,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
   if (typeof origin === "string" && !ctx.originAllowed(origin)) return sendJson(res, 403, { error: "Origin not allowed" });
   const { source } = ctx;
   if (route.page === "identity") return sendJson(res, 200, { identity: ctx.identity ?? null });
+  if (route.page === "capabilities") return sendJson(res, 200, companionCapabilities(source, ctx.identity));
   if (route.page === "tree") return sendJson(res, 200, await buildTree(source));
   if (route.page === "activity") {
     try { return sendJson(res, 200, buildActivity(source, query)); }
@@ -271,7 +284,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
     case "timeline": return sendJson(res, 200, buildTimeline(source, channel, query));
     case "workflows": return sendJson(res, 200, await buildWorkflows(source, channel));
     case "workflow": {
-      const found = await buildWorkflowRun(source, channel, route.runId, mergeBrowser(req));
+      const found = await buildWorkflowRun(source, channel, route.runId, mergeBrowser(req), mergeApprover(source, ctx.identity));
       return found ? sendJson(res, 200, found) : sendJson(res, 404, { error: "That channel has no such workflow run." });
     }
     case "factory": {

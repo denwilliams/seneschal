@@ -1222,3 +1222,25 @@ test("the server shuts down even with an event stream open", async () => {
   await Promise.race([f.server.stop(), new Promise((_, reject) => setTimeout(() => reject(new Error("stop() hung")), 3000))]);
   client.close();
 });
+
+test("a spawn_thread card names the thread it opened and its public summary, and nothing else of the call", () => {
+  const view = (details: unknown, isError = false) => ({
+    entries: [{ id: 1, kind: "a" }, { id: 2, kind: "b" }],
+    contributions: [
+      [{ role: "assistant", content: [
+        { type: "toolCall", id: "s1", name: "spawn_thread", arguments: { summary: "  Build the skeleton  ", prompt: "PRIVATE WORK PROMPT" } },
+        { type: "toolCall", id: "b1", name: "bash", arguments: { summary: "not a thread", command: "echo" } },
+      ] }],
+      [{ role: "toolResult", toolCallId: "s1", toolName: "spawn_thread", details, isError }, { role: "toolResult", toolCallId: "b1", toolName: "bash", details: { rootTs: "1700000000.000100" } }],
+    ],
+  });
+  const calls = (v: ReturnType<typeof view>, redacted = false) => transcriptEntries(v, { redacted, forkedFromEntry: 0 })[0]!.toolCalls!;
+  const linked = calls(view({ rootTs: "1700000000.000100" }));
+  assert.deepEqual(linked[0], { callId: "s1", name: "spawn_thread", status: "ok", thread: "1700000000.000100", title: "Build the skeleton" });
+  assert.deepEqual(linked[1], { callId: "b1", name: "bash", status: "ok" }, "another tool's details never make a link");
+  assert.ok(!JSON.stringify(linked).includes("PRIVATE"), "the work prompt is never copied");
+  assert.deepEqual(calls(view({ rootTs: "1700000000.000100" }), true)[0], { callId: "s1", name: "spawn_thread", status: "ok", thread: "1700000000.000100" }, "a direct message keeps the link and drops the words");
+  assert.equal(calls(view({ rootTs: "../etc" }))[0]!.thread, undefined, "only a Slack timestamp is a thread key");
+  assert.equal(calls(view({ rootTs: "1700000000.000100" }, true))[0]!.thread, undefined, "a failed call opened nothing");
+  assert.equal(calls(view(undefined))[0]!.thread, undefined);
+});
