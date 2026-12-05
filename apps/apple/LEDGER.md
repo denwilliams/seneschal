@@ -25,13 +25,13 @@ channels; same repository; local Mac builds; inspect-first context; in-app atten
 
 ## Verification
 
-- `swift test`: 59 tests pass. 54 are deterministic, 8 for the project surfaces (tolerant decoding, one
-  pane failing alone, runs grouped by job, folder paging, no path built from an unlisted name, links
-  kept on the harness) and 5 run against the real console server code. Of the deterministic ones, 8 of them for dictation (insert without sending, a second
-  composer cannot take over, microphone denied, nothing heard, model failure and retry, cancel).
-  The deterministic set also covers (wire decoding, SSE parsing, duplicate and
-  out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported, uncertain
-  send). 4 run against the real console server code over its fixture when `SENESCHAL_TEST_SERVER` is set.
+- `swift test`: 59 tests pass. 54 are deterministic: conversations (wire decoding, SSE parsing, duplicate
+  and out-of-order events, reconnect, bounded history, unauthorized, forbidden, unsupported, uncertain
+  send), dictation (insert without sending, a second composer cannot take over, microphone denied,
+  nothing heard, model failure and retry, cancel) and the project panes (tolerant decoding, one pane
+  failing alone, runs grouped by job, folder paging, no path built from an unlisted name, links kept
+  on the harness). 5 run against the real console server code over its fixture when
+  `SENESCHAL_TEST_SERVER` is set, and are skipped otherwise.
 - `xcodebuild` succeeds for `SeneschalMac` and `SeneschalPhone` (simulator).
 - Voice: the Mac app transcribed a synthesized recording through the real model and the real composer
   path, word for word apart from "six thirty" becoming "6.30". The model download was 470 MB.
