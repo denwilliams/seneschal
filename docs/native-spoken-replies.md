@@ -23,7 +23,8 @@ fenced/indented code, images and raw JSON payloads are skipped. Inline names rem
   losing the key window stops speech and resets the mode rather than talking behind a dialog.
 - The microphone (Shift-Command-D) still records into an editable draft, never automatically sends.
   Starting it stops output **before** capture starts. While recording, preparing or transcribing,
-  completed replies remain text-only; they are not queued to play later. The composer explains this
+  completed replies remain text-only; they are not queued to play later, even if history arrives or
+  the turn becomes idle only after dictation finishes. The composer explains this
   half-duplex policy. Stop recording, edit if needed, and send normally.
 - No barge-in, conversational interruptions, wake words, automatic turn-taking or always-listening.
 
@@ -63,6 +64,8 @@ xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac \
 The fixture uses only synthetic text and separates tool progress from a long, tool-free final
 reply. UI tests exercise opt-in/AX labels, focused-composer Escape, visible stop, retained text,
 subsequent replies and ephemeral relaunch. They assert UI state, not physical audibility.
+Native CI starts the mock with both `--workflow-fixtures` and `--speech-fixtures` so the full
+workflow and speech UI suites run against compatible synthetic data.
 
 ### Native/audio smoke (manual, required before claiming audible verification)
 

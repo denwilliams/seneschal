@@ -201,6 +201,60 @@ final class SpokenRepliesTests: XCTestCase {
         XCTAssertEqual(output.texts.count, 2)
     }
 
+    func testCompletionDuringDictationStaysSuppressedWhenHistoryArrivesAfterCancellation() async {
+        let dictation = DictationModel(recognizer: ReplyRecognizer(), capture: ReplyCapture())
+        let output = StubSpeechOutput()
+        let speech = SpokenRepliesModel(output: output, dictation: dictation)
+        arm(speech)
+        dictation.toggle(owner: "C1/main") { _ in }
+        await settle()
+        speech.observe(.init(kind: .messageStart))
+        speech.observe(.init(kind: .messageEnd))
+        dictation.cancel()
+        speech.receive(page([entry(1, .assistant, "Completed during recording")]), epoch: speech.epoch)
+        XCTAssertTrue(output.texts.isEmpty, "late history must not queue a reply completed during dictation")
+        // Suppressed replies are still consumed/deduplicated, including full live-event replay.
+        complete(speech, id: 1, text: "Completed during recording")
+        XCTAssertTrue(output.texts.isEmpty)
+        complete(speech, id: 2)
+        XCTAssertEqual(output.texts, ["A new answer."])
+    }
+
+    func testRunningHistoryDuringDictationCannotDeferPlaybackUntilTurnIdle() async {
+        let dictation = DictationModel(recognizer: ReplyRecognizer(), capture: ReplyCapture())
+        let output = StubSpeechOutput()
+        let speech = SpokenRepliesModel(output: output, dictation: dictation)
+        arm(speech)
+        dictation.toggle(owner: "C1/main") { _ in }
+        await settle()
+        speech.observe(.init(kind: .messageStart))
+        speech.observe(.init(kind: .messageEnd))
+        let reply = entry(1, .assistant, "Complete but turn still running")
+        speech.receive(page([reply], running: true), epoch: speech.epoch)
+        dictation.toggle(owner: "C1/main") { _ in }
+        await waitUntil("dictation finished") { !dictation.isBusy }
+        speech.receive(page([reply]), epoch: speech.epoch)
+        XCTAssertTrue(output.texts.isEmpty, "waiting for turn-idle must preserve dictation suppression")
+        complete(speech, id: 2)
+        XCTAssertEqual(output.texts, ["A new answer."])
+    }
+
+    func testStartingDictationConsumesPendingCompletionEvenWithoutHistoryWhileBusy() async {
+        let dictation = DictationModel(recognizer: ReplyRecognizer(), capture: ReplyCapture())
+        let output = StubSpeechOutput()
+        let speech = SpokenRepliesModel(output: output, dictation: dictation)
+        arm(speech)
+        speech.observe(.init(kind: .messageStart))
+        speech.observe(.init(kind: .messageEnd))
+        dictation.toggle(owner: "C1/main") { _ in }
+        await settle()
+        dictation.cancel()
+        speech.receive(page([entry(1, .assistant, "Pending before recording")]), epoch: speech.epoch)
+        XCTAssertTrue(output.texts.isEmpty, "recording clears pending output as well as active output")
+        complete(speech, id: 2)
+        XCTAssertEqual(output.texts, ["A new answer."])
+    }
+
     func testAnotherConversationOrWindowCannotInheritMode() async {
         let dictation = DictationModel(recognizer: nil, capture: nil)
         let oldOutput = StubSpeechOutput(), newOutput = StubSpeechOutput()

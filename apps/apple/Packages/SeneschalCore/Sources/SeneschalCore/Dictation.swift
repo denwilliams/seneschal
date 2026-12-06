@@ -81,7 +81,7 @@ public final class DictationModel {
             return
         }
         guard !isBusy else { return }
-        spokenReplies?.stop()
+        spokenReplies?.beginDictation()
         generation += 1
         let run = generation
         self.owner = owner

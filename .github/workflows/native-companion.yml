@@ -36,7 +36,7 @@ jobs:
       - name: Start the public-safe synthetic harness
         id: mock
         run: |
-          node apps/apple/MockHarness/server.mjs --port 4031 --workflow-fixtures > "$RUNNER_TEMP/mock-harness.log" 2>&1 &
+          node apps/apple/MockHarness/server.mjs --port 4031 --workflow-fixtures --speech-fixtures > "$RUNNER_TEMP/mock-harness.log" 2>&1 &
           for attempt in {1..30}; do
             if curl --fail --silent http://127.0.0.1:4031/console2/api/v1/tree > /dev/null; then exit 0; fi
             sleep 1

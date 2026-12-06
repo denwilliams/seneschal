@@ -26,25 +26,30 @@ final class ReplySpeechUITests: XCTestCase {
         return stop
     }
 
+    private func assertChecked(_ toggle: XCUIElement, _ checked: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        // AppKit exposes checkbox AXValue as NSNumber, not a String.
+        XCTAssertEqual((toggle.value as? NSNumber)?.intValue, checked ? 1 : 0, file: file, line: line)
+    }
+
     private func assertStopped(_ app: XCUIApplication) {
         let predicate = NSPredicate(format: "exists == false")
         expectation(for: predicate, evaluatedWith: app.buttons["stopSpeaking"])
         waitForExpectations(timeout: 5)
-        XCTAssertEqual(app.checkBoxes["speakReplies-main"].value as? String, "1")
+        assertChecked(app.checkBoxes["speakReplies-main"], true)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Synthetic spoken reply.")).firstMatch.exists)
     }
 
     func testOptInIsAccessibleEphemeralAndIdleEscapeDoesNotDisable() {
         let app = launch(), toggle = app.checkBoxes["speakReplies-main"]
-        XCTAssertEqual(toggle.value as? String, "0")
+        assertChecked(toggle, false)
         XCTAssertEqual(toggle.label, "Speak replies in main conversation")
         toggle.click()
         app.textFields["composer-main"].click()
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertEqual(toggle.value as? String, "1")
+        assertChecked(toggle, true)
         app.terminate(); app.launch()
         XCTAssertTrue(app.checkBoxes["speakReplies-main"].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.checkBoxes["speakReplies-main"].value as? String, "0")
+        assertChecked(app.checkBoxes["speakReplies-main"], false)
     }
 
     func testFocusedComposerEscapeAndVisibleStopKeepTextAndSubsequentMode() throws {

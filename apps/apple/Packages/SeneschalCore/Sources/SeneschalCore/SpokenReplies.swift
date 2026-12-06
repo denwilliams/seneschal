@@ -36,6 +36,7 @@ public final class SpokenRepliesModel {
     @ObservationIgnored private var newest = Position(id: 0, sequence: -1)
     @ObservationIgnored private var baseline: Position?
     @ObservationIgnored private var completed = false
+    @ObservationIgnored private var completionSuppressed = false
     @ObservationIgnored private var delivered = Position(id: 0, sequence: -1)
     @ObservationIgnored private var playback = 0
 
@@ -64,11 +65,17 @@ public final class SpokenRepliesModel {
         isSpeaking = false
     }
 
+    /// Recording discards pending completion authorization too, even if history has not arrived yet.
+    func beginDictation() {
+        if completed { completionSuppressed = true }
+        stop()
+    }
+
     public func dismissError() { error = nil }
 
     public func resetConnection() {
         epoch += 1
-        ready = false; baseline = nil; completed = false
+        ready = false; baseline = nil; completed = false; completionSuppressed = false
         stop()
     }
 
@@ -77,12 +84,19 @@ public final class SpokenRepliesModel {
         switch event.kind {
         case .messageStart:
             // A duplicate start must not move the baseline after history catches up.
-            if baseline == nil || completed { baseline = newest; completed = false }
+            if baseline == nil || completed {
+                baseline = newest; completed = false; completionSuppressed = false
+            }
         case .messageEnd:
-            if baseline != nil { completed = true }
+            if baseline != nil {
+                completed = true
+                // Live completion can precede authoritative history or turn-idle by an arbitrary delay.
+                // Latch this decision now; ending dictation must never resurrect the reply.
+                completionSuppressed = completionSuppressed || dictation?.isBusy == true
+            }
         case .toolStart, .retry, .compaction:
             // Tool/progress prose isn't a final reply. A later assistant start can arm the final answer.
-            baseline = nil; completed = false
+            baseline = nil; completed = false; completionSuppressed = false
         default: break
         }
     }
@@ -93,12 +107,14 @@ public final class SpokenRepliesModel {
         guard page.available, !page.redacted else { resetConnection(); return }
         for entry in page.entries { newest = max(newest, Position(entry)) }
         guard ready else { ready = true; delivered = max(delivered, newest); return }
+        if completed, dictation?.isBusy == true { completionSuppressed = true }
         guard completed, let baseline, !page.running,
               let reply = page.entries.last(where: { $0.role == .assistant }),
               Position(reply) > baseline, Position(reply) > delivered else { return }
-        self.baseline = nil; completed = false
+        let suppressed = completionSuppressed
+        self.baseline = nil; completed = false; completionSuppressed = false
         delivered = max(delivered, Position(reply))
-        guard reply.redacted != true, reply.inherited != true, reply.toolCalls?.isEmpty != false,
+        guard !suppressed, reply.redacted != true, reply.inherited != true, reply.toolCalls?.isEmpty != false,
               let text = reply.text, dictation?.isBusy != true, canSpeak() else { return }
         let prose = SpeechText.prepare(text)
         guard !prose.isEmpty else { return }
