@@ -25,6 +25,16 @@ final class WorkflowUITests: XCTestCase {
         capture(app, "Mac factory progress")
     }
 
+    func testPublicProgressRendersAndPollingCatchesUpWithoutApproval() {
+        let app = launch(run: "frun_native_running")
+        XCTAssertTrue(app.staticTexts["Worker progress"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Inspected synthetic workflow components."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Synthetic tests passed; preparing review."].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic tests passed; preparing review.").count, 1)
+        XCTAssertFalse(app.buttons["Approve"].exists)
+        capture(app, "Mac live worker commentary")
+    }
+
     func testCustomDetailPreservesParentReviewAndResultsWithoutApprovalButtons() {
         let app = launch(run: "workflow_native_waiting")
         XCTAssertTrue(app.staticTexts["workflowTitle"].waitForExistence(timeout: 15))

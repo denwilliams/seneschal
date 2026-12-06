@@ -1,8 +1,9 @@
+import { deliverWorkflowProgress, type ProgressDeliveryStore } from "./workflow-progress.ts";
 import type { TaskWorkflow, WorkflowStep } from "../tasks/workflow.ts";
 import type { PresenceSlack } from "./factory-presence.ts";
 import { logger } from "../util/log.ts";
 
-export interface TaskPresenceStore {
+export interface TaskPresenceStore extends ProgressDeliveryStore {
   taskWorkflow(id: string): Promise<TaskWorkflow | undefined>;
   listTaskWorkflows(threadKey?: string): Promise<TaskWorkflow[]>;
   setTaskWorkflowSlack(id: string, ts: string, location?: "channel" | "thread"): Promise<void>;
@@ -68,9 +69,19 @@ export class TaskWorkflowPresence {
   }
   private async draw(channelId: string, id: string, state: State): Promise<void> {
     try {
+      if (state.blockedUntil > this.now()) { this.queue(channelId, id, state, state.blockedUntil - this.now()); return; }
       const store = this.deps.store(channelId);
       const workflow = await store?.taskWorkflow(id);
       if (!store || !workflow || workflow.channelId !== channelId) return;
+      // Headless quiet schedules/dreams have no intentionally visible work thread. Never announce their progress.
+      if (/^(scheduled-|dream(?:-|$))/.test(workflow.parentThreadKey)) return;
+      const progressThread = SLACK_THREAD_TS.test(workflow.parentThreadKey) ? workflow.parentThreadKey : workflow.slack?.ts;
+      if (!state.direct && progressThread) {
+        const delay = await deliverWorkflowProgress({ store, kind: "task", id, now: this.now(),
+          post: (text) => this.deps.slack.post({ channel: channelId, threadTs: progressThread, text,
+            blocks: [{ type: "section", text: { type: "plain_text", text } }] }) });
+        if (delay !== undefined) { state.blockedUntil = Math.max(state.blockedUntil, this.now() + delay); this.queue(channelId, id, state, delay); return; }
+      }
       const threadTs = SLACK_THREAD_TS.test(workflow.parentThreadKey) ? workflow.parentThreadKey : undefined;
       // Only the owning channel is ever consulted or posted to. A failed permalink lookup must not hide the card.
       if (threadTs && !state.conversationUrl) {
@@ -95,6 +106,7 @@ export class TaskWorkflowPresence {
       } else {
         const posted = await this.deps.slack.post({ channel: channelId, ...(location === "thread" ? { threadTs } : {}), ...view });
         await store.setTaskWorkflowSlack(id, posted.ts, location);
+        if (!progressThread && workflow.progress?.entries.length) this.queue(channelId, id, state, 0);
         if (movedReply) {
           // Persist the new identity first: a failed retirement must never cause another channel card on restart.
           const text = "This workflow’s status card has moved to the channel. Continue gate review in this owning task conversation.";
@@ -107,7 +119,7 @@ export class TaskWorkflowPresence {
       logger.warn(`task workflow ${id}: could not draw Slack status: ${error}`);
       if (state.retries++ < 3) {
         const seconds = Number((error as { retryAfter?: number; data?: { retry_after?: number } }).retryAfter ?? (error as { data?: { retry_after?: number } }).data?.retry_after);
-        const wait = Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1000 : 5000 * 2 ** state.retries;
+        const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 5000 * 2 ** state.retries;
         state.blockedUntil = this.now() + wait;
         this.queue(channelId, id, state, wait);
       }
