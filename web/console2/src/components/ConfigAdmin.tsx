@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ConnectorSettings, type ConnectorForm } from "./ConnectorSettings";
 import { RecentConversationSettings, type RecentForm } from "./RecentConversationSettings";
 import { ContextSettings, type ContextForm } from "./ContextSettings";
+import { RootMessageSettings, type RootMessageForm } from "./RootMessageSettings";
 import { SecretAdmin } from "./SecretAdmin";
 import { Button } from "@/components/ui/button";
 import { apiUrl, ApiError } from "@/lib/api";
@@ -9,7 +10,7 @@ import { apiUrl, ApiError } from "@/lib/api";
 const YamlEditor = lazy(() => import("@/components/YamlEditor").then((module) => ({ default: module.YamlEditor })));
 
 type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm; context: ContextForm };
-interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields; channels: (Fields & { key: string })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
+interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields; channels: (Fields & { key: string; respondToRootMessages: RootMessageForm })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
 interface Edit { path: string[]; value?: unknown; remove?: boolean; yaml?: string; create?: boolean }
 interface Snapshot { text: string; revision: string }
 interface Saved { saved: boolean; applied: boolean; revision: string; warnings: string[] }
@@ -132,6 +133,13 @@ export function ConfigAdmin({ active }: { active: boolean }) {
       : path[0] === "schedules" ? { ...previous, schedules: { ...previous.schedules, timezone: value, present: value !== undefined } }
       : { ...previous, channels: previous.channels.map((c) => c.key === path[1] ? { ...c, [path[2]!]: value } : c) }));
   }
+  function changeRootMessages(value?: boolean) {
+    setMessage(""); setError("");
+    const path = ["channels", channel, "respondToRootMessages"];
+    setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
+    setForm((previous) => previous && { ...previous, channels: previous.channels.map((c) => c.key === channel
+      ? { ...c, respondToRootMessages: { basic: true, ...(value === undefined ? {} : { value }) } } : c) });
+  }
   function changeRecent(scope: string[], key: string, value?: unknown) {
     setMessage(""); setError("");
     const path = [...scope, "recentConversations", key];
@@ -229,6 +237,7 @@ export function ConfigAdmin({ active }: { active: boolean }) {
             <Field label="Description" value={selected.description} multiline onChange={(v) => change(["channels", channel, "description"], v)} />
             <Field label="Preferences" value={selected.preferences} fallback={form.defaults.preferences} multiline onChange={(v) => change(["channels", channel, "preferences"], v)} />
           </div>
+            <RootMessageSettings data={selected.respondToRootMessages} change={changeRootMessages} />
             <ContextSettings label="Channel" data={selected.context} inherited={form.defaults.context} builtins={form.contextDefaults}
               change={(key, value) => changeContext(["channels", channel], key, value)} />
             <RecentConversationSettings label="Channel" data={selected.recentConversations} inherited={form.defaults.recentConversations} builtins={form.recentConversationDefaults}
