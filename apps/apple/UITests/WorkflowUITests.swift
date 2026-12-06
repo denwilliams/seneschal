@@ -30,7 +30,7 @@ final class WorkflowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Worker progress"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Inspected synthetic workflow components."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Synthetic tests passed; preparing review."].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.staticTexts["Synthetic tests passed; preparing review."].count, 1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic tests passed; preparing review.").count, 1)
         XCTAssertFalse(app.buttons["Approve"].exists)
         capture(app, "Mac live worker commentary")
     }
