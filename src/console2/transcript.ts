@@ -15,6 +15,8 @@ interface MessageLike {
   provider?: string;
   usage?: { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
   toolCallId?: string;
+  toolName?: string;
+  details?: unknown;
   isError?: boolean;
 }
 
@@ -28,12 +30,25 @@ function textOf(content: unknown): string {
   return content.flatMap((block) => (block && typeof block === "object" && (block as { type?: string }).type === "text" ? [String((block as { text?: unknown }).text ?? "")] : [])).join("");
 }
 
-function toolCallsOf(content: unknown): { callId: string; name: string }[] {
+function toolCallsOf(content: unknown): { callId: string; name: string; summary?: string }[] {
   if (!Array.isArray(content)) return [];
   return content.flatMap((block) => {
-    const b = block as { type?: string; id?: unknown; name?: unknown };
-    return b && b.type === "toolCall" && typeof b.id === "string" && typeof b.name === "string" ? [{ callId: b.id, name: b.name }] : [];
+    const b = block as { type?: string; id?: unknown; name?: unknown; arguments?: { summary?: unknown } };
+    if (!b || b.type !== "toolCall" || typeof b.id !== "string" || typeof b.name !== "string") return [];
+    const summary = b.name === SPAWN_TOOL && typeof b.arguments?.summary === "string" ? b.arguments.summary.trim() : "";
+    return [{ callId: b.id, name: b.name, ...(summary ? { summary } : {}) }];
   });
+}
+
+const SPAWN_TOOL = "spawn_thread";
+const THREAD_TS = /^\d{1,12}\.\d{1,9}$/;
+const MAX_TITLE = 160;
+
+/** The thread a settled `spawn_thread` call opened: the Slack root it reported, which is that thread's key. */
+function spawnedThread(message: MessageLike): string | undefined {
+  if (message.toolName !== SPAWN_TOOL || message.isError === true) return undefined;
+  const root = (message.details as { rootTs?: unknown } | undefined)?.rootTs;
+  return typeof root === "string" && THREAD_TS.test(root) ? root : undefined;
 }
 
 function bound(text: string): string {
@@ -44,14 +59,20 @@ function bound(text: string): string {
  * Turn a durable context view into transcript entries. One entry per user message and per assistant message; tool results
  * are not entries of their own, they settle the status of the card on the assistant message that called the tool. Tool
  * arguments and results are never copied out, only the tool's name and whether it errored ("names, not bodies").
- * With `redacted` (a direct message) no message text is copied at all.
+ * The one exception is `spawn_thread`, whose card names the thread it opened and the public summary that was posted as
+ * that thread's root, so a client can link the two conversations. With `redacted` (a direct message) no message text
+ * is copied at all, the summary included.
  */
 export function transcriptEntries(view: ViewLike, options: { redacted: boolean; forkedFromEntry: number }): TranscriptEntry[] {
   // Settle tool calls first: a result can sit in a later entry than the call.
   const results = new Map<string, boolean>();
+  const spawned = new Map<string, string>();
   view.contributions.forEach((messages) => {
     for (const message of messages as readonly MessageLike[]) {
-      if (message?.role === "toolResult" && typeof message.toolCallId === "string") results.set(message.toolCallId, message.isError === true);
+      if (message?.role !== "toolResult" || typeof message.toolCallId !== "string") continue;
+      results.set(message.toolCallId, message.isError === true);
+      const thread = spawnedThread(message);
+      if (thread) spawned.set(message.toolCallId, thread);
     }
   });
   const out: TranscriptEntry[] = [];
@@ -67,6 +88,7 @@ export function transcriptEntries(view: ViewLike, options: { redacted: boolean; 
       const calls: ToolCallCard[] = role === "assistant"
         ? toolCallsOf(message.content).map((call) => ({
             callId: call.callId, name: call.name, status: !results.has(call.callId) ? "pending" : results.get(call.callId) ? "error" : "ok",
+            ...(spawned.has(call.callId) ? { thread: spawned.get(call.callId)!, ...(!options.redacted && call.summary ? { title: bound(call.summary).slice(0, MAX_TITLE) } : {}) } : {}),
           }))
         : [];
       if (!text && calls.length === 0) continue;

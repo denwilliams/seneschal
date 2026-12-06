@@ -1,0 +1,220 @@
+import Foundation
+import Observation
+
+public enum ConnectionStatus: Equatable, Sendable {
+    case idle
+    case connecting
+    case live
+    /// The stream dropped; it is being reopened. History is re-read when it returns.
+    case reconnecting(String)
+}
+
+/// Timing knobs, so tests run without waiting.
+public struct ConversationTiming: Sendable {
+    public var reconnectDelay: @Sendable (Int) -> Duration
+    public var uncertainRetryDelay: @Sendable (Int) -> Duration
+    public var maxUncertainRetries: Int
+
+    public init(reconnectDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(15, 1 << min($0, 4))) },
+                uncertainRetryDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(8, 1 << min($0, 3))) },
+                maxUncertainRetries: Int = 4) {
+        self.reconnectDelay = reconnectDelay; self.uncertainRetryDelay = uncertainRetryDelay; self.maxUncertainRetries = maxUncertainRetries
+    }
+
+    public static let immediate = ConversationTiming(reconnectDelay: { _ in .zero }, uncertainRetryDelay: { _ in .zero }, maxUncertainRetries: 2)
+}
+
+/// One conversation on screen: it reads history, follows the live stream, reconnects, and sends.
+///
+/// The server owns the truth. Opening, reconnecting or re-reading here only ever issues GETs; the single request that
+/// can start work is `send`, and it carries an idempotency key for its whole life.
+@MainActor
+@Observable
+public final class ConversationModel {
+    public let channelId: String
+    public let threadKey: String
+    public private(set) var state: ConversationState
+    public private(set) var connection: ConnectionStatus = .idle
+    public private(set) var loadError: HarnessError?
+    public private(set) var isLoadingOlder = false
+    /// What is typed and not sent. Persisted per conversation.
+    public var composerText: String {
+        didSet { if composerText != oldValue { saveDraft(composerText) } }
+    }
+
+    @ObservationIgnored private let api: HarnessAPI
+    @ObservationIgnored private let timing: ConversationTiming
+    @ObservationIgnored private let saveDraft: (String) -> Void
+    @ObservationIgnored private let onTreeChanged: () -> Void
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var deliveries: [String: Task<Void, Never>] = [:]
+
+    public init(channelId: String, threadKey: String, api: HarnessAPI, timing: ConversationTiming = ConversationTiming(), initialDraft: String = "", isMain: Bool? = nil,
+                maxEntries: Int = 600, now: @escaping () -> Date = Date.init, saveDraft: @escaping (String) -> Void = { _ in }, onTreeChanged: @escaping () -> Void = {}) {
+        self.channelId = channelId; self.threadKey = threadKey; self.api = api; self.timing = timing
+        self.isMain = isMain ?? (threadKey == "main")
+        self.state = ConversationState(maxEntries: maxEntries)
+        self.composerText = initialDraft; self.saveDraft = saveDraft; self.onTreeChanged = onTreeChanged; self.now = now
+    }
+
+    /// Whether this is the project's front door rather than a work thread.
+    public let isMain: Bool
+    public var isFollowing: Bool { streamTask != nil }
+
+    // MARK: Following
+
+    /// Follow the conversation: open the live stream and keep it open. Idempotent.
+    public func start() {
+        guard streamTask == nil else { return }
+        connection = .connecting
+        streamTask = Task { [weak self] in await self?.follow() }
+    }
+
+    public func stop() {
+        streamTask?.cancel(); streamTask = nil
+        refreshTask?.cancel(); refreshTask = nil
+        connection = .idle
+        // The preview is only meaningful while the stream is attached.
+        state.connectionReset()
+    }
+
+    private func follow() async {
+        var attempt = 0
+        while !Task.isCancelled {
+            var failure = "The live connection closed."
+            do {
+                for try await event in api.events(channelId: channelId, threadKey: threadKey) {
+                    if Task.isCancelled { return }
+                    attempt = 0
+                    handle(event)
+                }
+            } catch let error as HarnessError { failure = error.userMessage
+            } catch { failure = error.localizedDescription }
+            if Task.isCancelled { return }
+            // Whatever was streaming when the connection dropped is unknowable from here. History decides.
+            state.connectionReset()
+            connection = .reconnecting(failure)
+            attempt += 1
+            try? await Task.sleep(for: timing.reconnectDelay(attempt))
+        }
+    }
+
+    private func handle(_ event: ConsoleEvent) {
+        switch event.type {
+        case .hello:
+            connection = .live
+            // (Re)attached: read the authoritative snapshot rather than trusting anything remembered from before.
+            requestRefresh()
+        case .thread:
+            guard let live = event.event else { return }
+            state.apply(live)
+            if live.kind == .messageEnd || live.kind == .toolEnd { requestRefresh() }
+        case .resync:
+            state.connectionReset()
+            requestRefresh()
+        case .tree:
+            onTreeChanged()
+            requestRefresh()
+        case .unknown:
+            break
+        }
+    }
+
+    // MARK: History
+
+    /// Ask for the newest page. Requests made while one is in flight collapse into a single follow-up read.
+    public func requestRefresh() {
+        if refreshTask != nil { refreshQueued = true; return }
+        refreshTask = Task { [weak self] in
+            await self?.refresh()
+            guard let self else { return }
+            self.refreshTask = nil
+            if self.refreshQueued { self.refreshQueued = false; self.requestRefresh() }
+        }
+    }
+
+    public func refresh() async {
+        do {
+            let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
+            if Task.isCancelled { return }
+            state.applyNewest(page)
+            loadError = nil
+        } catch let error as HarnessError { loadError = error
+        } catch is CancellationError {
+        } catch { loadError = .transport(error.localizedDescription) }
+    }
+
+    public func loadOlder() async {
+        guard let cursor = state.olderCursor, !isLoadingOlder else { return }
+        isLoadingOlder = true
+        defer { isLoadingOlder = false }
+        do {
+            state.applyOlder(try await api.transcript(channelId: channelId, threadKey: threadKey, before: cursor, limit: nil))
+        } catch let error as HarnessError { loadError = error
+        } catch {}
+    }
+
+    // MARK: Sending
+
+    /// Send what is in the composer to this conversation. Returns the request's id, or nil when there was nothing to send.
+    @discardableResult
+    public func send() -> String? {
+        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let message = OutgoingMessage(id: UUID().uuidString.lowercased(), text: text, createdAt: now())
+        state.enqueue(message)
+        composerText = ""
+        deliver(message.id, text: text)
+        return message.id
+    }
+
+    /// Try a failed or unconfirmed message again. It is the same request: the server will not run it twice.
+    public func retry(_ id: String) {
+        guard let message = state.outgoing.first(where: { $0.id == id }), deliveries[id] == nil else { return }
+        state.setDelivery(.sending, for: id)
+        deliver(id, text: message.text)
+    }
+
+    public func discard(_ id: String) {
+        deliveries[id]?.cancel(); deliveries[id] = nil
+        state.discardOutgoing(id)
+    }
+
+    private func deliver(_ id: String, text: String) {
+        deliveries[id] = Task { [weak self] in
+            await self?.runDelivery(id, text: text)
+            self?.deliveries[id] = nil
+        }
+    }
+
+    private func runDelivery(_ id: String, text: String) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            do {
+                let receipt = try await api.send(channelId: channelId, threadKey: threadKey, text: text, idempotencyKey: id)
+                state.setDelivery(.accepted(queued: receipt.disposition == .queued), for: id)
+                requestRefresh()
+                return
+            } catch let error as HarnessError where error.isUncertain {
+                // No answer is not a refusal. Ask again with the same key; a new key could start the work twice.
+                attempt += 1
+                if attempt > timing.maxUncertainRetries {
+                    state.setDelivery(.failed("Could not confirm this was delivered. Trying again is safe: it is the same request."), for: id)
+                    return
+                }
+                state.setDelivery(.uncertain, for: id)
+                try? await Task.sleep(for: timing.uncertainRetryDelay(attempt))
+            } catch let error as HarnessError {
+                state.setDelivery(.failed(error.userMessage), for: id)
+                return
+            } catch is CancellationError { return
+            } catch {
+                state.setDelivery(.failed(error.localizedDescription), for: id)
+                return
+            }
+        }
+    }
+}

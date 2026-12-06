@@ -27,6 +27,20 @@ export interface Console2Actions {
   audit(channelId: string, event: string, fields: Record<string, unknown>): void;
 }
 
+export interface CompanionSendInput { channelId: string; threadKey: string; userId: string; text: string; key: string }
+export interface CompanionReceipt { requestId: string; status: "accepted" | "duplicate"; disposition: "started" | "queued" }
+/** A refusal the companion app shows as is. Never carries message text. */
+export class CompanionRefusal extends Error {
+  readonly status: 403 | 404 | 409 | 502;
+  /** Set when Slack may have taken the message: the key must stay spent, because posting it again could duplicate it. */
+  readonly uncertain: boolean;
+  constructor(status: 403 | 404 | 409 | 502, message: string, uncertain = false) { super(message); this.status = status; this.uncertain = uncertain; }
+}
+/** Admits a message from the native companion app. The caller has already verified who is speaking. */
+export interface Console2Companion {
+  send(input: CompanionSendInput): Promise<CompanionReceipt>;
+}
+
 /**
  * Everything webConsole2 reads. It extends the original console's source with the pieces the new one needs: the durable
  * stores that are already open in this process (never opened for the console), schedules, usage and model windows.
@@ -48,6 +62,8 @@ export interface Console2Source extends ConsoleSource {
   actions?: Console2Actions;
   /** Set by the web server from `webConsole.actions`, and only with `actions` present: the operator allowed the console to act. */
   actionsEnabled?: boolean;
+  /** Present when the process can admit companion app messages; used only when `webConsole.companion.enabled`. */
+  companion?: Console2Companion;
   /** List editing uses webConsole.actions independently of factory services. */
   listsWritable?: boolean;
 }

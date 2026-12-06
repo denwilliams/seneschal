@@ -46,6 +46,7 @@ export async function buildTree(source: Console2Source, now = Date.now()): Promi
     const runtime = item.linkable ? source.runtime(item.id) : undefined;
     let nodes: TreeNode[] = [];
     let hidden = 0;
+    let front: string | undefined;
     let stateRev: number | undefined;
     const jobVersion = runtime?.jobs?.version;
     let state = channelState(item.state);
@@ -89,6 +90,11 @@ export async function buildTree(source: Console2Source, now = Date.now()): Promi
         };
         for (const node of top) settle(node);
         nodes = [{ id: "main", kind: "main", label: "main", state: nodeState("main") }, ...top];
+        // Where a message typed in the channel goes now. Named only once that conversation exists, so it can be opened.
+        try {
+          const key = await (runtime.store as { coordinatorKey?: () => Promise<string> }).coordinatorKey?.();
+          if (key && routes.some((route) => route.threadKey === key)) front = key;
+        } catch { /* optional */ }
         state = worst(state, ...nodes.map((node) => node.state));
       } catch {
         nodes = [];
@@ -97,7 +103,7 @@ export async function buildTree(source: Console2Source, now = Date.now()): Promi
     channels.push({
       id: item.id, ...(item.name ? { name: item.name } : {}), isDm: item.isDm, linkable: item.linkable, state,
       activeTasks: item.activeTasks, ...(item.lastActivity ? { lastActivity: item.lastActivity } : {}),
-      live: runtime !== undefined, ...(item.factory ? { factory: item.factory } : {}), nodes, ...(hidden > 0 ? { hiddenNodes: hidden } : {}), ...(stateRev !== undefined ? { stateRev } : {}), ...(jobVersion !== undefined ? { jobVersion } : {}),
+      live: runtime !== undefined, ...(item.factory ? { factory: item.factory } : {}), nodes, ...(front ? { front } : {}), ...(hidden > 0 ? { hiddenNodes: hidden } : {}), ...(stateRev !== undefined ? { stateRev } : {}), ...(jobVersion !== undefined ? { jobVersion } : {}),
     });
   }
   return { generatedAt: new Date(now).toISOString(), harnessName: source.config().name, ...(source.actionsEnabled || source.listsWritable ? { actions: true as const } : {}), channels };

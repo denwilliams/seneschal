@@ -5,7 +5,9 @@ import { FactoryRunError } from "./service.ts";
 export const CONSOLE_MERGE_VERIFY_ACTION = "harness_console_merge_verify";
 export const MERGE_VERIFICATION_MS = 10 * 60_000;
 export interface ConsoleMergeIdentity { userId: string; runId: string; head: string; since: number }
-export type MergeVerification = { state: "unavailable" | "unverified" | "pending" | "verified"; challenge?: string };
+/** `snapshot` names the reviewed commit and approval wait a verified Access approver was shown. Their decision must carry it back. */
+export type MergeVerification = { state: "unavailable" | "unverified" | "pending" | "verified"; challenge?: string; snapshot?: string };
+export const mergeSnapshot = (head: string, since: number): string => `${head}@${since}`;
 interface Session {
   browser: string; id: string; channelId: string; runId: string; head: string; since: number;
   challenge: string; expires: number; userId: string;
@@ -54,6 +56,24 @@ export class ConsoleMergeApprovals {
     if (session.userId || session.expires <= this.now()) return false;
     session.userId = userId;
     return true;
+  }
+  /**
+   * The same run/wait/commit-bound identity for a person the listener already verified through Cloudflare Access and the
+   * operator mapped to a Slack user. Only for an operator who turned `webConsole.companion.approveMerges` on; the caller
+   * checks that. The approver rules are applied here and again by the service at the moment of the decision.
+   *
+   * Reading the run offers the decision and says which commit and wait it is for (`snapshot`). Deciding needs that snapshot
+   * back (`confirmed`): the identity is only given for the commit and wait the person confirmed, so a confirmation left
+   * open across a new review round or a new wait cannot approve what they never saw. `stale` says that is what happened.
+   */
+  async forAccessUser(userId: string, channelId: string, runId: string, confirmed?: string): Promise<{ view: MergeVerification; identity?: ConsoleMergeIdentity; stale?: true }> {
+    if (!userId) return { view: { state: "unverified" } };
+    const run = await this.deps.run(channelId, runId);
+    if (!run || run.status !== "waiting" || run.wait.kind !== "merge" || !run.pr.reviewedHead || !this.deps.allowed(channelId, run, userId)) return { view: { state: "unverified" } };
+    const snapshot = mergeSnapshot(run.pr.reviewedHead, run.wait.since);
+    const view: MergeVerification = { state: "verified", snapshot };
+    if (confirmed !== snapshot) return { view, ...(confirmed !== undefined ? { stale: true as const } : {}) };
+    return { view, identity: { userId, runId, head: run.pr.reviewedHead, since: run.wait.since } };
   }
   async status(browser: string, channelId: string, runId: string): Promise<{ view: MergeVerification; identity?: ConsoleMergeIdentity }> {
     this.prune();

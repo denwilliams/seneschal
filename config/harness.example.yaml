@@ -70,6 +70,14 @@ dataDir: ./data
 #     enabled: true
 #     issuer: https://your-team.cloudflareaccess.com  # canonical team issuer; no trailing slash
 #     audience: YOUR_ACCESS_APPLICATION_AUD_TAG
+#   # Let a native companion client send messages. Off by default. Needs cloudflareAccess above.
+#   # Only a listed, verified Access email may send; the message is posted in Slack as the bot with
+#   # attribution to the mapped Slack user and runs as that user.
+#   # Merge and deploy approvals stay in Slack. See docs/companion-app.md.
+#   companion:
+#     enabled: false
+#     users:
+#       you@example.com: U0123ABCDEF
 #   artifacts: true      # serve channel artifact files; default false
 #   historyLimit: 100    # completed tasks kept in each /api/status response
 #   # Let the console act on factory runs: retry, skip, restart a stage, abort, answer a question, start a run, poll now.

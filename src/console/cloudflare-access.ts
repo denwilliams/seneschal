@@ -5,7 +5,8 @@ import { CloudflareAccessSchema, type CloudflareAccessConfig } from "../config/c
 export interface AccessIdentity { subject: string; email?: string }
 export interface AccessSession { identity: AccessIdentity; expiresAt: number }
 
-function assertion(req: IncomingMessage): string {
+/** The Access token a request carries. Only meaningful after `authenticate` accepted that same request. */
+export function accessAssertion(req: IncomingMessage): string {
   // A supplied assertion always wins: an invalid header must not fall back to a cookie.
   const header = req.headers["cf-access-jwt-assertion"];
   if (header !== undefined) return typeof header === "string" ? header : "";
@@ -39,7 +40,7 @@ export class CloudflareAccess {
   }
 
   async authenticate(req: IncomingMessage): Promise<AccessSession | undefined> {
-    const token = assertion(req);
+    const token = accessAssertion(req);
     if (!token || token.length > 16_384) return undefined;
     try { return await this.verify(token); } catch { return undefined; } // Never log tokens, claims or key-fetch errors.
   }

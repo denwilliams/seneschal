@@ -11,13 +11,14 @@ import { recentTimeline } from "./timeline-cache.ts";
 const ACTIVITY_KINDS = new Set(["turn.start", "turn.end", "tool", "run.start", "run.end"]);
 const APPROVAL_KINDS = new Set(["approval.requested", "approval.decided", "post"]);
 
-function taskView(task: TaskRecord, direct: boolean): TaskView {
+function taskView(task: TaskRecord, direct: boolean, actions = false): TaskView {
   return {
     id: task.id, summary: direct ? `${task.kind} task` : task.summary, kind: task.kind, status: task.status,
     ...(task.threadKey ? { threadKey: task.threadKey } : {}), startedAt: task.startedAt, updatedAt: task.updatedAt,
     ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
     ...(!direct && task.detail ? { detail: task.detail } : {}),
     // Link labels and URLs are derived from what was asked, so a direct message keeps none of them.
+    ...(actions && task.status === "blocked" ? { dismissable: true as const } : {}),
     ...(!direct && task.links?.length ? { links: task.links.map((link) => ({ url: link.url, ...(link.label ? { label: link.label } : {}) })) } : {}),
   };
 }
@@ -99,7 +100,7 @@ export async function buildTasks(source: Console2Source, channel: ChannelRecord)
     } catch { /* an unreadable run list leaves the rest of the tab intact */ }
   }
   return {
-    channelId: channel.id, jobs, active: overview.active.map((task) => taskView(task, direct)), recent: overview.recent.map((task) => taskView(task, direct)),
+    channelId: channel.id, jobs, active: overview.active.map((task) => taskView(task, direct, !!source.actions && source.actionsEnabled === true)), recent: overview.recent.map((task) => taskView(task, direct)),
     schedules, scheduleRuns, approvals, blocked, activity,
   };
 }
