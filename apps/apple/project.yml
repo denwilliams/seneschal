@@ -57,11 +57,24 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         TARGETED_DEVICE_FAMILY: "1"
+  SeneschalMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [UITests]
+    dependencies:
+      - target: SeneschalMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.mac.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: SeneschalMac
 schemes:
   SeneschalMac:
     build:
       targets: { SeneschalMac: all }
     run: { config: Debug }
+    test:
+      targets: [SeneschalMacUITests]
   SeneschalPhone:
     build:
       targets: { SeneschalPhone: all }

@@ -46,6 +46,9 @@ try {
       await page.goto(base + 'features.html#context-compaction');
       await page.locator('#context-compaction').scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(folder, `compaction-${name}.png`) });
+      await page.goto(base + 'features.html#companion-send');
+      await page.locator('#companion-send').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: resolve(folder, `companion-${name}.png`) });
       await page.goto(base + 'features.html#admin');
       await page.locator('#admin').scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(folder, `admin-${name}.png`) });

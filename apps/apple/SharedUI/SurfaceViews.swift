@@ -3,13 +3,14 @@ import SeneschalCore
 
 /// The destinations beside a project's main conversation.
 enum ProjectPane: String, CaseIterable, Identifiable {
-    case threads, context, workspace, scheduled
+    case threads, workflows, context, workspace, scheduled
     var id: String { rawValue }
     var title: String {
         switch self {
         case .threads: return "Threads"
         case .context: return "Context"
         case .workspace: return "Workspace"
+        case .workflows: return "Workflows"
         case .scheduled: return "Scheduled"
         }
     }
@@ -18,6 +19,7 @@ enum ProjectPane: String, CaseIterable, Identifiable {
         case .threads: return "list.bullet.indent"
         case .context: return "brain"
         case .workspace: return "folder"
+        case .workflows: return "point.3.connected.trianglepath.dotted"
         case .scheduled: return "clock"
         }
     }

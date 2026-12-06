@@ -41,6 +41,7 @@ public final class AppModel {
     @ObservationIgnored private var api: HarnessAPI?
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
     @ObservationIgnored private var surfaceModels: [String: ProjectSurfaces] = [:]
+    @ObservationIgnored private var workflowModels: [String: ProjectWorkflows] = [:]
     @ObservationIgnored private var attentionModels: [String: ProjectAttention] = [:]
     /// What the selected project's tree looked like when its attention was last read, so it is read again only on a change.
     @ObservationIgnored private var attentionStamp: String?
@@ -158,6 +159,8 @@ public final class AppModel {
         conversations = [:]
         surfaceModels = [:]
         attentionModels = [:]; attentionStamp = nil
+        for model in workflowModels.values { model.stop() }
+        workflowModels = [:]
         api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
         selectedProjectId = nil; openThreadKey = nil
     }
@@ -244,6 +247,7 @@ public final class AppModel {
 
     private func setSelection(_ id: String?, persist: Bool) {
         guard id != selectedProjectId else { return }
+        for model in workflowModels.values { model.stop() }
         selectedProjectId = id
         if persist { settings.set(id, for: SettingsKey.selectedProject) }
         openThreadKey = id.flatMap { settings.string(SettingsKey.openThread($0)) }
@@ -285,6 +289,15 @@ public final class AppModel {
             saveDraft: { text in settings.set(text.isEmpty ? nil : text, for: draftKey) },
             onTreeChanged: { [weak self] in self?.requestTreeRefresh() })
         conversations[id] = model
+        return model
+    }
+
+    /// The selected project's workflow index, independent of its conversation tree.
+    public var workflows: ProjectWorkflows? {
+        guard let api, let project = selectedProjectId else { return nil }
+        if let existing = workflowModels[project] { return existing }
+        let model = ProjectWorkflows(channelId: project, api: api)
+        workflowModels[project] = model
         return model
     }
 

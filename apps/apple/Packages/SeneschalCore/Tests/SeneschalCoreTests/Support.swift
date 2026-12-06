@@ -84,6 +84,8 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
     /// JSON the attention routes answer with, as the harness would. `nil` answers "unsupported".
     var workJSON: String? = #"{"active":[],"blocked":[],"jobs":[]}"#
     var workflowsJSON: String?
+    var onWorkflows: (@Sendable (String) async throws -> WorkflowsOverview)?
+    var onWorkflowRun: (@Sendable (String, String) async throws -> WorkflowRunPage)?
     var runPagesJSON: [String: String] = [:]
     private var _attentionReads: [String] = []
     var attentionReads: [String] { locked { _attentionReads } }
@@ -94,8 +96,14 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
         return try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
     func workOverview(channelId: String) async throws -> WorkOverview { try decode(WorkOverview.self, workJSON, "tasks") }
-    func workflows(channelId: String) async throws -> WorkflowsOverview { try decode(WorkflowsOverview.self, workflowsJSON, "workflows") }
-    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage { try decode(WorkflowRunPage.self, locked { runPagesJSON[runId] }, "run:\(runId)") }
+    func workflows(channelId: String) async throws -> WorkflowsOverview {
+        if let onWorkflows { return try await onWorkflows(channelId) }
+        return try decode(WorkflowsOverview.self, workflowsJSON, "workflows")
+    }
+    func workflowRun(channelId: String, runId: String) async throws -> WorkflowRunPage {
+        if let onWorkflowRun { return try await onWorkflowRun(channelId, runId) }
+        return try decode(WorkflowRunPage.self, locked { runPagesJSON[runId] }, "run:\(runId)")
+    }
 
     struct ActionCall: Equatable { var runId: String; var action: RunAction; var body: [String: String] }
     private var _actions: [ActionCall] = []

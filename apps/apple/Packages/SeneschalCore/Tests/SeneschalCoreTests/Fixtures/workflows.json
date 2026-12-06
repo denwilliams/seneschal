@@ -1,0 +1,496 @@
+{
+  "channelId": "C0SENESCHAL",
+  "availability": "available",
+  "problems": [],
+  "history": {
+    "limit": 20,
+    "mayHaveMore": true
+  },
+  "runs": [
+    {
+      "runId": "frun_native_running",
+      "repo": "example/demo",
+      "issue": 42,
+      "issueTitle": "Add a public-safe workflow browser",
+      "issueUrl": "https://github.com/example/demo/issues/42",
+      "status": "running",
+      "current": "implement",
+      "round": 0,
+      "risk": {
+        "scored": false
+      },
+      "stages": [
+        {
+          "name": "triage",
+          "kind": "agent",
+          "role": "github_triage",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "implement",
+          "kind": "agent",
+          "role": "coder",
+          "status": "in_progress",
+          "entries": 1,
+          "attempts": [
+            {
+              "entry": 1,
+              "role": "coder",
+              "status": "in_progress",
+              "summary": "Building the shared browser and tests.",
+              "startedAt": "2026-12-05T08:00:00.000Z",
+              "durationMs": 0,
+              "costUsd": 0,
+              "steps": 2,
+              "runKey": "synthetic-attempt"
+            }
+          ]
+        },
+        {
+          "name": "review",
+          "kind": "agent",
+          "role": "reviewer",
+          "status": "not_started",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "merge",
+          "kind": "gate",
+          "status": "not_started",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "deploy",
+          "kind": "agent",
+          "role": "cloudflare_deployer",
+          "status": "not_started",
+          "entries": 0,
+          "attempts": []
+        }
+      ],
+      "by": {
+        "source": "agent"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "costUsd": 0,
+      "guidance": {
+        "summary": "Running: implement. Nothing is needed from you.",
+        "elsewhere": [
+          "Ask the channel's agent (check_factory_run shows where it is) to stop it."
+        ]
+      },
+      "updatesReceived": []
+    },
+    {
+      "taskControl": {
+        "revision": 5,
+        "actions": []
+      },
+      "taskActivity": {
+        "state": "executing",
+        "summary": "A live worker attempt is executing, possibly waiting on a model or tool. Activity is not proof of progress.",
+        "lastAt": "2026-12-05T08:00:00.000Z"
+      },
+      "kind": "task",
+      "runId": "workflow_native_running",
+      "repo": "",
+      "issue": 0,
+      "title": "Research → Draft → Verify",
+      "status": "running",
+      "current": "Draft",
+      "round": 0,
+      "risk": {
+        "scored": false
+      },
+      "by": {
+        "source": "agent",
+        "threadKey": "main"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "updatesReceived": [],
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "costUsd": 0,
+      "stages": [
+        {
+          "name": "Research",
+          "kind": "agent",
+          "status": "success",
+          "taskStatus": "approved",
+          "entries": 1,
+          "attempts": [],
+          "result": {
+            "available": true,
+            "summary": "Found three primary sources."
+          }
+        },
+        {
+          "name": "Draft",
+          "kind": "agent",
+          "status": "in_progress",
+          "taskStatus": "working",
+          "entries": 2,
+          "attempts": [],
+          "result": {
+            "available": false,
+            "feedback": "Include citations."
+          }
+        },
+        {
+          "name": "Verify",
+          "kind": "agent",
+          "status": "not_started",
+          "taskStatus": "ready",
+          "entries": 0,
+          "attempts": [],
+          "result": {
+            "available": false
+          }
+        }
+      ]
+    },
+    {
+      "runId": "frun_native_waiting",
+      "repo": "example/demo",
+      "issue": 42,
+      "issueTitle": "Add a public-safe workflow browser",
+      "issueUrl": "https://github.com/example/demo/issues/42",
+      "status": "waiting",
+      "current": "merge",
+      "waiting": {
+        "kind": "merge",
+        "since": "2026-12-05T08:00:00.000Z"
+      },
+      "round": 0,
+      "risk": {
+        "scored": true,
+        "model": 3,
+        "final": 3,
+        "reason": "One contained native behavior change."
+      },
+      "stages": [
+        {
+          "name": "triage",
+          "kind": "agent",
+          "role": "github_triage",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "implement",
+          "kind": "agent",
+          "role": "coder",
+          "status": "success",
+          "entries": 1,
+          "attempts": [
+            {
+              "entry": 1,
+              "role": "coder",
+              "status": "done",
+              "summary": "Implemented shared models, native views and focused regressions.",
+              "startedAt": "2026-12-05T08:00:00.000Z",
+              "endedAt": "2026-12-05T08:00:30.000Z",
+              "durationMs": 0,
+              "costUsd": 0,
+              "steps": 2,
+              "runKey": "synthetic-attempt"
+            }
+          ]
+        },
+        {
+          "name": "review",
+          "kind": "agent",
+          "role": "reviewer",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "merge",
+          "kind": "gate",
+          "status": "not_started",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "deploy",
+          "kind": "agent",
+          "role": "cloudflare_deployer",
+          "status": "not_started",
+          "entries": 0,
+          "attempts": []
+        }
+      ],
+      "pr": {
+        "number": 43,
+        "url": "https://github.com/example/demo/pull/43",
+        "merged": false
+      },
+      "by": {
+        "source": "agent"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "costUsd": 0,
+      "guidance": {
+        "summary": "Waiting for a person to authorize the merge. Review approval is not merge authorization.",
+        "elsewhere": [
+          "Press Approve in the run's Slack post, or say approve in its thread.",
+          "Or merge the pull request yourself on GitHub: the run notices it was merged and carries on.",
+          "To decline instead, press Decline, or close the pull request.",
+          "To stop this recurring: set `factory.merge.autoMergeMaxRisk`, and make sure the branch has a required check (branch protection), which automatic merging needs."
+        ]
+      },
+      "reason": "Review passed; an authorized person must still decide the merge.",
+      "updatesReceived": []
+    },
+    {
+      "taskControl": {
+        "revision": 5,
+        "actions": []
+      },
+      "taskActivity": {
+        "state": "waiting",
+        "summary": "Waiting for the parent to review the submission or return request."
+      },
+      "kind": "task",
+      "runId": "workflow_native_waiting",
+      "repo": "",
+      "issue": 0,
+      "title": "Research → Draft → Verify",
+      "status": "waiting",
+      "current": "Draft",
+      "round": 0,
+      "risk": {
+        "scored": false
+      },
+      "by": {
+        "source": "agent",
+        "threadKey": "main"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "updatesReceived": [],
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "costUsd": 0,
+      "stages": [
+        {
+          "name": "Research",
+          "kind": "agent",
+          "status": "success",
+          "taskStatus": "approved",
+          "entries": 1,
+          "attempts": [],
+          "result": {
+            "available": true,
+            "summary": "Found three primary sources."
+          }
+        },
+        {
+          "name": "Draft",
+          "kind": "agent",
+          "status": "in_progress",
+          "taskStatus": "submitted",
+          "entries": 2,
+          "attempts": [],
+          "result": {
+            "available": true,
+            "summary": "Draft with three cited sources, awaiting parent review.",
+            "feedback": "Include citations."
+          }
+        },
+        {
+          "name": "Verify",
+          "kind": "agent",
+          "status": "not_started",
+          "taskStatus": "ready",
+          "entries": 0,
+          "attempts": [],
+          "result": {
+            "available": false
+          }
+        }
+      ]
+    },
+    {
+      "runId": "frun_native_completed",
+      "repo": "example/demo",
+      "issue": 42,
+      "issueTitle": "Add a public-safe workflow browser",
+      "issueUrl": "https://github.com/example/demo/issues/42",
+      "status": "completed",
+      "current": "merge",
+      "round": 0,
+      "risk": {
+        "scored": true,
+        "model": 3,
+        "final": 3,
+        "reason": "One contained native behavior change."
+      },
+      "stages": [
+        {
+          "name": "triage",
+          "kind": "agent",
+          "role": "github_triage",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "implement",
+          "kind": "agent",
+          "role": "coder",
+          "status": "success",
+          "entries": 1,
+          "attempts": [
+            {
+              "entry": 1,
+              "role": "coder",
+              "status": "done",
+              "summary": "Implemented shared models, native views and focused regressions.",
+              "startedAt": "2026-12-05T08:00:00.000Z",
+              "endedAt": "2026-12-05T08:00:30.000Z",
+              "durationMs": 0,
+              "costUsd": 0,
+              "steps": 2,
+              "runKey": "synthetic-attempt"
+            }
+          ]
+        },
+        {
+          "name": "review",
+          "kind": "agent",
+          "role": "reviewer",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "merge",
+          "kind": "gate",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        },
+        {
+          "name": "deploy",
+          "kind": "agent",
+          "role": "cloudflare_deployer",
+          "status": "success",
+          "entries": 0,
+          "attempts": []
+        }
+      ],
+      "pr": {
+        "number": 43,
+        "url": "https://github.com/example/demo/pull/43",
+        "merged": false
+      },
+      "by": {
+        "source": "agent"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "endedAt": "2026-12-05T08:01:00.000Z",
+      "costUsd": 0,
+      "reason": "Review passed; an authorized person must still decide the merge.",
+      "updatesReceived": []
+    },
+    {
+      "taskControl": {
+        "revision": 5,
+        "actions": []
+      },
+      "taskActivity": {
+        "state": "completed",
+        "summary": "Workflow completed after parent approval."
+      },
+      "kind": "task",
+      "runId": "workflow_native_completed",
+      "repo": "",
+      "issue": 0,
+      "title": "Research → Draft → Verify",
+      "status": "completed",
+      "current": "Verify",
+      "round": 0,
+      "risk": {
+        "scored": false
+      },
+      "by": {
+        "source": "agent",
+        "threadKey": "main"
+      },
+      "origin": "manual",
+      "updates": {
+        "trusted": 0,
+        "untrusted": 0
+      },
+      "updatesReceived": [],
+      "startedAt": "2026-12-05T08:00:00.000Z",
+      "endedAt": "2026-12-05T08:00:00.000Z",
+      "costUsd": 0,
+      "stages": [
+        {
+          "name": "Research",
+          "kind": "agent",
+          "status": "success",
+          "taskStatus": "approved",
+          "entries": 1,
+          "attempts": [],
+          "result": {
+            "available": true,
+            "summary": "Found three primary sources."
+          }
+        },
+        {
+          "name": "Draft",
+          "kind": "agent",
+          "status": "success",
+          "taskStatus": "approved",
+          "entries": 2,
+          "attempts": [],
+          "result": {
+            "available": true,
+            "summary": "Draft with three cited sources, awaiting parent review.",
+            "feedback": "Include citations."
+          }
+        },
+        {
+          "name": "Verify",
+          "kind": "agent",
+          "status": "success",
+          "taskStatus": "approved",
+          "entries": 0,
+          "attempts": [],
+          "result": {
+            "available": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,8 @@ import FluidAudio
 ///
 ///   SENESCHAL_SERVER=http://127.0.0.1:4031   connect here, without touching saved settings
 ///   SENESCHAL_APPEARANCE=dark|light
-///   SENESCHAL_OPEN_PROJECT=<id>  SENESCHAL_OPEN_THREAD=<key>  SENESCHAL_PANE=context|workspace|scheduled
+///   SENESCHAL_OPEN_PROJECT=<id>  SENESCHAL_OPEN_THREAD=<key>  SENESCHAL_PANE=workflows|context|workspace|scheduled
+///   SENESCHAL_OPEN_RUN=<run id>                open a synthetic or known run without a conversation node
 ///   SENESCHAL_SEND="text"                     send to the main conversation once connected
 ///   SENESCHAL_DICTATE_FILE=name.wav           dictate this recording (read from the app's temporary directory) into the
 ///                                             main composer instead of using the microphone; the real speech model runs.
@@ -36,7 +37,7 @@ enum DevelopmentHooks {
         return Speech.makeDictation()
     }
 
-    /// SENESCHAL_PANE=threads|context|workspace|scheduled opens that detail pane.
+    /// SENESCHAL_PANE=threads|workflows|context|workspace|scheduled opens that detail pane.
     static var initialPane: String? {
         #if DEBUG
         return env["SENESCHAL_PANE"]
@@ -61,6 +62,7 @@ enum DevelopmentHooks {
             await app.connect(to: server)
             if let project = env["SENESCHAL_OPEN_PROJECT"] { app.select(project: project) }
             if let thread = env["SENESCHAL_OPEN_THREAD"] { app.open(thread: thread) }
+            if let run = env["SENESCHAL_OPEN_RUN"] { app.workflows?.select(runId: run) }
             return
         }
         #endif

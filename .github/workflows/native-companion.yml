@@ -1,0 +1,68 @@
+name: Native companion
+on:
+  pull_request:
+    paths:
+      - 'apps/apple/**'
+      - '.github/workflows/native-companion.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-companion-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    name: Native builds, tests and synthetic workflow captures
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.0'
+      - name: Install the project generator
+        run: brew install xcodegen
+      - name: Shared Swift model and state tests
+        run: swift test
+        working-directory: apps/apple/Packages/SeneschalCore
+      - name: Generate the Xcode project
+        run: xcodegen generate
+        working-directory: apps/apple
+      - name: Build the Mac app
+        run: xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac -derivedDataPath build build
+        working-directory: apps/apple
+      - name: Build the iPhone simulator app
+        run: xcodebuild -project Seneschal.xcodeproj -scheme SeneschalPhone -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+        working-directory: apps/apple
+      - name: Start the public-safe synthetic harness
+        id: mock
+        run: |
+          node apps/apple/MockHarness/server.mjs --port 4031 --workflow-fixtures > "$RUNNER_TEMP/mock-harness.log" 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:4031/console2/api/v1/tree > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Native Mac UI regressions
+        run: xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac -derivedDataPath build -destination 'platform=macOS' -resultBundlePath build/WorkflowUITests.xcresult test
+        working-directory: apps/apple
+      - name: Export native UI attachments for inspection
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d build/WorkflowUITests.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/WorkflowUITests.xcresult --output-path build/workflow-attachments
+          fi
+        working-directory: apps/apple
+      - name: Capture actual Mac workflow windows
+        if: ${{ !cancelled() && steps.mock.outcome == 'success' }}
+        run: scripts/workflow-screenshots.sh
+        working-directory: apps/apple
+      - name: Retain native test results and synthetic screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-workflows
+          path: |
+            apps/apple/build/WorkflowUITests.xcresult
+            apps/apple/build/workflow-attachments
+            docs/screenshots/native-workflows/*.png
+          if-no-files-found: warn
