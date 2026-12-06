@@ -42,7 +42,9 @@ final class WorkflowUITests: XCTestCase {
         app = launch(project: "C0ARCHIVE")
         let unavailable = app.descendants(matching: .any)["workflowAvailability"].firstMatch
         XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(unavailable.label.contains("runtime is not open"), unavailable.debugDescription)
+        // macOS exposes StaticText through AXValue, not AXTitle/label.
+        XCTAssertEqual(unavailable.value as? String, "This project's workflow runtime is not open in the harness.")
+        capture(app, "Mac workflow runtime unavailable")
         XCTAssertFalse(app.staticTexts["emptyWorkflows"].exists)
     }
 

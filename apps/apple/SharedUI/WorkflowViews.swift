@@ -27,6 +27,7 @@ struct WorkflowBrowser: View {
                         if let page = model.overview {
                             if let message = page.availabilityMessage {
                                 Label(message, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityElement(children: .combine)
                                     .accessibilityLabel(message)
                                     .accessibilityIdentifier("workflowAvailability")
