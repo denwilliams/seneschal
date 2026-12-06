@@ -185,6 +185,9 @@ Things to know:
   a restart. A request still pending after a restart was interrupted, so it is answered `409` and
   never posted again: the person checks the conversation before resending. If the record cannot be
   read or written, nothing is sent. Records are kept for seven days.
+- The post goes through its own Slack client that sends each call once (`src/slack/companion-client.ts`).
+  The general client retries a request whose answer was lost, which would post a stored message a
+  second time before the harness heard of any failure. Other Slack calls keep their retries.
 - Only an answer from Slack itself counts as "not sent" (`502`, and the key may be used again). A
   timeout or a dropped connection says nothing about whether Slack stored the message, so the
   request stays pending: every repeat of that key, including the app's own automatic retry, is

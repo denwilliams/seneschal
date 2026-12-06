@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import pkg from "@slack/bolt";
 const { App } = pkg;
 import type { WebClient } from "@slack/web-api";
+import { companionPostClient } from "./companion-client.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
 import type { ModelRuntime, PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { DelegationTargetConfig, HarnessConfig, PermissionsConfig } from "../config/schema.ts";
@@ -964,6 +965,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
   /** Companion app requests in flight or admitted by this process, by speaker and idempotency key. A repeat gets the first answer. */
   private companionSends = new Map<string, Promise<CompanionReceipt>>();
+  /** Posts companion messages exactly once per call. See `companionPostClient`. */
+  private companionSlack?: Pick<WebClient, "chat">;
+  private companionPoster(): Pick<WebClient, "chat"> { return this.companionSlack ??= companionPostClient(this.opts.botToken); }
   private companionLedgerCache?: CompanionLedger;
   /** The same record on disk, so a repeat after a restart is still a repeat. */
   private get companionLedger(): CompanionLedger {
@@ -1015,7 +1019,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     let ts: string | undefined;
     let refusedBySlack = false;
     try {
-      const sent = await this.app.client.chat.postMessage({
+      // Sent once: the general client would repeat a post whose answer was lost.
+      const sent = await this.companionPoster().chat.postMessage({
         channel: channel.ref.id, ...(target.threadTs ? { thread_ts: target.threadTs } : {}),
         text: `:iphone: <@${input.userId}> from the companion app:\n${escapeSlack(input.text)}`,
         parse: "none", link_names: false, unfurl_links: false, unfurl_media: false,

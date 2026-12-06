@@ -8,11 +8,13 @@ import { companionTarget } from "./companion-target.ts";
 import { HarnessConfigSchema } from "../config/schema.ts";
 import { CompanionRefusal } from "../console2/source.ts";
 import { ChannelRegistry } from "../workspace/registry.ts";
+import { WebClient } from "@slack/web-api";
+import { companionPostClient } from "./companion-client.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir?: string; slackHangs?: boolean; slackLosesAnswer?: boolean } = {}) {
+function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir?: string; slackHangs?: boolean; slackLosesAnswer?: boolean; slack?: unknown } = {}) {
   const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), "slack-companion-")); dirs.push(dataDir);
   const posted: any[] = [];
   const handled: any[] = [];
@@ -23,7 +25,7 @@ function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir
     posted.push(input); return { ts: `1793520000.${String(posted.length).padStart(6, "0")}` };
   } } };
   const harness = Object.assign(Object.create(HarnessApp.prototype), {
-    opts: { dataDir }, app: { client }, registry: new ChannelRegistry(dataDir),
+    opts: { dataDir }, app: { client }, companionSlack: options.slack ?? client, registry: new ChannelRegistry(dataDir),
     config: HarnessConfigSchema.parse({ defaults: { allowUsers: options.allowUsers ?? ["U0OWNER"] }, channels: { general: {} } }),
     channelName: async () => "general", companionSends: new Map(), turnSteering: new Map(), turnQueue: new Map(),
     handle: async (_client: unknown, msg: unknown, requestId: string) => { handled.push({ msg, requestId }); },
@@ -114,6 +116,54 @@ test("a send Slack may have taken is never posted again: the key stays spent, in
   assert.equal(restarted.posted.length, 0);
   // A different key is a different message, which the person chose to send after checking.
   assert.equal((await restarted.send({ key: "k-000000000000002" })).status, "accepted");
+});
+
+/** Slack as the transport sees it: the first post is stored and its answer lost; any later request would be answered normally. */
+function lossyTransport() {
+  const posts: string[] = [];
+  const transport: typeof fetch = async (_url, init) => {
+    posts.push(String(init?.body ?? ""));
+    if (posts.length === 1) throw new TypeError("fetch failed");
+    return Response.json({ ok: true, ts: `1793520000.${String(posts.length).padStart(6, "0")}` });
+  };
+  return { posts, transport };
+}
+
+test("below the Slack client: a lost answer is one request to Slack, not a silent second post", async () => {
+  // The control shows this transport does catch a client that retries by itself, as the general one does.
+  const control = lossyTransport();
+  const retrying = new WebClient("xoxb-test", { retryConfig: { retries: 1, minTimeout: 1, maxTimeout: 1 }, fetch: control.transport });
+  const repeated = fixture({ slack: retrying });
+  assert.equal((await repeated.send()).status, "accepted");
+  assert.equal(control.posts.length, 2, "a retrying client posts twice and reports success");
+
+  const lossy = lossyTransport();
+  const f = fixture({ slack: companionPostClient("xoxb-test", { fetch: lossy.transport }) });
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409 && error.uncertain);
+  assert.equal(lossy.posts.length, 1, "one request reached Slack");
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  assert.equal(lossy.posts.length, 1, "and repeats of the key never reach Slack");
+  assert.equal(f.handled.length, 0);
+});
+
+test("below the Slack client: Slack's own refusal and a rate limit are clear answers, sent once, and free the key", async () => {
+  for (const answer of [() => Response.json({ ok: false, error: "channel_not_found" }), () => new Response("", { status: 429, headers: { "retry-after": "30" } })]) {
+    let requests = 0;
+    const f = fixture({ slack: companionPostClient("xoxb-test", { fetch: async () => { requests++; return answer(); } }) });
+    await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 502 && !error.uncertain);
+    assert.equal(requests, 1, "not waited out and tried again");
+    await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 502, "the key was not spent");
+    assert.equal(requests, 2);
+  }
+});
+
+test("below the Slack client: a server error from Slack is not a clear answer", async () => {
+  let requests = 0;
+  const f = fixture({ slack: companionPostClient("xoxb-test", { fetch: async () => { requests++; return new Response("upstream", { status: 503 }); } }) });
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409 && error.uncertain);
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  assert.equal(requests, 1);
 });
 
 test("a record that cannot be read or written sends nothing", async () => {
