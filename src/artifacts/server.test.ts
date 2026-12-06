@@ -10,7 +10,22 @@ import { ensureChannelDirs } from "../workspace/paths.ts";
 import { TaskStatusStore } from "../tasks/store.ts";
 import { ArtifactServer, artifactChannelUrl, artifactRequestPath, artifactUrl, isAllowedHost, webServerPlan } from "./server.ts";
 import { consoleOAuthFixture } from "../agent/consoleConnectorOAuth-fixture.ts";
+import type { Console2Source } from "../console2/source.ts";
 import { HarnessConfigSchema } from "../config/schema.ts";
+
+/** Synthetic Slack-public evidence keeps filesystem tests behind the real HTTP authorization gate. */
+class PublicArtifactServer extends ArtifactServer {
+  constructor(...args: ConstructorParameters<typeof ArtifactServer>) {
+    const [config, dataDir, hooks, consoleSource, oauth, statusSource, console2Source] = args;
+    const source = () => ({ baseUrl: config.baseUrl ?? "http://localhost/", dataDir,
+      config: () => ({ channels: { C123: {}, C1: {} }, webConsole: {} }),
+      channels: () => [{ id: "C123", isDm: false }, { id: "C1", isDm: false }],
+      tasks: statusSource?.tasks ?? new TaskStatusStore(dataDir), resolve: () => undefined, runtime: () => undefined,
+      channelAccess: { canRead: async (id: string) => id === "C123" || id === "C1" },
+    } as unknown as Console2Source);
+    super(config, dataDir, hooks, consoleSource, oauth, statusSource, console2Source ?? source);
+  }
+}
 
 function rawRequest(port: number, path: string, method = "GET", headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
   return new Promise((resolve, reject) => {
@@ -54,7 +69,7 @@ test("artifact server honours the path prefix in the configured public base URL"
   const dataDir = mkdtempSync(join(tmpdir(), "harness-artifacts-"));
   const paths = ensureChannelDirs(dataDir, "C123");
   writeFileSync(join(paths.artifacts, "report.txt"), "visible");
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test/static" }, dataDir);
+  const server = new PublicArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test/static" }, dataDir);
   try {
     await server.start();
     const port = (server.address() as { port: number }).port;
@@ -73,7 +88,7 @@ test("artifact server resists a double root swap after pinning its root descript
   mkdirSync(outside);
   writeFileSync(join(paths.artifacts, "report.txt"), "safe data");
   writeFileSync(join(outside, "report.txt"), "private data");
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" },
     dataDir,
     { afterRootOpen: () => {
@@ -110,7 +125,7 @@ test("artifact server refuses an intermediate symlink to a private directory", a
   mkdirSync(outside);
   writeFileSync(join(outside, "report.txt"), "private data");
   symlinkSync(outside, nested);
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" },
     dataDir,
   );
@@ -133,7 +148,7 @@ test("artifact server terminates its helper when a browser aborts a large respon
   let helper: ChildProcess | undefined;
   let helperReady!: () => void;
   const spawned = new Promise<void>((resolve) => { helperReady = resolve; });
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" },
     dataDir,
     { onHelperSpawn: (child) => { helper = child; helperReady(); } },
@@ -169,7 +184,7 @@ test("artifact server terminates its helper when a client aborts before FIFO met
   let helper: ChildProcess | undefined;
   let helperReady!: () => void;
   const spawned = new Promise<void>((resolve) => { helperReady = resolve; });
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" },
     dataDir,
     { onHelperSpawn: (child) => { helper = child; helperReady(); } },
@@ -204,7 +219,7 @@ test("artifact server serves only regular files in the requesting channel artifa
   writeFileSync(join(dataDir, "outside.txt"), "outside");
   symlinkSync(join(dataDir, "outside.txt"), join(paths.artifacts, "leak.txt"));
 
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" }, dataDir);
+  const server = new PublicArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://files.example.test" }, dataDir);
   try {
     await server.start();
     const address = server.address() as { port: number };
@@ -246,7 +261,7 @@ test("the one web server answers /health and /api/status with the task status JS
   const tasks = new TaskStatusStore(dataDir);
   for (let i = 0; i < 3; i++) tasks.update(tasks.start({ channelId: "C1", channelName: "eng", summary: `done ${i}`, kind: "code" }).id, "closed_successfully");
   tasks.start({ channelId: "C1", channelName: "eng", summary: "working", kind: "code", links: [{ url: "https://github.com/acme/widget/pull/7" }] });
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test", artifacts: false, historyLimit: 2 },
     dataDir, {}, undefined, undefined,
     { tasks, channels: () => [{ id: "C1", name: "eng", isDm: false, firstSeen: "a", lastSeen: "b" }], configuredChannels: () => ["#ops"] },
@@ -270,7 +285,7 @@ test("the one web server answers /health and /api/status with the task status JS
     assert.equal(body.history.length, 2);
     assert.equal(body.active.length, 1);
     assert.equal(body.active[0].links[0].label, "PR acme/widget#7");
-    assert.deepEqual(body.channels.map((channel: { id: string; state: string }) => [channel.id, channel.state]), [["C1", "active"], ["#ops", "idle"]]);
+    assert.deepEqual(body.channels.map((channel: { id: string; state: string }) => [channel.id, channel.state]), [["C1", "active"]]);
     const eng = body.channels[0];
     assert.deepEqual(Object.keys(eng).sort(), ["active", "firstSeen", "history", "id", "isDm", "lastSeen", "name", "state"]);
     assert.equal(eng.history.length, 2);
@@ -282,7 +297,7 @@ test("the one web server answers /health and /api/status with the task status JS
 
 test("/health and /api/status are also served below a baseUrl path prefix", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "harness-web-"));
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test/harness", artifacts: false },
     dataDir, {}, undefined, undefined,
     { tasks: new TaskStatusStore(dataDir), channels: () => [], configuredChannels: () => [] },
@@ -302,7 +317,7 @@ test("/health and /api/status are also served below a baseUrl path prefix", asyn
 
 test("a disabled web server does not listen, so it serves no /health or /api/status", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "harness-web-"));
-  const server = new ArtifactServer(
+  const server = new PublicArtifactServer(
     { enabled: false, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test" },
     dataDir, {}, undefined, undefined,
     { tasks: new TaskStatusStore(dataDir), channels: () => [], configuredChannels: () => [] },
@@ -320,7 +335,7 @@ test("artifact downloads are absent when artifacts are off, while /health still 
   const dataDir = mkdtempSync(join(tmpdir(), "harness-web-"));
   const paths = ensureChannelDirs(dataDir, "C123");
   writeFileSync(join(paths.artifacts, "report.txt"), "visible");
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test", artifacts: false }, dataDir);
+  const server = new PublicArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test", artifacts: false }, dataDir);
   try {
     await server.start();
     const port = (server.address() as { port: number }).port;
@@ -358,11 +373,11 @@ test("every route refuses an unrecognised Host with 421, a DNS-rebinding defence
   const paths = ensureChannelDirs(dataDir, "C123");
   writeFileSync(join(paths.artifacts, "report.txt"), "visible");
   const status = { tasks: new TaskStatusStore(dataDir), channels: () => [], configuredChannels: () => [] };
-  const prefixed = new ArtifactServer(
+  const prefixed = new PublicArtifactServer(
     { enabled: true, console: true, artifacts: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.org/harness" },
     dataDir, {}, undefined, f.manager, status,
   );
-  const bare = new ArtifactServer({ enabled: true, console: true, artifacts: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test" }, dataDir, {}, undefined, undefined, status);
+  const bare = new PublicArtifactServer({ enabled: true, console: true, artifacts: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test" }, dataDir, {}, undefined, undefined, status);
   try {
     await prefixed.start();
     await bare.start();
@@ -394,7 +409,7 @@ test("every route refuses an unrecognised Host with 421, a DNS-rebinding defence
 
 test("a request with no Host header is refused", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "harness-web-"));
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test", artifacts: false }, dataDir);
+  const server = new PublicArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test", artifacts: false }, dataDir);
   try {
     await server.start();
     const port = (server.address() as { port: number }).port;
@@ -416,7 +431,7 @@ test("artifact files always carry the sandbox CSP, so their scripts cannot read 
   const dataDir = mkdtempSync(join(tmpdir(), "harness-web-"));
   const paths = ensureChannelDirs(dataDir, "C123");
   writeFileSync(join(paths.artifacts, "page.html"), "<script>fetch('/api/status')</script>");
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test" }, dataDir);
+  const server = new PublicArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "https://console.example.test" }, dataDir);
   try {
     await server.start();
     const port = (server.address() as { port: number }).port;

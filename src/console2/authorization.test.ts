@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { ChannelActivityLog } from "../agent/activity.ts";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { ArtifactServer } from "../artifacts/server.ts";
+import { EventHub } from "./events.ts";
+import { authorizedSource, MEMBERSHIP_TTL_MS, SlackChannelAccess, type MembershipSlack } from "./authorization.ts";
+import { CompanionRefusal } from "./source.ts";
+import { fixture, roots, SECRET } from "./fixture.ts";
+
+const keys = await generateKeyPair("RS256");
+const jwk = { ...await exportJWK(keys.publicKey), kid: "membership", alg: "RS256" };
+const access = { enabled: true, issuer: "https://synthetic.cloudflareaccess.com", audience: "membership-test" };
+const jwt = (email: string) => new SignJWT({ email }).setProtectedHeader({ alg: "RS256", kid: "membership" }).setSubject(email)
+  .setIssuer(access.issuer).setAudience(access.audience).setIssuedAt().setExpirationTime("5m").sign(keys.privateKey);
+after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
+function evidence() {
+  let now = 0, member = true, failed = false, unknown = false, wrongWorkspace = false;
+  const calls: string[] = [];
+  const slack: MembershipSlack = {
+    auth: { test: async () => { if (failed) throw new Error("missing_scope secret-private-name"); return { ok: true, team_id: "TTEST" }; } },
+    users: { info: async ({ user }) => ({ ok: true, user: { id: user, team_id: wrongWorkspace ? "TOTHER" : "TTEST" } }) },
+    conversations: {
+      info: async ({ channel }) => ({ ok: true, channel: { id: channel, ...(unknown ? {} : { is_private: channel !== "CPUBLIC1" }), context_team_id: "TTEST" } }),
+      members: async ({ channel, cursor }) => {
+        calls.push(`${channel}:${cursor ?? "first"}`);
+        return cursor ? { ok: true, members: member ? ["UMEMBER"] : [] } : { ok: true, members: ["UBOT"], response_metadata: { next_cursor: "page2" } };
+      },
+    },
+  };
+  const policy = new SlackChannelAccess(slack, () => now);
+  return { policy, slack, calls, expire: () => { now += MEMBERSHIP_TTL_MS; }, revoke: () => { member = false; }, fail: () => { failed = true; }, unknown: () => { unknown = true; }, wrongWorkspace: () => { wrongWorkspace = true; } };
+}
+
+async function boot() {
+  const f = fixture({ factory: true });
+  const e = evidence();
+  const privateChannel = f.source.channels()[0]!;
+  const runtime = f.source.runtime(f.channelId);
+  const resolved = f.source.resolve(privateChannel)!;
+  const config = { name: "Synthetic", channels: { [f.channelId]: {}, CPUBLIC1: {}, CUNKNOWN1: {}, unverifiedName: {} }, webConsole: {
+    companion: { enabled: true, users: { "member@example.test": "UMEMBER", "outsider@example.test": "UOUTSIDE" } }, actions: false,
+  } };
+  f.source.config = () => config as never;
+  f.source.channelAccess = e.policy;
+  f.source.channels = () => [privateChannel, { ...privateChannel, id: "CPUBLIC1", name: "public" }];
+  f.source.runtime = id => id === f.channelId ? runtime : undefined;
+  f.source.resolve = channel => ({ ...resolved, ref: { ...resolved.ref, id: channel.id }, ...(channel.id === f.channelId ? {} : { description: "Public", factory: undefined }) });
+  // Unknown privacy must never become public merely because its ID is configured.
+  const canRead = e.policy.canRead.bind(e.policy);
+  e.policy.canRead = (id, user) => id === "CUNKNOWN1" ? Promise.resolve(false) : canRead(id, user);
+  f.source.tasks.start({ channelId: f.channelId, channelName: "public", summary: SECRET, kind: "code" });
+  new ChannelActivityLog(join(f.dataDir, "channels", f.channelId), f.channelId).record({ key: "synthetic-private", kind: "message", title: SECRET, text: SECRET });
+  let sends = 0;
+  f.source.companion = { send: async () => { sends++; throw new CompanionRefusal(403, "Channel allowUsers refused."); } };
+  const artifacts = join(f.dataDir, "channels", f.channelId, "workspace", "artifacts");
+  mkdirSync(artifacts, { recursive: true }); writeFileSync(join(artifacts, "secret.txt"), SECRET);
+  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "http://console.test/", console: true, artifacts: true,
+    actions: false, cloudflareAccess: access, mcp: { enabled: true, bearerToken: "synthetic-mcp" } }, f.dataDir,
+    { accessFetch: async () => Response.json({ keys: [jwk] }) }, undefined, undefined,
+    { tasks: f.source.tasks, channels: f.source.channels, configuredChannels: () => Object.keys(config.channels) }, () => f.source);
+  await server.start();
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const get = async (path: string, email?: string, options: RequestInit = {}) => fetch(url + path, { ...options, headers: {
+    host: "console.test", ...(email ? { "cf-access-jwt-assertion": await jwt(email) } : {}), ...options.headers,
+  } });
+  return { f, e, server, get, config, sends: () => sends };
+}
+
+const root = "/console2/api/v1";
+test("actual HTTP handlers filter private names, snippets, workflow/progress metadata, counts and guessed IDs per verified viewer", async () => {
+  const b = await boot();
+  try {
+    for (const email of ["outsider@example.test", "unmapped@example.test"]) {
+      for (const path of [`${root}/tree`, `${root}/activity`, "/api/status"]) {
+        const response = await b.get(path, email); assert.equal(response.status, 200);
+        const text = await response.text(); assert.ok(!text.includes(SECRET)); assert.ok(!text.includes(b.f.channelId)); assert.ok(!text.includes("unverifiedName"));
+        assert.ok(text.includes("CPUBLIC1"));
+        if (path.endsWith("/tree")) assert.equal(JSON.parse(text).channels[0].activeTasks, 0, "stale task channel names cannot leak private counts");
+      }
+      for (const suffix of ["", "/session", "/tasks", "/tools", "/extend", "/memory", "/state", "/lists", "/artifacts", "/workspace", "/database", "/timeline", "/factory", "/workflows", "/workflows/frun_wait", "/threads/main"]) {
+        const response = await b.get(`${root}/channels/${b.f.channelId}${suffix}`, email);
+        assert.equal(response.status, 404, suffix); assert.deepEqual(await response.json(), { error: "Not found" });
+      }
+      for (const path of [`${root}/channels/${b.f.channelId}/threads/main/messages`, `${root}/channels/${b.f.channelId}/factory/poll`, `${root}/channels/${b.f.channelId}/lists`, `${root}/channels/${b.f.channelId}/threads/main/title`]) {
+        const response = await b.get(path, email, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+        assert.equal(response.status, 404, path);
+      }
+      assert.equal((await b.get(`/channels/${b.f.channelId}/artifacts/secret.txt`, email)).status, 404);
+      assert.equal((await b.get(`${root}/events?channel=${b.f.channelId}`, email)).status, 404);
+      assert.equal((await b.get(`${root}/config`, email)).status, 403);
+      assert.equal((await b.get(`${root}/secrets`, email)).status, 403);
+    }
+    assert.equal((await b.get(`${root}/tree`)).status, 401);
+    assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, undefined, { headers: { "cf-access-authenticated-user-email": "member@example.test", "x-slack-user-id": "UMEMBER" } })).status, 401);
+    assert.equal((await b.get(`${root}/channels/CGUESSED`, "member@example.test")).status, 404);
+    assert.equal((await b.get(`${root}/channels/CUNKNOWN1`, "member@example.test")).status, 404);
+    const member = await b.get(`${root}/channels/${b.f.channelId}/workflows`, "member@example.test");
+    assert.equal(member.status, 200); assert.ok((await member.text()).includes(SECRET));
+    assert.equal(await (await b.get(`/channels/${b.f.channelId}/artifacts/secret.txt`, "member@example.test")).text(), SECRET);
+    // Both the mapping and human membership are necessary, and allowUsers remains an independent refusal.
+    const send = (email: string) => b.get(`${root}/channels/${b.f.channelId}/threads/main/messages`, email, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": "synthetic-request-0001" }, body: JSON.stringify({ text: "hello" }) });
+    assert.equal((await send("outsider@example.test")).status, 404); assert.equal(b.sends(), 0);
+    assert.equal((await send("member@example.test")).status, 403); assert.equal(b.sends(), 1);
+    const action = await b.get(`${root}/channels/${b.f.channelId}/factory/poll`, "member@example.test", { method: "POST" });
+    assert.equal(action.status, 403, "actions flag is not bypassed by membership");
+    assert.ok(b.e.calls.some(call => call.endsWith(":page2")), "membership pagination reached the second page");
+    b.e.revoke(); b.e.expire();
+    assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 404);
+    assert.equal((await b.get(`/channels/${b.f.channelId}/artifacts/secret.txt`, "member@example.test")).status, 404);
+  } finally { await b.server.stop(); }
+});
+
+test("bounded evidence fails closed for missing scopes, unknown privacy, wrong workspace, expiry, pagination loops and configuration changes", async () => {
+  for (const failure of ["fail", "unknown", "wrongWorkspace"] as const) {
+    const e = evidence(); e[failure](); assert.equal(await e.policy.canRead("CPRIVATE", "UMEMBER"), false);
+  }
+  const e = evidence();
+  assert.equal(await e.policy.canRead("CPUBLIC1"), true);
+  assert.equal(await e.policy.canRead("CPRIVATE"), false);
+  assert.equal(await e.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  assert.equal(await e.policy.canRead("CPRIVATE", "UOUTSIDE"), false);
+  e.revoke(); assert.equal(await e.policy.canRead("CPRIVATE", "UMEMBER"), true, "only within documented evidence lifetime");
+  e.expire(); assert.equal(await e.policy.canRead("CPRIVATE", "UMEMBER"), false);
+  const changed = evidence(); changed.policy.configuration("first");
+  assert.equal(await changed.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  changed.revoke(); changed.policy.configuration("second");
+  assert.equal(await changed.policy.canRead("CPRIVATE", "UMEMBER"), false);
+  const outage = evidence(); assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  outage.fail(); outage.expire(); assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), false);
+  const loop = evidence(); loop.slack.conversations.members = async () => ({ ok: true, members: [], response_metadata: { next_cursor: "repeat" } });
+  assert.equal(await loop.policy.canRead("CPRIVATE", "UMEMBER"), false);
+});
+
+test("HTTP global SSE sees only viewer-visible changes; channel streams revoke and reconnect without leaking private deltas", async () => {
+  const b = await boot();
+  const streams: AbortController[] = [];
+  try {
+    const open = async (email: string, suffix = "") => {
+      const controller = new AbortController(); streams.push(controller);
+      const response = await b.get(`${root}/events${suffix}`, email, { signal: controller.signal });
+      assert.equal(response.status, 200);
+      const reader = response.body!.getReader(); await reader.read();
+      return { reader, controller };
+    };
+    const outsider = await open("outsider@example.test");
+    const globalMember = await open("member@example.test");
+    const member = await open("member@example.test", `?channel=${b.f.channelId}&thread=main`);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    // Private deltas go only to the already verified member's per-channel stream.
+    await b.f.stream.emit([{ type: "message_start", message: { role: "assistant", content: [] } }, { type: "message_update", changes: [{ type: "text_delta", delta: SECRET }] }]);
+    const data = await member.reader.read(); assert.ok(new TextDecoder().decode(data.value).includes(SECRET));
+    b.e.revoke(); b.e.expire();
+    const change = await globalMember.reader.read();
+    assert.match(new TextDecoder().decode(change.value), /"type":"tree"/);
+    const updatedTree = await (await b.get(`${root}/tree`, "member@example.test")).text();
+    assert.ok(!updatedTree.includes(b.f.channelId));
+    await b.f.stream.emit([{ type: "message_update", changes: [{ type: "text_delta", delta: "AFTER-REVOCATION" }] }]);
+    const end = await member.reader.read();
+    if (!end.done) {
+      assert.ok(!new TextDecoder().decode(end.value).includes("AFTER-REVOCATION"));
+      assert.equal((await member.reader.read()).done, true);
+    }
+    assert.equal((await b.get(`${root}/events?channel=${b.f.channelId}`, "member@example.test")).status, 404);
+    // A private-only state mutation must not generate even an invalidation event for outsiders.
+    b.f.state.rev++;
+    await new Promise(resolve => setTimeout(resolve, 2100));
+    const pending = outsider.reader.read();
+    const first = await Promise.race([pending.then(result => ({ result })), new Promise<"quiet"> (resolve => setTimeout(() => resolve("quiet"), 100))]);
+    assert.equal(first, "quiet");
+    outsider.controller.abort(); await pending.catch(() => {});
+  } finally { for (const stream of streams) stream.abort(); await b.server.stop(); }
+});
+
+test("HTTP reads and stream reconnects fail closed during Slack outages, unknown privacy and mapping reloads", async () => {
+  for (const failure of ["fail", "unknown", "wrongWorkspace"] as const) {
+    const b = await boot();
+    try {
+      assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 200);
+      b.e[failure](); b.e.expire();
+      for (const path of [`${root}/channels/${b.f.channelId}`, `${root}/events?channel=${b.f.channelId}`, `/channels/${b.f.channelId}/artifacts/secret.txt`]) {
+        const denied = await b.get(path, "member@example.test"); assert.equal(denied.status, 404); assert.ok(!(await denied.text()).includes(SECRET));
+      }
+      const tree = await (await b.get(`${root}/tree`, "member@example.test")).text(); assert.ok(!tree.includes(b.f.channelId));
+    } finally { await b.server.stop(); }
+  }
+  const b = await boot();
+  try {
+    assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 200);
+    b.config.webConsole.companion.users["member@example.test"] = "UOUTSIDE";
+    Object.assign(b.config.webConsole, { operatorEmails: ["member@example.test"] });
+    assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 404, "explicit administration is not private read access");
+    const rpc = async (name: string, arguments_: object) => {
+      const response = await b.get("/mcp", "member@example.test", { method: "POST", headers: { authorization: "Bearer synthetic-mcp", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: arguments_ } }) });
+      assert.equal(response.status, 200); return response.text();
+    };
+    const factories = await rpc("list_factories", {}); assert.ok(!factories.includes(b.f.channelId)); assert.ok(!factories.includes(SECRET));
+    const task = await rpc("get_task", { task_id: `${b.f.channelId}:frun_wait` }); assert.ok(!task.includes(SECRET));
+  } finally { await b.server.stop(); }
+});
+
+test("an in-flight HTTP read cannot publish a private snapshot after identity configuration changes", async () => {
+  const b = await boot();
+  let release = () => {};
+  try {
+    let entered = () => {};
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    const store = b.f.source.runtime(b.f.channelId)!.store;
+    const original = store.consoleTranscript.bind(store);
+    store.consoleTranscript = async key => { entered(); await paused; return original(key); };
+    const request = b.get(`${root}/channels/${b.f.channelId}/threads/main`, "member@example.test");
+    await started;
+    b.config.webConsole.companion.users["member@example.test"] = "UOUTSIDE";
+    release();
+    const response = await request;
+    assert.equal(response.status, 404); assert.deepEqual(await response.json(), { error: "Not found" });
+  } finally { release(); await b.server.stop(); }
+});
+
+test("missing verifier and DM channels have no HTTP visibility; config-only names do not grant access", async () => {
+  const f = fixture({ dm: true });
+  assert.equal((await authorizedSource(f.source, { subject: "member", email: "member@example.test" })).channels().length, 0);
+  delete f.source.channelAccess;
+  assert.equal((await authorizedSource(f.source)).channels().length, 0);
+});

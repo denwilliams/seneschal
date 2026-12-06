@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, sep } from "node:path";
 import { REPO_ROOT } from "../config/load.ts";
 import { logger } from "../util/log.ts";
+import { authorizedSource, isConsoleOperator } from "./authorization.ts";
 import { mergeBrowser } from "./merge-verification.ts";
 import { companionCapabilities, handleCompanionMessage, handleCompanionSession, mergeApprover } from "./companion.ts";
 import { handleConfigAdmin } from "./admin.ts";
@@ -149,7 +150,9 @@ export function appCacheControl(file: string): string {
   return "no-cache";
 }
 
+const responseAuthorization = new WeakMap<ServerResponse, () => boolean>();
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (responseAuthorization.get(res)?.() === false) { status = 404; body = { error: "Not found" }; }
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
 }
@@ -222,6 +225,7 @@ export interface Console2Context {
   onClose: (callback: () => void) => void;
   /** Held by the server for its life, so limits and double clicks count across requests. Absent in a test that does not act. */
   actions?: { limiter: ActionLimiter; inflight: Set<string> };
+  streamSource?: () => Promise<Console2Source>;
 }
 
 /**
@@ -230,9 +234,24 @@ export interface Console2Context {
  */
 export async function handleConsole2(route: Console2Route, req: IncomingMessage, res: ServerResponse, ctx: Console2Context, query: URLSearchParams): Promise<void> {
   try {
+    if (route.page === "admin" || route.page === "secrets") {
+      if (!isConsoleOperator(ctx.source, ctx.identity)) return sendJson(res, 403, { error: "Operator capability required. Configure webConsole.operatorEmails with verified Access accounts; console access alone is not administration." });
+    } else if (route.page !== "app" && route.page !== "identity" && route.page !== "capabilities" && route.page !== "companion-session") {
+      const original = ctx.source;
+      ctx = { ...ctx, streamSource: () => authorizedSource(original, ctx.identity) };
+      const source = await authorizedSource(original, ctx.identity);
+      const channelId = route.page === "action" ? route.target.channelId : "channelId" in route ? route.channelId : undefined;
+      if (channelId && !findChannel(source, channelId)) return sendJson(res, 404, { error: "Not found" });
+      ctx = { ...ctx, source };
+      responseAuthorization.set(res, source.authorizationValid!);
+      // Slow reads/streams are not indefinite authorization. Reconnects must verify afresh.
+      const deadline = setTimeout(() => res.destroy(), Math.max(1, source.authorizationExpiresAt! - Date.now()));
+      deadline.unref();
+      res.once("close", () => clearTimeout(deadline));
+    }
     await respond(route, req, res, ctx, query);
   } catch (error) {
-    logger.warn(`console2 ${route.page}: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(`console2 ${route.page}: request failed`); // Upstream errors may contain private metadata.
     if (!res.headersSent) sendJson(res, 500, { error: "The console could not read that. See the harness log." });
     else res.destroy();
   }
@@ -266,7 +285,7 @@ async function respond(route: Console2Route, req: IncomingMessage, res: ServerRe
     if (req.method === "HEAD") { res.writeHead(200, { "content-type": "text/event-stream" }); return void res.end(); }
     // Refuse before taking a slot: an unknown channel can never produce a live feed, and slots are scarce.
     if (route.channelId && !findChannel(source, route.channelId)) return sendJson(res, 404, { error: "That channel is not known to this harness." });
-    await ctx.hub.connect(res, { ...(route.channelId ? { channelId: route.channelId } : {}), ...(route.threadKey ? { threadKey: route.threadKey } : {}) }, ctx.onClose);
+    await ctx.hub.connect(res, { ...(route.channelId ? { channelId: route.channelId } : {}), ...(route.threadKey ? { threadKey: route.threadKey } : {}) }, ctx.onClose, ctx.streamSource);
     return;
   }
   const channel = findChannel(source, route.channelId);

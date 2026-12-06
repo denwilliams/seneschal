@@ -37,7 +37,7 @@ public final class ConversationModel {
     public private(set) var connection: ConnectionStatus = .idle
     public private(set) var loadError: HarnessError?
     public private(set) var isLoadingOlder = false
-    /// What is typed and not sent. Persisted per conversation.
+    /// What is typed and not sent. Memory-only per conversation, discarded with authorization/session loss.
     public var composerText: String {
         didSet { if composerText != oldValue { saveDraft(composerText) } }
     }
@@ -68,7 +68,7 @@ public final class ConversationModel {
 
     /// Follow the conversation: open the live stream and keep it open. Idempotent.
     public func start() {
-        guard streamTask == nil else { return }
+        guard !invalidated, streamTask == nil else { return }
         connection = .connecting
         streamTask = Task { [weak self] in await self?.follow() }
     }
@@ -79,6 +79,16 @@ public final class ConversationModel {
         connection = .idle
         // The preview is only meaningful while the stream is attached.
         state.connectionReset()
+    }
+
+    @ObservationIgnored private var invalidated = false
+    public func invalidate() {
+        invalidated = true
+        stop()
+        for task in deliveries.values { task.cancel() }
+        deliveries = [:]
+        state = ConversationState()
+        composerText = ""; loadError = nil
     }
 
     private func follow() async {
@@ -95,7 +105,8 @@ public final class ConversationModel {
             } catch { failure = error.localizedDescription }
             if Task.isCancelled { return }
             // Whatever was streaming when the connection dropped is unknowable from here. History decides.
-            state.connectionReset()
+            state = ConversationState()
+            onTreeChanged()
             connection = .reconnecting(failure)
             attempt += 1
             try? await Task.sleep(for: timing.reconnectDelay(attempt))
@@ -137,9 +148,10 @@ public final class ConversationModel {
     }
 
     public func refresh() async {
+        guard !invalidated else { return }
         do {
             let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
-            if Task.isCancelled { return }
+            if Task.isCancelled || invalidated { return }
             state.applyNewest(page)
             loadError = nil
         } catch let error as HarnessError { loadError = error
@@ -148,6 +160,7 @@ public final class ConversationModel {
     }
 
     public func loadOlder() async {
+        guard !invalidated else { return }
         guard let cursor = state.olderCursor, !isLoadingOlder else { return }
         isLoadingOlder = true
         defer { isLoadingOlder = false }
@@ -162,6 +175,7 @@ public final class ConversationModel {
     /// Send what is in the composer to this conversation. Returns the request's id, or nil when there was nothing to send.
     @discardableResult
     public func send() -> String? {
+        guard !invalidated else { return nil }
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let message = OutgoingMessage(id: UUID().uuidString.lowercased(), text: text, createdAt: now())
@@ -173,6 +187,7 @@ public final class ConversationModel {
 
     /// Try a failed or unconfirmed message again. It is the same request: the server will not run it twice.
     public func retry(_ id: String) {
+        guard !invalidated else { return }
         guard let message = state.outgoing.first(where: { $0.id == id }), deliveries[id] == nil else { return }
         state.setDelivery(.sending, for: id)
         deliver(id, text: message.text)

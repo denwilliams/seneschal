@@ -1,3 +1,4 @@
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,13 @@ import type { Console2Actions, Console2Source } from "./source.ts";
  * subagent run, a blocked dream fork and a live event stream, and a real `ArtifactServer` serving it. The sentinel
  * words appear in every place a leak could come from, so a test can assert they never reach a direct-message response.
  */
+const operatorAccess = { enabled: true, issuer: "https://fixture.cloudflareaccess.com", audience: "fixture-operator" };
+const operatorKey = await generateKeyPair("RS256");
+const operatorJwk = { ...await exportJWK(operatorKey.publicKey), kid: "fixture", alg: "RS256" };
+export const operatorToken = await new SignJWT({ email: "operator@example.test" }).setProtectedHeader({ alg: "RS256", kid: "fixture" })
+  .setIssuer(operatorAccess.issuer).setAudience(operatorAccess.audience).setSubject("fixture-operator").setIssuedAt().setExpirationTime("1h").sign(operatorKey.privateKey);
+export const operatorFetch: typeof fetch = (input, init = {}) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), "cf-access-jwt-assertion": operatorToken } });
+
 export const SECRET = "SECRET-WORDS-IN-A-DM";
 export const baseUrl = "http://console.test/";
 export const roots: string[] = [];
@@ -55,7 +63,7 @@ export function viewFor(secret: string) {
   };
 }
 
-export function fixture(opts: { dm?: boolean; live?: boolean; maxClients?: number; port?: number; factory?: boolean; actions?: Console2Actions | false } = {}) {
+export function fixture(opts: { operator?: boolean; dm?: boolean; live?: boolean; maxClients?: number; port?: number; factory?: boolean; actions?: Console2Actions | false } = {}) {
   clearTimelineCache();
   const dataDir = mkdtempSync(join(tmpdir(), "console2-"));
   roots.push(dataDir);
@@ -239,7 +247,8 @@ export function fixture(opts: { dm?: boolean; live?: boolean; maxClients?: numbe
   } as unknown as ResolvedChannel;
   const source: Console2Source = {
     baseUrl, dataDir, tasks, schedules, usage,
-    config: () => ({ name: "Harness", channels: {}, webConsole: {} }) as never,
+    channelAccess: { canRead: async id => id === channelId && !opts.dm },
+    config: () => ({ name: "Harness", channels: {}, webConsole: { ...(opts.operator ? { operatorEmails: ["operator@example.test"] } : {}) } }) as never,
     channels: () => [{ id: channelId, name: opts.dm ? undefined : "general", isDm: opts.dm === true, firstSeen: "", lastSeen: "2026-01-01T00:00:00.000Z" } as never],
     resolve: () => resolved,
     runtime: () => (opts.live === false ? undefined : ({ store, channel: resolved, jobs: { version: 7 } } as never)),
@@ -248,7 +257,7 @@ export function fixture(opts: { dm?: boolean; live?: boolean; maxClients?: numbe
     ...(opts.factory ? { github: (async () => []) as never } : {}),
     ...(opts.actions ? { actions: opts.actions } : {}),
   };
-  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: opts.port ?? 0, baseUrl, console: true, artifacts: false, ...(opts.actions ? { actions: true } : {}) }, dataDir, {}, undefined, undefined, undefined, () => source);
+  const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: opts.port ?? 0, baseUrl, console: true, artifacts: false, ...(opts.actions ? { actions: true } : {}), ...(opts.operator ? { cloudflareAccess: operatorAccess } : {}) }, dataDir, { accessFetch: async () => Response.json({ keys: [operatorJwk] }) }, undefined, undefined, undefined, () => source);
   return { server, source, channelId, get stream() { return current; }, dataDir, state };
 }
 

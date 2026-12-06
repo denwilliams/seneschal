@@ -182,6 +182,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   const deciding = !!target.runId && (target.action === "approve" || target.action === "decline");
   const slackVerified = deciding ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId!))?.identity : undefined;
   const access = deciding && !slackVerified && ctx.accessApprover ? await source.actions.mergeApprovals?.forAccessUser(ctx.accessApprover, channel.id, target.runId!, body.snapshot) : undefined;
+  if (!findChannel(source, target.channelId)) return reply(res, 404, { error: "Not found" });
   const accessVerified = access?.identity;
   const identity = slackVerified ?? accessVerified;
   if (deciding && !identity && access?.view.state === "verified") {
@@ -208,7 +209,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
       const mine = (task: { channelId: string; channelName?: string }) => task.channelId === channel.id || (channel.name !== undefined && task.channelName === channel.name);
       // `waiting` is work with something still running behind it, not work parked on a person, so it is not dismissed here.
       const parked = (task: { status: string }) => task.status === "blocked";
-      const all = source.tasks.all();
+      const all = source.tasks.all().filter(task => !source.visibleChannel || source.visibleChannel(task.channelId));
       const record = all.find((task) => task.id === recordId && mine(task));
       if (!record) { audit("refused", { reason: "unknown task" }); return reply(res, 404, { error: "No such task in this channel." }); }
       if (!parked(record)) { audit("refused", { reason: `task is ${record.status}` }); return reply(res, 409, { error: "That task is no longer waiting on anyone, so there is nothing to dismiss." }); }

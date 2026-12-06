@@ -257,13 +257,14 @@ test("an action in a direct message channel shows structure only: a refusal is a
   try {
     b.s.control.refuse = `Run frun_failed ended failed (boom ${SECRET}).`;
     const refused = await b.post(`/console2/api/v1/channels/${b.f.channelId}/workflows/frun_failed/actions/retry`);
-    assert.equal(refused.status, 409);
+    assert.equal(refused.status, 404);
     assert.ok(!refused.text.includes(SECRET) && !refused.text.includes("boom"));
     assert.ok(b.s.audits.every((a) => !JSON.stringify(a.fields).includes(SECRET)), "nor does the audit line carry the reason");
     b.s.control.refuse = undefined;
     const started = await b.post(`/console2/api/v1/channels/${b.f.channelId}/factory/start`, { issue: "#9" });
     assert.ok(!started.text.includes(SECRET) && !started.text.includes("A title"));
-    assert.equal(started.status, 200);
+    assert.equal(started.status, 404);
+    assert.deepEqual(b.s.calls, [], "no DM action reached the service");
   } finally { await b.stop(); }
 });
 

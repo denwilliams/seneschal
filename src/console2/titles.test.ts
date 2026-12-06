@@ -88,10 +88,10 @@ test("rejected channels never expose, generate or accept title metadata", async 
 test("DM/global tree and transcript never disclose titles; DM writes and cross-origin reads fail", async t => {
   const f = await boot(t, { dm: true });
   for (const path of ["/tree", `/channels/${f.channelId}/threads/1700000000.000100`]) {
-    const response = await f.get(path); assert.equal(response.status, 200);
+    const response = await f.get(path); assert.equal(response.status, path === "/tree" ? 200 : 404);
     const text = await response.text(); assert.doesNotMatch(text, new RegExp(SECRET)); assert.doesNotMatch(text, /"title"|"canRename"/);
   }
-  assert.equal((await f.post({ title: "Hidden private title", revision: 1 })).status, 403); assert.equal(f.writes, 0);
+  assert.equal((await f.post({ title: "Hidden private title", revision: 1 })).status, 404); assert.equal(f.writes, 0);
   assert.equal((await f.get("/tree", { origin: "https://evil.test" })).status, 403);
   let scheduled = false;
   f.source.runtime(f.channelId)!.store.scheduleThreadTitles = () => { scheduled = true; };

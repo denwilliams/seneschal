@@ -31,6 +31,7 @@ export async function handleThreadTitle(channelId: string, threadKey: string, re
   try { body = JSON.parse(raw); } catch { return reply(400, { error: "Invalid JSON." }); }
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return reply(400, { error: "Use a plain-text title of 1–120 characters and its current revision." });
+  if (!findChannel(ctx.source, channelId)) return reply(404, { error: "Not found" });
   const runtime = ctx.source.runtime(channel.id);
   if (!runtime) return reply(409, { error: "This conversation store is not open." });
   const result = await runtime.store.renameThread(threadKey, parsed.data.title, parsed.data.revision);

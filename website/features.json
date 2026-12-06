@@ -339,9 +339,11 @@
       {
         "id": "live-console",
         "title": "Live conversations & activity",
-        "description": "Browse the cross-channel activity feed, thread tree, transcripts and streamed progress. The web console and Mac app share stable topic titles extracted from a conversation’s own opening words, preserving explicit spawned-work summaries. Rename ordinary threads in either client when console actions are enabled; names stay in the harness, not Slack posts. Older unnamed threads are named lazily in bounded batches, with date fallbacks. A timeline separates parent and subagent work. Direct-message content and titles are withheld from monitoring views.",
+        "description": "Browse the cross-channel activity feed, thread tree, transcripts and streamed progress. The web console and Mac app share stable topic titles extracted from a conversation’s own opening words, preserving explicit spawned-work summaries. Rename ordinary threads in either client when console actions are enabled; names stay in the harness, not Slack posts. Older unnamed threads are named lazily in bounded batches, with date fallbacks. A timeline separates parent and subagent work. Shared APIs verify Slack channel privacy and human membership server-side: private names, transcripts, workflows, files and streamed progress are withheld without a verified Access-to-Slack identity and current membership evidence (at most 60 seconds). Unverifiable channels and DMs are hidden.",
         "sources": [
           "src/console2/activity.ts",
+          "src/console2/authorization.ts",
+          "docs/private-channel-access.md",
           "src/console2/transcript.ts",
           "src/agent/durable/thread-titles.ts",
           "src/console2/titles.ts",
@@ -403,7 +405,7 @@
       {
         "id": "artifacts",
         "title": "Share generated browser artifacts",
-        "description": "Optionally serve only each channel’s artifacts folder with stable links. Artifacts run in an opaque sandboxed origin; normal workspace files, private attachments and transcripts are not published through artifact hosting.",
+        "description": "Optionally serve only each channel’s artifacts folder with stable links behind the same server-verified Slack privacy and membership boundary as the console. Private links are not anonymous publication. Artifacts run in an opaque sandboxed origin; normal workspace files, attachments and transcripts are not published through artifact hosting. Previously exported or separately published copies cannot be recalled.",
         "sources": [
           "src/artifacts",
           "README.md"
@@ -412,7 +414,7 @@
       {
         "id": "admin",
         "title": "Configuration & secret administration",
-        "description": "Edit configuration with validation, backups and reload warnings. Basic settings includes multiline preferences and all five rolling thread-summary settings at global-default and existing-channel scope, with individual overrides and inheritance. Summaries are orientation, not durable memory. Basic settings also exposes initial Slack thread, channel and DM history-backfill counts globally and per existing channel, with explicit zero and inheritance; channel backfill remains off by default. Per-channel root-message replies can be explicitly enabled, disabled or reset to built-in false in Basic settings; enabling permits replies to new top-level messages without a mention, not arbitrary replies to inactive threads. Basic settings also edits the default scheduling timezone (unset: UTC), without retiming existing tasks; timer changes may require restart. Raw YAML shares the same draft, and references or unsafe YAML aliases require explicit Raw YAML editing. Secret administration is write-only with supervised restart; optional scoped configurator roles apply separate runtime-enforced edit policies.",
+        "description": "Verified Access accounts explicitly listed in webConsole.operatorEmails can administer configuration and write-only secrets; merely accessing the console is not administration. This operator capability does not bypass private-channel membership. Edit configuration with validation, backups and reload warnings. Basic settings includes multiline preferences and all five rolling thread-summary settings at global-default and existing-channel scope, with individual overrides and inheritance. Summaries are orientation, not durable memory. Basic settings also exposes initial Slack thread, channel and DM history-backfill counts globally and per existing channel, with explicit zero and inheritance; channel backfill remains off by default. Per-channel root-message replies can be explicitly enabled, disabled or reset to built-in false in Basic settings; enabling permits replies to new top-level messages without a mention, not arbitrary replies to inactive threads. Basic settings also edits the default scheduling timezone (unset: UTC), without retiming existing tasks; timer changes may require restart. Raw YAML shares the same draft, and references or unsafe YAML aliases require explicit Raw YAML editing. Secret administration is write-only with supervised restart; optional scoped configurator roles apply separate runtime-enforced edit policies.",
         "sources": [
           "src/console2/admin.ts",
           "src/config/operator.ts",
@@ -518,9 +520,12 @@
       {
         "id": "access",
         "title": "Protect the operator surface",
-        "description": "The console has no built-in login by default. Opt-in Cloudflare Access JWT validation checks sessions server-side; otherwise use an authenticated proxy or private network. A tunnel alone is not authentication.",
+        "description": "Preserve deployment authentication for public-channel access; a tunnel alone is not authentication. Private access requires server-verified Cloudflare Access identity, an email-to-Slack-user mapping and Slack membership/privacy verification with channels:read, groups:read and users:read scopes. Evidence expires within 60 seconds and fails closed on Slack errors. Operators must migrate existing single-operator installations explicitly; there is no implicit administrator bypass. Native content and drafts are memory-only and cleared on access loss, sign-out or account switch.",
         "sources": [
           "src/console2/handler.ts",
+          "src/console2/authorization.ts",
+          "apps/apple/Packages/SeneschalCore/Sources/SeneschalCore/Privacy.swift",
+          "docs/private-channel-access.md",
           "src/artifacts",
           "README.md"
         ]

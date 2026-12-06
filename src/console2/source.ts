@@ -46,6 +46,8 @@ export interface Console2Companion {
  * stores that are already open in this process (never opened for the console), schedules, usage and model windows.
  */
 export interface Console2Source extends ConsoleSource {
+  /** Server-side Slack privacy/membership verifier, bound to this installation. Missing means deny. */
+  channelAccess?: import("./authorization.ts").ChannelAccess;
   /** Full operator administration, separate from the Slack-agent policy and factory action switch. */
   admin?: OperatorConfig;
   /** Write-only environment administration and opt-in supervised restart, same external Admin boundary. */

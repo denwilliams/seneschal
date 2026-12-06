@@ -45,21 +45,21 @@ function frame(event: ConsoleEvent): string {
  * reconnects.
  */
 export class EventHub {
-  private readonly clients = new Set<{ res: ServerResponse; write: (chunk: string) => void; close: () => void }>();
+  private readonly clients = new Set<{ res: ServerResponse; write: (chunk: string) => void; close: () => void; viewer: () => Promise<Console2Source>; channelId?: string; signature: string }>();
   private timer?: NodeJS.Timeout;
-  private signature = "";
+  private polling = false;
   private readonly opts: Required<EventHubOptions>;
   private readonly source: () => Console2Source;
 
   constructor(source: () => Console2Source, opts: EventHubOptions = {}) {
     this.source = source;
-    this.opts = { pollMs: opts.pollMs ?? 2_000, heartbeatMs: opts.heartbeatMs ?? 15_000, maxClients: opts.maxClients ?? 20, maxLifetimeMs: opts.maxLifetimeMs ?? 30 * 60_000 };
+    this.opts = { pollMs: opts.pollMs ?? 2_000, heartbeatMs: opts.heartbeatMs ?? 15_000, maxClients: opts.maxClients ?? 20, maxLifetimeMs: Math.min(opts.maxLifetimeMs ?? 60_000, 60_000) };
   }
 
   get size(): number { return this.clients.size; }
 
   /** Attach a response as an event stream. Returns false (after answering) when the hub is full. */
-  async connect(res: ServerResponse, request: { channelId?: string; threadKey?: string }, onClose: (callback: () => void) => void): Promise<boolean> {
+  async connect(res: ServerResponse, request: { channelId?: string; threadKey?: string }, onClose: (callback: () => void) => void, viewer: () => Promise<Console2Source> = async () => this.source()): Promise<boolean> {
     if (this.clients.size >= this.opts.maxClients) {
       res.writeHead(503, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "5" });
       res.end("Too many console connections");
@@ -78,7 +78,7 @@ export class EventHub {
     };
     let stream: AgentEventStream | undefined;
     const timers: NodeJS.Timeout[] = [];
-    const client = { res, write, close: () => {} };
+    const client = { res, write, close: () => {}, viewer, channelId: request.channelId, signature: "" };
     const close = () => {
       if (closed) return;
       closed = true;
@@ -94,10 +94,12 @@ export class EventHub {
     res.on("error", close);
     timers.push(setInterval(() => write(": keep-alive\n\n"), this.opts.heartbeatMs).unref());
     timers.push(setTimeout(close, this.opts.maxLifetimeMs).unref());
+    const { generatedAt: _ignored, ...initial } = await buildTree(await viewer());
+    client.signature = createHash("sha1").update(JSON.stringify(initial)).digest("hex");
     this.startTimer();
 
     if (request.channelId && request.threadKey) {
-      const source = this.source();
+      const source = await viewer();
       const channel = findChannel(source, request.channelId);
       const runtime = channel ? source.runtime(channel.id) : undefined;
       if (channel && runtime) {
@@ -109,6 +111,9 @@ export class EventHub {
             const redacted = channel.isDm;
             const send = (event: ConsoleEvent) => write(frame(event));
             attached.start(async (events) => {
+              // Every delivery checks bounded evidence, not merely authorization at connection time.
+              if (!findChannel(await viewer(), channel.id)) { close(); return; }
+              if (closed) return;
               for (const turn of adapter.feed(events)) {
                 if (turn.type === "resync") { send({ type: "resync", at: new Date().toISOString(), channelId: channel.id, threadKey: request.threadKey! }); continue; }
                 const live = liveEvent(turn, redacted);
@@ -132,21 +137,30 @@ export class EventHub {
   private stopTimer(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    this.signature = "";
+
   }
 
   /** Re-read the tree and tell everyone if anything but the timestamp changed. Exposed for tests. */
   async poll(): Promise<void> {
-    if (this.clients.size === 0) return;
+    if (this.clients.size === 0 || this.polling) return;
+    this.polling = true;
     try {
-      const { generatedAt: _ignored, ...rest } = await buildTree(this.source());
-      const signature = createHash("sha1").update(JSON.stringify(rest)).digest("hex");
-      const changed = this.signature !== "" && signature !== this.signature;
-      this.signature = signature;
-      if (!changed) return;
-      const message = frame({ type: "tree", at: new Date().toISOString() });
-      for (const client of [...this.clients]) client.write(message);
-    } catch { /* a failed read is retried on the next tick */ }
+      await Promise.all([...this.clients].map(async client => {
+        try {
+          const source = await client.viewer();
+          if (client.channelId && !findChannel(source, client.channelId)) {
+            client.write(frame({ type: "tree", at: new Date().toISOString() }));
+            client.close(); return;
+          }
+          const { generatedAt: _ignored, ...rest } = await buildTree(source);
+          const signature = createHash("sha1").update(JSON.stringify(rest)).digest("hex");
+          const changed = client.signature !== "" && signature !== client.signature;
+          client.signature = signature;
+          // Only changes visible to this viewer trigger events, including authorization loss.
+          if (changed) client.write(frame({ type: "tree", at: new Date().toISOString() }));
+        } catch { client.close(); }
+      }));
+    } finally { this.polling = false; }
   }
 
   closeAll(): void {

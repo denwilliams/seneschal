@@ -183,7 +183,7 @@ test("refusals: unknown channel, direct message, and what the harness refuses", 
     assert.doesNotMatch(failed.text, /secret detail|private words/);
   } finally { await t.stop(); }
   const dm = await boot({ dm: true });
-  try { assert.equal((await dm.post()).status, 403); assert.equal(dm.sends.length, 0); } finally { await dm.stop(); }
+  try { assert.equal((await dm.post()).status, 404); assert.equal(dm.sends.length, 0); } finally { await dm.stop(); }
 });
 
 test("rate limit: a burst from one person is slowed", async () => {

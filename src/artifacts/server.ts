@@ -14,6 +14,8 @@ import { legacyConsoleTarget, redirectLegacyConsole } from "../console2/legacy.t
 import { ConsoleLinks } from "../console2/links.ts";
 import { ActionLimiter } from "../console2/actions.ts";
 import { handleFactoryMcp } from "../factory/mcp.ts";
+import { authorizedSource, MEMBERSHIP_TTL_MS } from "../console2/authorization.ts";
+import { findChannel } from "../console2/data.ts";
 import { console2Route, handleConsole2 } from "../console2/handler.ts";
 import { EventHub } from "../console2/events.ts";
 import type { Console2Source } from "../console2/source.ts";
@@ -380,7 +382,7 @@ export class ArtifactServer {
     if (path === "/mcp" && this.config.mcp?.enabled && this.console2Source) {
       const found = this.console2Source();
       await handleFactoryMcp(req, res, {
-        source: { ...found, actionsEnabled: this.config.actions === true && !!found.actions },
+        source: { ...await authorizedSource(found), actionsEnabled: this.config.actions === true && !!found.actions },
         bearerToken: this.config.mcp.bearerToken,
         originAllowed: (origin) => { try { return isAllowedHost(new URL(origin).host, this.config); } catch { return false; } },
         limiter: this.actionLimiter, inflight: this.actionsInflight,
@@ -406,7 +408,10 @@ export class ArtifactServer {
       expiry.unref();
       res.once("close", () => clearTimeout(expiry));
     }
-    if (this.config.console && this.oauth && await handleConsoleOAuth(req, res, this.oauth)) return;
+    if (this.config.console && this.oauth && await handleConsoleOAuth(req, res, this.oauth, async channelId => {
+      const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+      return !!source && !!findChannel(source, channelId);
+    })) return;
     // POSTs may administer config or perform a console action. Anything else, or an action name that is not on the list, is not served.
     if (req.method === "POST") {
       const action = this.config.console && this.console2Source && this.hub && path ? console2Route(path, request.searchParams) : undefined;
@@ -422,7 +427,8 @@ export class ArtifactServer {
     if (isPath("/health")) { res.writeHead(200, { "content-type": "application/json", "x-content-type-options": "nosniff" }); res.end('{"ok":true}'); return; }
     if (this.statusSource && isPath("/api/status")) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify(statusSnapshot(this.statusSource, this.config.historyLimit ?? 100))); return;
+      const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+      res.end(JSON.stringify(statusSnapshot(this.statusSource, this.config.historyLimit ?? 100, id => !!source?.visibleChannel?.(id)))); return;
     }
     // The app names its files relatively (`./assets/...`), which only resolves under a trailing slash.
     if (this.config.console && this.console2Source && path === "/console2") {
@@ -444,6 +450,12 @@ export class ArtifactServer {
     if (legacy) { redirectLegacyConsole(res, legacy); return; }
     const requested = this.config.artifacts !== false && path ? artifactRequestPath(path) : undefined;
     if (!requested) return notFound(res);
+    const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+    if (!source || !findChannel(source, requested.channelId)) return notFound(res);
+    // A slow download is not an indefinite grant. A resumed request must verify again.
+    const deadline = setTimeout(() => res.destroy(), Math.max(1, (source.authorizationExpiresAt ?? Date.now() + MEMBERSHIP_TTL_MS) - Date.now()));
+    deadline.unref();
+    res.once("close", () => clearTimeout(deadline));
 
     let child: ReturnType<typeof spawn> | undefined;
     let responseClosed = false;

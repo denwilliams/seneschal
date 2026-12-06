@@ -36,7 +36,7 @@ const statuses = z.enum(["running", "waiting", "needs_decision", "completed", "r
 
 function factories(source: Console2Source) {
   return [...mergeChannelRecords(source.channels(), Object.keys(source.config().channels)).values()].flatMap((channel) => {
-    if (channel.isDm) return [];
+    if (channel.isDm || (source.visibleChannel && !source.visibleChannel(channel.id))) return [];
     const resolved = source.resolve(channel);
     return resolved?.factory ? [{ channel, resolved, factory: resolved.factory }] : [];
   });

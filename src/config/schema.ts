@@ -1470,6 +1470,8 @@ export const HarnessConfigSchema = z.object({
   webConsole: z
     .object({
       enabled: z.boolean().default(false),
+      /** Explicit configuration/secret administrators; never bypasses private-channel membership. */
+      operatorEmails: z.array(z.string().email().regex(/^[^A-Z]+$/, "must be lowercase")).default([]),
       /** Optional server-side Access session validation. A tunnel alone is not authentication. */
       cloudflareAccess: CloudflareAccessSchema.optional(),
       /** Opt-in server-side HTTP MCP OAuth callback; requires HTTPS and this console's exact /oauth/callback URL. */

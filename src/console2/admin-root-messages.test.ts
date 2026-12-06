@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 
 test("HTTP root-message edits retain operator guards, save/reopen, backups, revision conflicts and rollback", async (t) => {
   // Each request gets a fresh rate-limit window; the real limiter stays enabled.
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const f = fixture();
+  const f = fixture({ operator: true });
   const configPath = join(f.source.dataDir, "harness.yaml");
   const original = "# Synthetic fixture\nchannels:\n  general: {}\n  off: {respondToRootMessages: false}\n  on: {respondToRootMessages: true}\n";
   writeFileSync(configPath, original);
@@ -16,7 +16,7 @@ test("HTTP root-message edits retain operator guards, save/reopen, backups, revi
   try {
     const port = (f.server.address() as { port: number }).port;
     const url = `http://127.0.0.1:${port}/console2/api/v1/config`;
-    const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+    const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
     const post = (body: unknown, extra = {}) => {
       t.mock.timers.tick(60_001);
       return fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });

@@ -178,7 +178,13 @@ public final class ProjectWorkflows {
     }
     public var runs: [WorkflowRun] { overview?.runs ?? [] }
 
+    @ObservationIgnored private var invalidated = false
+    public func invalidate() {
+        invalidated = true; stop()
+        overview = nil; detail = nil; selectedRunId = nil; error = nil; detailError = nil
+    }
     public func start() {
+        guard !invalidated else { return }
         guard followTask == nil else { return }
         followTask = Task { [weak self, pollInterval] in
             while !Task.isCancelled {
@@ -198,6 +204,7 @@ public final class ProjectWorkflows {
 
     /// Concurrent manual/poll refreshes share one read, rather than creating duplicate rows or overlapping polls.
     public func refresh() async {
+        guard !invalidated else { return }
         if let readTask { await readTask.value; return }
         let token = generation
         loading = true
@@ -225,6 +232,7 @@ public final class ProjectWorkflows {
 
     /// Also accepts a known older run id: list history has no paging API. This is a GET, never a workflow start/retry.
     public func select(runId: String?) {
+        guard !invalidated else { return }
         detailGeneration += 1; detailTask?.cancel()
         selectedRunId = runId; detail = nil; detailError = nil; detailLoading = false
         guard runId != nil else { return }
