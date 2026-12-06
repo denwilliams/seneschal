@@ -251,7 +251,7 @@ async function turn(channelId, threadKey, text) {
     live(channelId, threadKey, { kind: "message_start" });
   }
   const reply = speechFixture
-    ? "Synthetic spoken reply. The full written response stays available after stopping speech. " + "This is a deliberately long public safe fixture for checking keyboard dismissal. ".repeat(12)
+    ? `Synthetic spoken reply. Replying to: ${text}. The full written response stays available after stopping speech. ` + "This is a deliberately long public safe fixture for checking keyboard dismissal. ".repeat(12)
     : REPLIES[replyIndex++ % REPLIES.length](text);
   for (const piece of reply.match(/\S+\s*|\s+/g)) {
     live(channelId, threadKey, { kind: "text_delta", delta: piece });

@@ -112,6 +112,7 @@ struct ConversationView: View {
                     DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 }
             }
+            .accessibilityIdentifier("transcript-\(model.threadKey)")
             .defaultScrollAnchor(.bottom)
             .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in settleUntil = nil })
             .onChange(of: model.state.entries.isEmpty) { _, isEmpty in

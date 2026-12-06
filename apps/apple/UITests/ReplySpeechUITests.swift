@@ -13,10 +13,10 @@ final class ReplySpeechUITests: XCTestCase {
         return app
     }
 
-    private func send(_ app: XCUIApplication) {
+    private func send(_ app: XCUIApplication, message: String) {
         let composer = app.textFields["composer-main"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        composer.click(); composer.typeText("Synthetic voice smoke message")
+        composer.click(); composer.typeText(message)
         composer.typeKey(.return, modifierFlags: .command)
     }
 
@@ -31,12 +31,21 @@ final class ReplySpeechUITests: XCTestCase {
         XCTAssertEqual((toggle.value as? NSNumber)?.intValue, checked ? 1 : 0, file: file, line: line)
     }
 
-    private func assertStopped(_ app: XCUIApplication) {
+    private func assertStopped(_ app: XCUIApplication, message: String) {
         let predicate = NSPredicate(format: "exists == false")
         expectation(for: predicate, evaluatedWith: app.buttons["stopSpeaking"])
         waitForExpectations(timeout: 5)
         assertChecked(app.checkBoxes["speakReplies-main"], true)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Synthetic spoken reply.")).firstMatch.exists)
+        let reply = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Synthetic spoken reply. Replying to: \(message).")).firstMatch
+        // The lazy transcript does not instantiate new off-screen rows. Reveal the actual completed
+        // reply, rather than assuming auto-scroll or accidentally matching a previous turn's text.
+        let transcript = app.scrollViews["transcript-main"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
+        for _ in 0..<10 {
+            if reply.exists { break }
+            transcript.scrollDown()
+        }
+        XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     func testOptInIsAccessibleEphemeralAndIdleEscapeDoesNotDisable() {
@@ -56,16 +65,17 @@ final class ReplySpeechUITests: XCTestCase {
         guard !AVSpeechSynthesisVoice.speechVoices().isEmpty else { throw XCTSkip("Install a macOS system voice first") }
         let app = launch()
         app.checkBoxes["speakReplies-main"].click()
-        send(app)
+        let first = "Synthetic voice smoke message one", second = "Synthetic voice smoke message two"
+        send(app, message: first)
         _ = try waitForStop(app)
         app.textFields["composer-main"].click()
         app.typeKey(.escape, modifierFlags: [])
-        assertStopped(app)
-        send(app)
+        assertStopped(app, message: first)
+        send(app, message: second)
         let stop = try waitForStop(app)
         XCTAssertEqual(stop.label, "Stop speaking")
         stop.click()
-        assertStopped(app)
+        assertStopped(app, message: second)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "Spoken replies dismissed; text retained"; attachment.lifetime = .keepAlways
         add(attachment)
