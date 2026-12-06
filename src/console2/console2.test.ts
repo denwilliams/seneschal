@@ -1271,9 +1271,19 @@ test("workflow progress API retains attribution and redacts DM commentary; SSE i
     const { get } = await start(f);
     try {
       const response = await get(`/console2/api/v1/channels/${f.channelId}/workflows/frun_wait`);
-      assert.equal(response.status, 200);
-      assert.equal(response.json().run.progress.entries[0].attempt, 2);
-      assert.equal(response.text.includes("Synthetic focused tests passed"), !dm);
+      if (dm) {
+        assert.equal(response.status, 404, "shared HTTP monitoring omits DMs entirely");
+        assert.deepEqual(response.json(), { error: "Not found" });
+        assert.equal((await get(`/console2/api/v1/events?channel=${f.channelId}`)).status, 404);
+        // In-process consumers still retain the existing defense-in-depth redaction.
+        const redacted = workflowRunView(run, true, undefined);
+        assert.equal(redacted.progress!.entries[0]!.attempt, 2);
+        assert.ok(!JSON.stringify(redacted).includes("Synthetic focused tests passed"));
+      } else {
+        assert.equal(response.status, 200);
+        assert.equal(response.json().run.progress.entries[0].attempt, 2);
+        assert.ok(response.text.includes("Synthetic focused tests passed"));
+      }
       assert.equal((await get("/console2/api/v1/channels/OTHER/workflows/frun_wait")).status, 404);
     } finally { await f.server.stop(); }
     const source = { ...f.source, runtime: (id: string) => id === f.channelId ? runtime : undefined };

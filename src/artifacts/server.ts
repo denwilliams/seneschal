@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { Writable } from "node:stream";
 import type { HarnessConfig } from "../config/schema.ts";
 import type { ConsoleSource } from "../console2/data.ts";
 import type { ConsoleConnectorOAuth } from "../agent/consoleConnectorOAuth.ts";
@@ -459,7 +460,19 @@ export class ArtifactServer {
 
     let child: ReturnType<typeof spawn> | undefined;
     let responseClosed = false;
-    const abort = () => { responseClosed = true; child?.kill(); };
+    let delivery: Writable | undefined;
+    const abort = () => { responseClosed = true; child?.kill(); delivery?.destroy(); };
+    const valid = () => source.authorizationValid?.() === true;
+    const revoke = () => {
+      child?.kill(); delivery?.destroy();
+      if (!res.headersSent && !res.destroyed) notFound(res);
+      else res.destroy();
+    };
+    // A blocked helper/slow reader may produce no chunks. Still release its
+    // descriptor promptly on config revocation, not just on membership expiry.
+    const revalidate = setInterval(() => { if (!valid()) revoke(); }, 250);
+    revalidate.unref();
+    res.once("close", () => clearInterval(revalidate));
     // A browser can close while the helper is preparing its metadata or while
     // its stdout is backpressured. Either way, the process owns a file
     // descriptor and must not be left waiting for a pipe nobody reads.
@@ -478,6 +491,9 @@ export class ArtifactServer {
     });
     child = opened.child;
     if (responseClosed || res.destroyed) { child.kill(); return; }
+    // Opening crosses asynchronous filesystem/helper boundaries. The identity
+    // mapping can have changed even though the original Slack grant has not expired.
+    if (!valid()) { child.kill(); return notFound(res); }
 
     res.writeHead(200, {
       "content-type": contentType(requested.path.at(-1) ?? ""), "content-length": opened.size,
@@ -489,10 +505,17 @@ export class ArtifactServer {
     if (req.method === "HEAD") { child.kill(); res.end(); return; }
     const stdout = child.stdout;
     if (!stdout) { child.kill(); return notFound(res); }
-    const cleanup = () => { res.off("close", abort); res.off("error", abort); };
-    child.once("exit", cleanup);
+    // Recheck every chunk before delivery, including after backpressure. Bytes
+    // already handed to the socket cannot be recalled; no new private chunks
+    // may be admitted from the helper once the snapshot becomes invalid.
+    delivery = new Writable({ write(chunk, encoding, callback) {
+      if (!valid()) { revoke(); callback(); return; }
+      res.write(chunk, encoding, callback);
+    } });
+    delivery.once("finish", () => res.end());
     stdout.once("error", () => { child!.kill(); res.destroy(); });
     child.once("error", () => res.destroy());
-    stdout.pipe(res);
+    delivery.once("error", () => { child!.kill(); res.destroy(); });
+    stdout.pipe(delivery);
   }
 }

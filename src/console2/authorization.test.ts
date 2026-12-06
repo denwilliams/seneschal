@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { get as httpGet, type IncomingMessage } from "node:http";
+import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import { after, test } from "node:test";
 import { ChannelActivityLog } from "../agent/activity.ts";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -35,7 +38,7 @@ function evidence() {
   return { policy, slack, calls, expire: () => { now += MEMBERSHIP_TTL_MS; }, revoke: () => { member = false; }, fail: () => { failed = true; }, unknown: () => { unknown = true; }, wrongWorkspace: () => { wrongWorkspace = true; } };
 }
 
-async function boot() {
+async function boot(hooks: ConstructorParameters<typeof ArtifactServer>[2] = {}) {
   const f = fixture({ factory: true });
   const e = evidence();
   const privateChannel = f.source.channels()[0]!;
@@ -60,14 +63,14 @@ async function boot() {
   mkdirSync(artifacts, { recursive: true }); writeFileSync(join(artifacts, "secret.txt"), SECRET);
   const server = new ArtifactServer({ enabled: true, host: "127.0.0.1", port: 0, baseUrl: "http://console.test/", console: true, artifacts: true,
     actions: false, cloudflareAccess: access, mcp: { enabled: true, bearerToken: "synthetic-mcp" } }, f.dataDir,
-    { accessFetch: async () => Response.json({ keys: [jwk] }) }, undefined, undefined,
+    { ...hooks, accessFetch: async () => Response.json({ keys: [jwk] }) }, undefined, undefined,
     { tasks: f.source.tasks, channels: f.source.channels, configuredChannels: () => Object.keys(config.channels) }, () => f.source);
   await server.start();
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const get = async (path: string, email?: string, options: RequestInit = {}) => fetch(url + path, { ...options, headers: {
     host: "console.test", ...(email ? { "cf-access-jwt-assertion": await jwt(email) } : {}), ...options.headers,
   } });
-  return { f, e, server, get, config, sends: () => sends };
+  return { f, e, server, url, get, config, sends: () => sends };
 }
 
 const root = "/console2/api/v1";
@@ -112,6 +115,84 @@ test("actual HTTP handlers filter private names, snippets, workflow/progress met
     assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 404);
     assert.equal((await b.get(`/channels/${b.f.channelId}/artifacts/secret.txt`, "member@example.test")).status, 404);
   } finally { await b.server.stop(); }
+});
+
+test("HTTP native read-only and public-only sign-in preserves resource visibility and disabled sends", async () => {
+  const b = await boot();
+  b.config.webConsole.companion.enabled = false;
+  delete b.f.source.companion;
+  const state = "synthetic-state-00000001";
+  const session = `${root}/companion/session?state=${state}`;
+  try {
+    for (const email of ["member@example.test", "unmapped@example.test"]) {
+      const ask = await b.get(session, email);
+      assert.equal(ask.status, 200);
+      const text = await ask.text();
+      assert.match(text, /Sending and actions require separate permission/);
+      assert.doesNotMatch(text, /will be able to read this harness and send messages/);
+      const csrf = await b.get(session, email, { method: "POST", redirect: "manual", headers: { origin: "https://evil.example.test" } });
+      assert.equal(csrf.status, 403); assert.equal(csrf.headers.get("location"), null);
+      const token = await jwt(email);
+      const handoff = await b.get(session, email, { method: "POST", redirect: "manual", headers: { origin: "http://console.test", "sec-fetch-site": "same-origin", "cf-access-jwt-assertion": token } });
+      assert.equal(handoff.status, 303);
+      assert.equal(handoff.headers.get("location"), `seneschal-companion://access-session?state=${state}&token=${encodeURIComponent(token)}`);
+      assert.equal((await b.get(`${root}/channels/CPUBLIC1`, email)).status, 200);
+      assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, email)).status, email.startsWith("member") ? 200 : 404);
+      const capabilities = await (await b.get(`${root}/capabilities`, email)).json() as { features: { sendMessage: boolean } };
+      assert.equal(capabilities.features.sendMessage, false);
+      assert.equal((await b.get(`${root}/channels/CPUBLIC1/threads/main/messages`, email, { method: "POST" })).status, 404);
+    }
+    assert.equal(b.sends(), 0);
+    assert.equal((await b.get(session)).status, 401);
+  } finally { await b.server.stop(); }
+});
+
+test("HTTP artifact GET and HEAD deny a snapshot revoked while opening the file", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    let invalidate = () => {};
+    let helper: ChildProcess | undefined;
+    const b = await boot({ afterRootOpen: () => invalidate(), onHelperSpawn: child => { helper = child; } });
+    try {
+      invalidate = () => { b.config.webConsole.companion.users["member@example.test"] = "UOUTSIDE"; };
+      const response = await b.get(`/channels/${b.f.channelId}/artifacts/secret.txt`, "member@example.test", { method });
+      assert.equal(response.status, 404, method);
+      assert.ok(!(await response.text()).includes(SECRET));
+      assert.notEqual(response.headers.get("content-length"), String(Buffer.byteLength(SECRET)));
+      assert.ok(helper && (helper.killed || helper.exitCode !== null), "the opened descriptor's helper is terminated");
+      assert.equal((await b.get(`${root}/channels/${b.f.channelId}`, "member@example.test")).status, 404);
+    } finally { await b.server.stop(); }
+  }
+});
+
+test("HTTP backpressured artifact delivery terminates its helper on configuration revocation", { timeout: 10_000 }, async () => {
+  let helper: ChildProcess | undefined;
+  const b = await boot({ onHelperSpawn: child => { helper = child; } });
+  let response: IncomingMessage | undefined;
+  try {
+    const size = 32 * 1024 * 1024;
+    writeFileSync(join(b.f.dataDir, "channels", b.f.channelId, "workspace", "artifacts", "large.txt"), Buffer.alloc(size, "s"));
+    const token = await jwt("member@example.test");
+    response = await new Promise<IncomingMessage>((resolve, reject) => {
+      httpGet(`${b.url}/channels/${b.f.channelId}/artifacts/large.txt`, { headers: { host: "console.test", "cf-access-jwt-assertion": token } }, resolve).once("error", reject);
+    });
+    assert.equal(response.statusCode, 200);
+    response.pause(); // Leave the socket/pipe backpressured, not merely a slow filesystem open.
+    response.on("error", () => {}); // An incomplete download must end in an abort, not successful EOF.
+    assert.ok(helper);
+    const stopped = once(helper, "exit");
+    b.config.webConsole.companion.users["member@example.test"] = "UOUTSIDE";
+    await Promise.race([stopped, new Promise<never>((_, reject) => {
+      const timeout = setTimeout(() => reject(new Error("revoked download helper remained alive")), 2000); timeout.unref();
+    })]);
+    assert.ok(helper.killed, "revocation releases a blocked helper before the 60-second Slack TTL");
+    const closed = new Promise<void>(resolve => response!.once("close", resolve));
+    let bytes = 0;
+    response.on("data", chunk => { bytes += chunk.length; });
+    response.resume();
+    await closed;
+    assert.equal(response.complete, false);
+    assert.ok(bytes < size, "revoked delivery cannot finish the private file");
+  } finally { response?.destroy(); await b.server.stop(); }
 });
 
 test("bounded evidence fails closed for missing scopes, unknown privacy, wrong workspace, expiry, pagination loops and configuration changes", async () => {

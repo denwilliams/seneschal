@@ -177,6 +177,7 @@ Access token. The app checks the state, stores the token in the Keychain, and se
 
 Things to know:
 
+- Sign-in requires a server-verified Access identity, independently of `companion.enabled`, the send service or the Slack mapping. Read-only mapped members may read their private channels; unmapped viewers may read only verified public channels. The consent page and token handoff grant no new read, send or action authority.
 - The callback is a custom URL scheme, which iOS and macOS do not reserve for one app. The app only
   takes the token inside the sign-in sheet it opened and only with the state it made, so another
   app cannot push a session in. The remaining risk runs the other way: if someone opens the sign-in

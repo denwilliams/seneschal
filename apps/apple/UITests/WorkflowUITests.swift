@@ -19,9 +19,11 @@ final class WorkflowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["workflow-workflow_native_running"].exists)
         XCTAssertFalse(app.staticTexts["emptyWorkflows"].exists)
         capture(app, "Mac workflow list")
-        app.buttons["workflow-frun_native_running"].click()
-        XCTAssertTrue(app.staticTexts["workflowTitle"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Stages & attempts"].exists)
+        let row = app.buttons["workflow-frun_native_running"]
+        XCTAssertTrue(row.isHittable, app.debugDescription)
+        row.click()
+        XCTAssertTrue(app.staticTexts["workflowTitle"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Stages & attempts"].exists, app.debugDescription)
         capture(app, "Mac factory progress")
     }
 
