@@ -220,8 +220,10 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
     public var verification: WorkflowRun.MergeVerification?
     /// Earlier stages a failed run can go back to.
     public var restartStages: [String] = []
-    /// How many earlier blocked records of the same work this one stands for (a scheduled job that keeps hitting the same wall).
-    public var earlier: Int = 0
+    /// The earlier blocked records of the same work this one stands for (a scheduled job that keeps hitting the same wall).
+    /// A dismissal names exactly these, so a record that turns up after the person looked is never taken with them.
+    public var earlierIds: [String] = []
+    public var earlier: Int { earlierIds.count }
     /// The task record behind a blocked card, when the harness will take a dismissal of it.
     public var dismissTaskId: String?
 
@@ -347,7 +349,7 @@ public enum Attention {
         var folded: [DecisionCard] = []
         for card in cards.sorted(by: { ($0.since ?? .distantPast) > ($1.since ?? .distantPast) }) {
             guard card.id.hasPrefix("task:") else { folded.append(card); continue }
-            if let index = newest[card.work] { folded[index].earlier += 1 } else { newest[card.work] = folded.count; folded.append(card) }
+            if let index = newest[card.work] { folded[index].earlierIds.append(String(card.id.dropFirst("task:".count))) } else { newest[card.work] = folded.count; folded.append(card) }
         }
         cards = folded
         for index in cards.indices {
@@ -455,15 +457,16 @@ public final class ProjectAttention {
         if action == .verifyApprover, result.result == .done { watchVerification(cardId: card.id) }
     }
 
-    /// Retire a blocked record a person confirmed they no longer need, with the earlier records the card stands for.
+    /// Retire a blocked record a person confirmed they no longer need, with the earlier records the card stood for when
+    /// they confirmed. `card` is the card as confirmed: the records it names are the only ones sent, whatever has arrived since.
     /// Sent once, like every action; the cards are read again whatever comes back.
     public func dismiss(_ card: DecisionCard) async {
-        guard let current = cards.first(where: { $0.id == card.id }), let taskId = current.dismissTaskId, !acting.contains(card.id) else { return }
+        guard let current = cards.first(where: { $0.id == card.id }), let taskId = card.dismissTaskId, current.dismissTaskId == taskId, !acting.contains(card.id) else { return }
         acting.insert(card.id)
         defer { acting.remove(card.id) }
         var result = ActionOutcome(cardId: card.id, threadKey: card.threadKey, action: .abort, result: .done, message: "", dismissal: true)
         do {
-            let said = try await api.dismissTask(channelId: channelId, taskId: taskId, alike: current.earlier > 0).message
+            let said = try await api.dismissTask(channelId: channelId, taskId: taskId, alike: card.earlierIds).message
             result.message = said == "Dismissed." ? "The harness no longer counts it as waiting on you." : said
         } catch let failure as HarnessError {
             if failure.isUncertain {

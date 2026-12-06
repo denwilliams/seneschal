@@ -9,7 +9,7 @@ import { mergeBrowser } from "./merge-verification.ts";
 import { companionCapabilities, handleCompanionMessage, handleCompanionSession, mergeApprover } from "./companion.ts";
 import { handleConfigAdmin } from "./admin.ts";
 import { handleSecretAdmin } from "./secrets.ts";
-import { ActionLimiter, handleConsoleAction, isChannelAction, isRecordAction, isRunAction, isTaskAction, type ActionTarget } from "./actions.ts";
+import { ActionLimiter, handleConsoleAction, isChannelAction, isRecordAction, isRunAction, isTaskAction, TASK_ID, type ActionTarget } from "./actions.ts";
 import { channelOverview, findChannel } from "./data.ts";
 import { ConsoleLinks } from "./links.ts";
 import type { ChannelRecord } from "../workspace/registry.ts";
@@ -96,7 +96,7 @@ export function console2Route(pathname: string, query = new URLSearchParams()): 
   if (api.length === 5 && api[2] === "threads" && api[4] === "messages" && THREAD_KEY.test(api[3]!)) return { page: "message", channelId, threadKey: api[3]! };
   // Actions: a closed list of names. Approving and merging are not on it, so asking for them is a route that does not exist.
   if (api.length === 6 && api[2] === "workflows" && api[4] === "actions" && RUN_ID.test(api[3]!) && (api[3]!.startsWith("workflow_") ? isTaskAction(api[5]!) : isRunAction(api[5]!))) return { page: "action", target: { channelId, runId: api[3]!, action: api[5] as Extract<ActionTarget, { runId: string }>["action"] } };
-  if (api.length === 6 && api[2] === "tasks" && api[4] === "actions" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(api[3]!) && isRecordAction(api[5]!)) return { page: "action", target: { channelId, taskId: api[3]!, action: api[5] } };
+  if (api.length === 6 && api[2] === "tasks" && api[4] === "actions" && TASK_ID.test(api[3]!) && isRecordAction(api[5]!)) return { page: "action", target: { channelId, taskId: api[3]!, action: api[5] } };
   if (api.length === 4 && api[2] === "factory" && isChannelAction(api[3]!)) return { page: "action", target: { channelId, action: api[3] } };
   return undefined;
 }

@@ -339,12 +339,27 @@ final class DismissTests: XCTestCase {
         async let first: Void = model.dismiss(daily)
         async let second: Void = model.dismiss(daily)
         _ = await (first, second)
-        XCTAssertEqual(api.dismissCalls, [.init(taskId: "t2", alike: true)], "the newest record, once, with the ones it stands for")
+        XCTAssertEqual(api.dismissCalls, [.init(taskId: "t2", alike: ["t1"])], "the newest record, once, naming the ones it stands for")
         XCTAssertEqual(model.outcome?.label, "Dismissed")
         XCTAssertEqual(model.outcome?.result, .done)
         XCTAssertEqual(model.cards.map(\.id), ["task:t3"])
         await model.dismiss(daily)
         XCTAssertEqual(api.dismissCalls.count, 1, "a stale card sends nothing")
+    }
+
+    func testADismissalNamesOnlyTheRecordsTheConfirmedCardStoodFor() async throws {
+        let api = StubAPI()
+        api.workJSON = blocked
+        let model = ProjectAttention(channelId: "C1", api: api)
+        await model.refresh()
+        let confirmed = try XCTUnwrap(model.cards.first { $0.id == "task:t2" })
+        XCTAssertEqual(confirmed.earlierIds, ["t1"])
+        // While the confirmation is on screen, an older record of the same work turns up in the list.
+        api.workJSON = blocked.replacingOccurrences(of: #"{"active":["#, with: #"{"active":[{"id":"t0","summary":"Daily review","kind":"agent","status":"blocked","updatedAt":"2026-10-01T00:00:00.000Z","dismissable":true},"#)
+        await model.refresh()
+        XCTAssertEqual(model.cards.first { $0.id == "task:t2" }?.earlier, 2)
+        await model.dismiss(confirmed)
+        XCTAssertEqual(api.dismissCalls, [.init(taskId: "t2", alike: ["t1"])], "the record that arrived after the person looked is not named")
     }
 
     func testARefusedDismissalKeepsTheHarnessWordsAndTheCard() async throws {
@@ -363,14 +378,14 @@ final class DismissTests: XCTestCase {
         var transport = StubTransport()
         transport.respond = { _ in (200, #"{"ok":true,"message":"Dismissed."}"#) }
         let api = HTTPHarnessAPI(endpoint: HarnessEndpoint(baseURL: URL(string: "https://harness.example.test")!, token: "tok"), transport: transport)
-        let receipt = try await api.dismissTask(channelId: "C1", taskId: "t2", alike: true)
+        let receipt = try await api.dismissTask(channelId: "C1", taskId: "t2", alike: ["t1"])
         XCTAssertEqual(receipt.message, "Dismissed.")
         let request = try XCTUnwrap(transport.log.requests.first)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/console2/api/v1/channels/C1/tasks/t2/actions/dismiss")
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-console-action"), "1")
         XCTAssertEqual(request.value(forHTTPHeaderField: "content-type"), "application/json")
-        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(request.httpBody)), ["alike": true])
+        XCTAssertEqual(try JSONDecoder().decode([String: [String]].self, from: XCTUnwrap(request.httpBody)), ["alike": ["t1"]])
     }
 }
 

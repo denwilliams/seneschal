@@ -334,7 +334,10 @@ const server = createServer(async (req, res) => {
       const task = parts[1] === "C0HOME" ? blockedTasks.find((candidate) => candidate.id === parts[3]) : undefined;
       if (!task) return json(res, 404, { error: "No such task in this channel." });
       if (task.status !== "blocked") return json(res, 409, { error: "That task is no longer waiting on anyone, so there is nothing to dismiss." });
-      const alike = raw.includes('"alike":true') ? blockedTasks.filter((other) => other !== task && other.status === "blocked" && other.summary === task.summary) : [];
+      let named = [];
+      try { named = JSON.parse(raw || "{}").alike ?? []; } catch { return json(res, 400, { error: "That is not valid JSON." }); }
+      if (!Array.isArray(named)) return json(res, 400, { error: "That is not something this action accepts." });
+      const alike = blockedTasks.filter((other) => other !== task && named.includes(other.id) && other.status === "blocked" && other.summary === task.summary);
       for (const each of [task, ...alike]) each.status = "abandoned";
       console.log(`dismiss ${task.id} with ${alike.length} alike`);
       return json(res, 200, { ok: true, message: alike.length ? `Dismissed, with ${alike.length} earlier record${alike.length === 1 ? "" : "s"} of the same work.` : "Dismissed." });

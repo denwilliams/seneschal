@@ -69,11 +69,14 @@ only.
 - Every action is written to the factory audit record as a console action with its remote address
   and, behind Cloudflare Access, the verified account's email (`accessEmail`). The email grants nothing.
 - A blocked task record (a "Work is blocked" card) can be dismissed. This is the one route added for
-  cards: `POST /channels/:id/tasks/:taskId/actions/dismiss` with `{"alike"?: true}`, behind the same
+  cards: `POST /channels/:id/tasks/:taskId/actions/dismiss` with `{"alike"?: ["<taskId>", ...]}`, behind the same
   switch, header, origin check, rate limit and audit record as the other actions. It marks the record
   `abandoned` with the detail "Dismissed from the console." and, with `alike`, the other blocked
-  records of the same work in that channel (a job that hit the same wall on every run). Only a
-  record of that channel that is `blocked` or `waiting` is accepted; work in progress is refused.
+  records of the same work in that channel that the request names (a job that hit the same wall on
+  every run). The records are named by the client from the card the person confirmed, never found
+  at the time of the request, so one that appeared after they looked stays. A named record that is
+  not blocked, not the same work, or not in that channel is left alone. Only a `blocked` record of
+  that channel is accepted; work that is waiting on something running, or in progress, is refused.
   Nothing is deleted and nothing is posted to Slack; a later reply in the thread starts a new record.
   `/tasks` marks such records `dismissable` when actions are on, and the app offers the button only then.
 - Not offered: starting a run, polling intake, and the stop and bump controls of task workflows.
@@ -172,6 +175,13 @@ Access token. The app checks the state, stores the token in the Keychain, and se
 
 Things to know:
 
+- The callback is a custom URL scheme, which iOS and macOS do not reserve for one app. The app only
+  takes the token inside the sign-in sheet it opened and only with the state it made, so another
+  app cannot push a session in. The remaining risk runs the other way: if someone opens the sign-in
+  link in an ordinary browser on a device where another app has claimed the same scheme, and presses
+  Continue, that app receives the token. The consent page says to continue only when the app asked.
+  Closing this needs a universal link (an associated domain), which needs a signed app and a hosted
+  association file, so it is left as a decision for the operator.
 - The app holds the person's own Access session token for that application, with the same lifetime
   and the same reach as their browser session. It is in the Keychain, never in files or logs. When it
   expires or is revoked the app returns to the sign-in screen.

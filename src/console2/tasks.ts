@@ -18,7 +18,7 @@ function taskView(task: TaskRecord, direct: boolean, actions = false): TaskView 
     ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
     ...(!direct && task.detail ? { detail: task.detail } : {}),
     // Link labels and URLs are derived from what was asked, so a direct message keeps none of them.
-    ...(actions && (task.status === "blocked" || task.status === "waiting") ? { dismissable: true as const } : {}),
+    ...(actions && task.status === "blocked" ? { dismissable: true as const } : {}),
     ...(!direct && task.links?.length ? { links: task.links.map((link) => ({ url: link.url, ...(link.label ? { label: link.label } : {}) })) } : {}),
   };
 }

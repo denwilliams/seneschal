@@ -76,6 +76,14 @@ test("duplicate: the same key is one Slack post and one turn, also when sent con
   assert.equal(other.posted.length, 2);
 });
 
+test("a key stands for one message in one conversation: the same key aimed at another thread is not answered as a duplicate", async () => {
+  const f = fixture();
+  assert.equal((await f.send()).status, "accepted");
+  const elsewhere = await f.send({ threadKey: "1700000000.000100" });
+  assert.notEqual(elsewhere.status, "duplicate");
+  assert.equal(f.posted.length, 2);
+});
+
 test("a restarted harness still answers a repeated key from its record and never posts it again", async () => {
   const first = fixture();
   const sent = await first.send();

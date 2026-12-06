@@ -982,7 +982,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
    * this process or after a restart.
    */
   private companionSend(input: CompanionSendInput): Promise<CompanionReceipt> {
-    const id = `${input.channelId}:${input.userId}:${input.key}`;
+    // The conversation is part of what a key stands for: the same key aimed at another thread is another message.
+    const id = `${input.channelId}:${input.threadKey}:${input.userId}:${input.key}`;
     const earlier = this.companionSends.get(id);
     if (earlier) return earlier.then((receipt) => ({ ...receipt, status: "duplicate" as const }));
     let recorded: LedgerLookup;

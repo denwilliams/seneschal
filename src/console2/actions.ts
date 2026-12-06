@@ -48,8 +48,13 @@ export const CHANNEL_ACTIONS = {
   poll: NONE,
 } satisfies Record<string, z.ZodType>;
 
-/** What may be done to a durable task record. `alike` also retires the other blocked records of the same work (a job that hit the same wall on every run). */
-export const RECORD_ACTIONS = { dismiss: z.object({ alike: z.boolean().optional() }).strict() } satisfies Record<string, z.ZodType>;
+/**
+ * What may be done to a durable task record. `alike` names the other blocked records of the same work that go with it (a
+ * job that hit the same wall on every run). They are named, not found at the time of the request, so a record that
+ * appeared after the person looked is never retired by a confirmation that did not show it.
+ */
+export const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+export const RECORD_ACTIONS = { dismiss: z.object({ alike: z.array(z.string().regex(TASK_ID)).max(200).optional() }).strict() } satisfies Record<string, z.ZodType>;
 export type RecordActionName = keyof typeof RECORD_ACTIONS;
 export const isRecordAction = (name: string): name is RecordActionName => Object.hasOwn(RECORD_ACTIONS, name);
 export const DISMISSED_DETAIL = "Dismissed from the console.";
@@ -201,13 +206,15 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
     if (recordId !== undefined) {
       // Only a record of this channel that is parked on a person. Work in progress is stopped where it runs, not here.
       const mine = (task: { channelId: string; channelName?: string }) => task.channelId === channel.id || (channel.name !== undefined && task.channelName === channel.name);
-      const parked = (task: { status: string }) => task.status === "blocked" || task.status === "waiting";
+      // `waiting` is work with something still running behind it, not work parked on a person, so it is not dismissed here.
+      const parked = (task: { status: string }) => task.status === "blocked";
       const all = source.tasks.all();
       const record = all.find((task) => task.id === recordId && mine(task));
       if (!record) { audit("refused", { reason: "unknown task" }); return reply(res, 404, { error: "No such task in this channel." }); }
       if (!parked(record)) { audit("refused", { reason: `task is ${record.status}` }); return reply(res, 409, { error: "That task is no longer waiting on anyone, so there is nothing to dismiss." }); }
-      const alike = (checked.data as { alike?: boolean }).alike === true
-        ? all.filter((task) => task.id !== record.id && mine(task) && task.status === "blocked" && task.summary === record.summary && task.kind === record.kind) : [];
+      const named = new Set((checked.data as { alike?: string[] }).alike ?? []);
+      // Of the records named, only those that still are what the card stood for. One that has since been picked up again is left alone.
+      const alike = all.filter((task) => named.has(task.id) && task.id !== record.id && mine(task) && parked(task) && task.summary === record.summary && task.kind === record.kind);
       for (const task of [record, ...alike]) source.tasks.update(task.id, "abandoned", DISMISSED_DETAIL);
       audit("ok", { dismissed: 1 + alike.length });
       const done: ActionResponse = { ok: true, message: alike.length ? `Dismissed, with ${alike.length} earlier record${alike.length === 1 ? "" : "s"} of the same work.` : "Dismissed." };

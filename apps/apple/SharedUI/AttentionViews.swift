@@ -68,6 +68,7 @@ struct DecisionCardView: View {
     @State private var answering = false
     @State private var answer = ""
     @State private var dismissing = false
+    @State private var dismissed: DecisionCard?
 
     struct PendingAction: Identifiable, Equatable {
         var action: RunAction
@@ -120,12 +121,15 @@ struct DecisionCardView: View {
                     Button(card.answeredByReply ? "Reply in Thread" : "Open Thread") { openThread(key) }
                 }
                 if card.dismissTaskId != nil {
-                    Button("Dismiss", role: .destructive) { dismissing = true }.disabled(isActing)
+                    Button("Dismiss", role: .destructive) { dismissed = card; dismissing = true }.disabled(isActing)
                     .confirmationDialog("Dismiss this blocked work?", isPresented: $dismissing, titleVisibility: .visible) {
-                        Button(card.earlier > 0 ? "Dismiss All \(card.earlier + 1)" : "Dismiss", role: .destructive) { Task { await app.attention?.dismiss(card) } }
+                        // The card as it was when Dismiss was pressed: what the dialog says is exactly what is sent.
+                        let asked = dismissed ?? card
+                        Button(asked.earlier > 0 ? "Dismiss All \(asked.earlier + 1)" : "Dismiss", role: .destructive) { Task { await app.attention?.dismiss(asked) } }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text(card.work + "\nMarks it abandoned in the harness" + (card.earlier > 0 ? ", with the \(card.earlier) earlier record\(card.earlier == 1 ? "" : "s") of the same work" : "")
+                        let asked = dismissed ?? card
+                        Text(asked.work + "\nMarks it abandoned in the harness" + (asked.earlier > 0 ? ", with the \(asked.earlier) earlier record\(asked.earlier == 1 ? "" : "s") of the same work" : "")
                             + ". Nothing is deleted or posted to Slack.")
                     }
                     if isActing, !card.canDecideHere { ProgressView().controlSize(.small) }

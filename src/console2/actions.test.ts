@@ -395,7 +395,7 @@ test("a blocked task record can be dismissed, with the earlier records of the sa
       if (status !== "in_progress") tasks.update(task.id, status, "needs a person");
       return task.id;
     };
-    const [old1, old2, latest, other, running, elsewhere] = [make("daily digest", "blocked"), make("daily digest", "blocked"), make("daily digest", "blocked"), make("something else", "blocked"), make("daily digest", "in_progress"), make("daily digest", "blocked", "C_OTHER")];
+    const [old1, old2, latest, other, running, elsewhere, waiting] = [make("daily digest", "blocked"), make("daily digest", "blocked"), make("daily digest", "blocked"), make("something else", "blocked"), make("daily digest", "in_progress"), make("daily digest", "blocked", "C_OTHER"), make("daily digest", "waiting")];
     const path = (id: string) => `/console2/api/v1/channels/${f.channelId}/tasks/${id}/actions/dismiss`;
     const status = (id: string) => tasks.all().find((task) => task.id === id)!.status;
     const view = async () => (await (await fetch(`http://127.0.0.1:${b.port}/console2/api/v1/channels/${f.channelId}/tasks`, { headers: { host: "console.test" } })).json() as { active: { id: string; dismissable?: true }[] }).active;
@@ -407,6 +407,9 @@ test("a blocked task record can be dismissed, with the earlier records of the sa
     assert.equal((await post(path("nope"))).status, 404);
     assert.equal((await post(path(elsewhere))).status, 404, "a record of another channel is not reachable through this one");
     assert.equal((await post(path(running))).status, 409);
+    assert.equal((await post(path(waiting))).status, 409, "work with something still running behind it is not parked on a person");
+    assert.equal((await view()).find((task) => task.id === waiting)!.dismissable, undefined);
+    assert.equal((await post(path(latest), { alike: true })).status, 400, "the records that go with it are named, never found at the time");
     assert.equal(status(running), "in_progress");
 
     const one = await post(path(other));
@@ -415,16 +418,20 @@ test("a blocked task record can be dismissed, with the earlier records of the sa
     assert.equal(status(other), "abandoned");
     assert.equal(status(latest), "blocked");
 
-    const many = await post(path(latest), { alike: true });
+    // The card stood for the latest record and one earlier one. A third arrived after the person looked.
+    const arrived = make("daily digest", "blocked");
+    const many = await post(path(latest), { alike: [old1, other, running, waiting, elsewhere, "nope"] });
     assert.equal(many.status, 200);
-    assert.match(many.json().message, /2 earlier records/);
-    for (const id of [old1, old2, latest]) assert.equal(status(id), "abandoned");
+    assert.match(many.json().message, /1 earlier record of/);
+    for (const id of [old1, latest]) assert.equal(status(id), "abandoned");
+    for (const id of [old2, arrived]) assert.equal(status(id), "blocked", "a record the confirmation did not name stays");
+    assert.equal(status(waiting), "waiting");
     assert.equal(tasks.all().find((task) => task.id === latest)!.detail, "Dismissed from the console.");
     assert.equal(status(running), "in_progress");
     assert.equal(status(elsewhere), "blocked");
     assert.equal((await post(path(latest))).status, 409, "a second press finds nothing left to dismiss");
     const ok = s.audits.filter((entry) => entry.fields.action === "dismiss" && entry.fields.outcome === "ok");
-    assert.deepEqual(ok.map((entry) => [entry.fields.taskId, entry.fields.dismissed]), [[other, 1], [latest, 3]]);
+    assert.deepEqual(ok.map((entry) => [entry.fields.taskId, entry.fields.dismissed]), [[other, 1], [latest, 2]]);
     assert.equal(s.calls.length, 0, "no factory service is involved");
   } finally { await b.stop(); }
 
