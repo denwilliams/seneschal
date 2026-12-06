@@ -77,9 +77,28 @@ final class WorkflowStateTests: XCTestCase {
         XCTAssertEqual(model.runs.first?.status, "completed")
         XCTAssertTrue(api.sendAttempts.isEmpty); XCTAssertTrue(api.actionCalls.isEmpty)
         model.stop()
+        // An async API call admitted before stop may finish entering the transport afterward.
+        // Let that call drain, then verify cancellation prevents any subsequent poll.
+        await settle()
         let reads = api.attentionReads.count
         await settle()
         XCTAssertEqual(api.attentionReads.count, reads)
+    }
+
+    func testCancelledRefreshCannotStartIndexOrProgressReads() async {
+        let api = StubAPI(); api.workflowsJSON = #"{"runs":[]}"#
+        let model = model(api)
+        let refresh = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await model.refresh()
+            model.select(runId: "p")
+            await model.refreshDetail()
+            model.stop()
+        }
+        await refresh.value
+        await settle()
+        XCTAssertTrue(api.attentionReads.isEmpty)
+        XCTAssertNil(model.overview); XCTAssertNil(model.detail)
     }
 
     func testDetailsSelectAnOlderRunByStableIdentityAndRefreshItsProgress() async throws {

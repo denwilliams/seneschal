@@ -210,11 +210,12 @@ public final class ProjectWorkflows {
 
     /// Concurrent manual/poll refreshes share one read, rather than creating duplicate rows or overlapping polls.
     public func refresh() async {
+        guard !Task.isCancelled else { return }
         if let readTask { await readTask.value; return }
         let token = generation
         loading = true
         let task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, token == generation else { return }
             do {
                 var page = try await api.workflows(channelId: channelId)
                 guard page.channelId == nil || page.channelId == channelId else { throw HarnessError.decoding("Mismatched project identity.") }
@@ -246,7 +247,7 @@ public final class ProjectWorkflows {
         }
     }
     public func refreshDetail() async {
-        guard let id = selectedRunId else { return }
+        guard !Task.isCancelled, let id = selectedRunId else { return }
         detailGeneration += 1
         let token = detailGeneration
         detailLoading = true

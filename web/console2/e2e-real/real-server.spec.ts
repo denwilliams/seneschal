@@ -96,7 +96,7 @@ test("workflow runs come from the real endpoints: the list, the sheet, the merge
   const sheet = page.getByTestId("workflow-sheet");
   await expect(sheet).toBeVisible();
   await expect(page).toHaveURL(/run=frun_wait/);
-  await expect(sheet.getByRole("heading")).toContainText("acme/web#7");
+  await expect(sheet.getByRole("heading", { level: 2 })).toContainText("acme/web#7");
   await expect(sheet.getByTestId("workflow-waiting")).toContainText("approve or decline the merge");
   await expect(sheet.getByTestId("workflow-stage")).toHaveCount(5);
   const review = sheet.getByTestId("workflow-stage").filter({ hasText: "review" }).first();
