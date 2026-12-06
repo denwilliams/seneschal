@@ -19,7 +19,7 @@ export type ProgressObservation = { kind: "activity" } | { kind: "commentary"; t
 
 /** Share priority between queue admission/eviction and durable Slack coalescing. */
 function isImportantProgress(text: string): boolean {
-  return /\b(blocked|blocker|fail(?:s|ed|ing|ures?)?|error|passed|results?|fixed|repaired)\b/i.test(text);
+  return /\b(blocked|blocker|fail(?:s|ed|ing|ures?)?|time-?outs?|tim(?:e[ds]?|ing)[ -]+out|error|passed|results?|fixed|repaired)\b/i.test(text);
 }
 
 /** Only completed public commentary enters this record. No prompts, reasoning, tool arguments or output. */

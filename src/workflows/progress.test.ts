@@ -43,6 +43,14 @@ const failureUpdates = [
   "The suite failed in two places",
   "A test failure needs repair",
   "Two test failures need repair",
+  "The test suite timed out",
+  "The test suite times out",
+  "The test suite is timing out",
+  "Tests time out on the new branch",
+  "A test timeout needs investigation",
+  "Two test timeouts need investigation",
+  "The test suite timed-out",
+  "A test time-out needs investigation",
 ];
 
 for (const text of failureUpdates) {
@@ -100,7 +108,7 @@ for (const text of failureUpdates) {
 
 test("ordinary words containing failure substrings are not prioritized", () => {
   const h: ProgressHolder = {};
-  for (const text of ["Inspecting failover routing", "Reviewing the failureMode field", "Checking errorHandling options"]) say(h, text);
+  for (const text of ["Inspecting failover routing", "Reviewing the failureMode field", "Checking errorHandling options", "Reviewing timeoutMs settings", "Checking timeoutsEnabled options"]) say(h, text);
   assert.ok(h.progress!.entries.every((entry) => !entry.important));
 });
 
