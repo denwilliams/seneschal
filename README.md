@@ -586,7 +586,7 @@ The console is off by default because it shows harness internals that static art
 **Admin** in the console header opens `/console2/#/admin`. This is a fully trusted **operator** surface, not the Slack agent's limited admin tools. It is available whenever the console is enabled, independently of `webConsole.actions`, and has **no authentication by default**; opt into [Cloudflare Access session validation](#cloudflare-access-session-validation) for application-side enforcement. **Cloudflare Zero Trust or equivalent must protect the entire console and its APIs, including GET and POST `/console2/api/v1/config` and `/console2/api/v1/secrets`** (below the configured base-URL prefix). Do not expose this server publicly without that protection. Access grants full configuration administration, including trust boundaries, commands, users and channels. Proxy identity is not Slack approval; the agent's existing edit policy is unchanged.
 
 - **Raw YAML** edits the complete persisted file the harness was started with (including `HARNESS_CONFIG` when set), never an arbitrary client-supplied path. Raw text may include **literal secrets already in that file**. Environment references remain references; the API never returns expanded runtime configuration, credential stores or env-file contents. Do not paste resolved credentials into the editor; use existing environment references.
-- **Basic settings** patches the same draft: global model/thinking defaults, existing channels' description, preferences, model/thinking overrides, and shared **connector definitions**. Uncheck **Explicit override** to inherit (or leave description unset). Forms preserve unrelated text, comments and references; a flow map containing an edited field may be reformatted. Shared YAML aliases that would change another field are refused; edit them explicitly in full raw mode.
+- **Basic settings** patches the same draft: global model/thinking defaults, existing channels' description, preferences, model/thinking overrides, safe canned-response button enablement, and shared **connector definitions**. Uncheck **Explicit override** to inherit (or leave description unset). Forms preserve unrelated text, comments and references; a flow map containing an edited field may be reformatted. Shared YAML aliases that would change another field are refused; edit them explicitly in full raw mode.
 - **Default scheduling timezone** edits only `schedules.timezone`, the global fallback for schedules that do not specify a timezone. Unset uses built-in `UTC`; enable **Explicit override** to add/change a runtime-supported timezone (for example `Australia/Sydney`), or uncheck it to remove the override. Basic edits validate this field server-side before patching. Existing tasks and their explicit timezones are not rewritten or retimed; timer changes may require a restart. References such as `${SCHEDULE_TIMEZONE}`, aliases/anchors, flow mappings and unsupported types stay untouched and direct you to Raw YAML; use a block mapping with a literal timezone to enable the control. No other scheduling controls or agent permissions are added.
 - **Connectors** lists the account catalogue and supports adding unique names, editing and confirmed removal. The supported transports are **stdio** (command, argument rows and environment entries) and **HTTP** (URL and header entries). Click **Add environment/header entry** to include a new name/value row in the draft. **Connector YAML** edits only the selected definition, including advanced settings such as `oauth`, `description` and `allowTools`; basic edits never replace those settings. Valid changes follow you between connector form, connector YAML and full-config Raw YAML. Malformed YAML stays available to correct and blocks switching/saving rather than partially applying edits. Definitions do not grant channel access, and removing one never rewrites channel references or private connector definitions. All operations are draft-only until **Validate and save**, using the same loader validation, revision check, backup and reload flow. Other sections remain editable in full raw mode.
 - Switching modes retains edits. Drafts survive navigating within the console but are **memory-only**, not local-storage or server drafts; closing/reloading the browser warns when unsaved changes exist. Copy your draft before reloading the persisted file after a conflict.
@@ -776,7 +776,25 @@ No new configuration or provider-specific live-injection API is required.
 
 ### Canned-response buttons
 
-Set `interactiveComponents.enabled: true` in `defaults` (or per channel) to let
+In web-console **Admin → Basic settings**, use **Default canned-response buttons enabled**
+to choose unset (built-in false), enabled (explicit true), or disabled (explicit
+false). Existing channels have **Channel canned-response buttons enabled** with
+inherit/enabled/disabled choices, plus the effective value and its source. Explicit
+false overrides a global true. Unsetting removes only the `enabled` leaf; opening,
+validating or saving unrelated settings never enables buttons. Both controls patch
+the same draft as Raw YAML and use the existing validation, revision checks,
+backups, atomic save and reload behavior. Values survive reopening the page;
+already-open sessions and active turns may still use their previous configuration.
+There is no forced restart. References, aliases, flow mappings and unsupported
+shapes stay unchanged and require explicit Raw YAML editing (block mappings with
+a literal boolean enable Basic controls).
+
+This switch enables only the existing `ask_canned_response` feature and its fixed
+responses. It does not authorize scripts, HTTP callbacks, arbitrary Slack buttons,
+new identities, wider user access or factory approvals. Click authorization,
+originating-conversation routing, quiet-run and replay protections are unchanged.
+
+Alternatively, set `interactiveComponents.enabled: true` in `defaults` (or per channel) to let
 an assistant use `ask_canned_response` in an active thread. It can present only
 fixed canned choices: `yes`, `no`, `continue`, `stop`, and `cancel` — for
 example `["yes", "no"]`. A click replaces the buttons and resumes the same
