@@ -243,12 +243,21 @@ async function turn(channelId, threadKey, text) {
   live(channelId, threadKey, { kind: "tool_start", callId: `m${c.nextId}a`, name: "read" });
   await sleep(700);
   live(channelId, threadKey, { kind: "tool_end", callId: `m${c.nextId}a`, name: "read", isError: false });
-  const reply = REPLIES[replyIndex++ % REPLIES.length](text);
+  // Opt-in speech smoke fixture models a tool message followed by a separate, tool-free final answer.
+  const speechFixture = args.includes("--speech-fixtures");
+  if (speechFixture) {
+    add(channelId, threadKey, "assistant", "Checking the synthetic fixture.", { toolCalls: [{ callId: `m${c.nextId}a`, name: "read", status: "ok" }] });
+    live(channelId, threadKey, { kind: "message_end" });
+    live(channelId, threadKey, { kind: "message_start" });
+  }
+  const reply = speechFixture
+    ? "Synthetic spoken reply. The full written response stays available after stopping speech. " + "This is a deliberately long public safe fixture for checking keyboard dismissal. ".repeat(12)
+    : REPLIES[replyIndex++ % REPLIES.length](text);
   for (const piece of reply.match(/\S+\s*|\s+/g)) {
     live(channelId, threadKey, { kind: "text_delta", delta: piece });
     await sleep(28);
   }
-  add(channelId, threadKey, "assistant", reply, { model: "mock/streamer", toolCalls: [{ callId: `m${c.nextId}a`, name: "read", status: "ok" }] });
+  add(channelId, threadKey, "assistant", reply, { model: "mock/streamer", ...(speechFixture ? {} : { toolCalls: [{ callId: `m${c.nextId}a`, name: "read", status: "ok" }] }) });
   live(channelId, threadKey, { kind: "message_end" });
   c.running = false;
   publish(channelId, threadKey, { type: "tree" });

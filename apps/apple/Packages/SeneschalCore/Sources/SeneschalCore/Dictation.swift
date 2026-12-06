@@ -54,6 +54,8 @@ public final class DictationModel {
     /// The composer that started the current recording. Other composers show an idle microphone.
     public private(set) var owner: String?
     public private(set) var modelReady = false
+    /// The explicitly enabled output owner. Recording always wins; no synthesized audio is queued for transcription.
+    @ObservationIgnored public weak var spokenReplies: SpokenRepliesModel?
 
     @ObservationIgnored private let recognizer: SpeechRecognizer?
     @ObservationIgnored private let capture: AudioCapture?
@@ -79,6 +81,7 @@ public final class DictationModel {
             return
         }
         guard !isBusy else { return }
+        spokenReplies?.stop()
         generation += 1
         let run = generation
         self.owner = owner

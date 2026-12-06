@@ -37,6 +37,8 @@ public final class ConversationModel {
     public private(set) var connection: ConnectionStatus = .idle
     public private(set) var loadError: HarnessError?
     public private(set) var isLoadingOlder = false
+    /// Attached only by an explicitly opted-in foreground client; absent on iOS and background conversations.
+    public var spokenReplies: SpokenRepliesModel?
     /// What is typed and not sent. Persisted per conversation.
     public var composerText: String {
         didSet { if composerText != oldValue { saveDraft(composerText) } }
@@ -77,6 +79,7 @@ public final class ConversationModel {
         streamTask?.cancel(); streamTask = nil
         refreshTask?.cancel(); refreshTask = nil
         connection = .idle
+        spokenReplies?.setEnabled(false)
         // The preview is only meaningful while the stream is attached.
         state.connectionReset()
     }
@@ -96,6 +99,7 @@ public final class ConversationModel {
             if Task.isCancelled { return }
             // Whatever was streaming when the connection dropped is unknowable from here. History decides.
             state.connectionReset()
+            spokenReplies?.resetConnection()
             connection = .reconnecting(failure)
             attempt += 1
             try? await Task.sleep(for: timing.reconnectDelay(attempt))
@@ -105,14 +109,17 @@ public final class ConversationModel {
     private func handle(_ event: ConsoleEvent) {
         switch event.type {
         case .hello:
+            spokenReplies?.resetConnection()
             connection = .live
             // (Re)attached: read the authoritative snapshot rather than trusting anything remembered from before.
             requestRefresh()
         case .thread:
             guard let live = event.event else { return }
+            spokenReplies?.observe(live)
             state.apply(live)
             if live.kind == .messageEnd || live.kind == .toolEnd { requestRefresh() }
         case .resync:
+            spokenReplies?.resetConnection()
             state.connectionReset()
             requestRefresh()
         case .tree:
@@ -137,10 +144,13 @@ public final class ConversationModel {
     }
 
     public func refresh() async {
+        let speech = spokenReplies
+        let speechEpoch = speech?.epoch
         do {
             let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
             if Task.isCancelled { return }
             state.applyNewest(page)
+            if let speech, let speechEpoch, spokenReplies === speech { speech.receive(page, epoch: speechEpoch) }
             loadError = nil
         } catch let error as HarnessError { loadError = error
         } catch is CancellationError {

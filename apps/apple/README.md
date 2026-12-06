@@ -88,7 +88,7 @@ window and exits. The variables are listed in `macOS/DevelopmentHooks.swift` (de
 
 The composer has a microphone (Shift-Command-D on the Mac). Speech is turned into text on the device
 with Parakeet TDT 0.6b v3 through the FluidAudio package, and lands in the composer as editable text.
-It never sends on its own, and replies are text only.
+It never sends on its own. On the Mac, replies stay text-only unless you enable **Speak replies** in that conversation.
 
 - Apple silicon only. Elsewhere the microphone is hidden.
 - The model is not in the repository or the app bundle. The first use downloads it from Hugging Face
@@ -96,3 +96,12 @@ It never sends on its own, and replies are text only.
   it works offline. Audio is held in memory only and never leaves the device.
 - To exercise the whole path without speaking, put a recording in the debug app's temporary directory
   and launch with `SENESCHAL_DICTATE_FILE=<name>`; the transcript is printed. `say -o` makes a recording.
+
+## Optional spoken replies (Mac)
+
+Enable **Speak replies** in a conversation to hear newly completed assistant replies using native
+macOS synthesis. It is not saved or shared with background conversations; navigation/window
+activation changes reset it. **Stop speaking** or **Escape** dismisses audio without removing the
+text or disabling the next reply. Starting dictation stops output; replies finishing while dictation
+is busy stay silent. No conversational interruptions/barge-in or automatic submission are added.
+See [voice requirements, privacy, tests and native smoke steps](../../docs/native-spoken-replies.md).
