@@ -116,6 +116,22 @@ function nodeAtStringPath(doc: Document, path: string[]): unknown {
   return node;
 }
 
+/** This boolean control never rewrites a flow mapping, resolves a reference, or follows an alias. */
+function interactiveValues(raw: unknown, doc: Document, scope: string[]) {
+  const path = [...scope, "interactiveComponents", "enabled"];
+  const present = hasPath(raw, path);
+  const leaf = nodeAtStringPath(doc, path);
+  let basic = !present || isScalar(leaf) && typeof leaf.value === "boolean" && !leaf.anchor && !leaf.tag;
+  for (let depth = 0; depth < path.length; depth++) {
+    const node = nodeAtStringPath(doc, path.slice(0, depth));
+    // Empty block parents can accept a child; explicit nulls and other scalars cannot.
+    if (node !== undefined && node !== null && !(isScalar(node) && node.value === null && node.source === "" && !node.anchor && !node.tag)
+      && !(isMap(node) && !node.flow && !node.anchor && !node.tag
+        && node.items.every((pair) => isScalar(pair.key) && !pair.key.anchor && !pair.key.tag && pair.key.value !== "<<"))) basic = false;
+  }
+  return { basic, present, ...(basic && present && isScalar(leaf) ? { enabled: leaf.value as boolean } : {}) };
+}
+
 /** Inspection does not require a valid schema, so an operator can fix invalid settings in either mode. */
 export function inspectOperatorConfig(text: string) {
   const raw: unknown = parseYaml(text) ?? {};
@@ -152,9 +168,11 @@ export function inspectOperatorConfig(text: string) {
     })(),
     contextDefaults,
     recentConversationDefaults: recentDefaults,
-    defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]) },
+    defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]),
+      interactiveComponents: interactiveValues(raw, doc, ["defaults"]) },
     channels: Object.entries(record(raw.channels) ? raw.channels : {}).map(([key, value]) => ({ key, ...values(value),
-      context: contextValues(value, doc, ["channels", key, "context"]) })),
+      context: contextValues(value, doc, ["channels", key, "context"]),
+      interactiveComponents: interactiveValues(raw, doc, ["channels", key]) })),
   };
 }
 
@@ -204,6 +222,13 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
         if (!form.schedules.basic) throw new OperatorConfigError(422, "schedules.timezone uses a reference, alias, or unsupported YAML shape. Edit schedules explicitly in Raw YAML (use a block mapping with a literal timezone for Basic settings).");
         if (!edit.remove && !validTimezone(edit.value)) throw new OperatorConfigError(422, "schedules.timezone requires a non-empty timezone accepted by the runtime, such as UTC or Australia/Sydney.");
       }
+      const interactivePath = p.at(-1) === "enabled" && (p.length === 3 && p[0] === "defaults" && p[1] === "interactiveComponents"
+        || p.length === 4 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && p[2] === "interactiveComponents");
+      if (interactivePath) {
+        if (edit.remove ? edit.value !== undefined : typeof edit.value !== "boolean") throw new OperatorConfigError(422, "interactiveComponents.enabled requires a boolean; unset the field without a value to inherit.");
+        const setting = p[0] === "defaults" ? form.defaults.interactiveComponents : form.channels.find((c) => c.key === p[1])!.interactiveComponents;
+        if (!setting.basic) throw new OperatorConfigError(422, "This interactiveComponents mapping, reference or YAML alias cannot be edited safely in Basic settings. Use Raw YAML; the draft is unchanged.");
+      }
       const scalar = edit.remove || typeof edit.value === "string";
       const recentPath = p.length === 3 && p[0] === "defaults" && p[1] === "recentConversations"
         || p.length === 4 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && p[2] === "recentConversations";
@@ -222,7 +247,7 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
           throw new OperatorConfigError(422, "This context mapping, reference or YAML alias cannot be edited safely in Basic settings. Edit it explicitly in Raw YAML; the draft is unchanged.");
         }
       }
-      const allowed = timezonePath || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
+      const allowed = timezonePath || interactivePath || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
         || scalar && (p.length === 2 && p[0] === "defaults" && ["model", "thinkingLevel", "preferences"].includes(p[1]!)
         || p.length === 3 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && fields.some((field) => field === p[2]))
         || entry && !!connector && edit.remove
