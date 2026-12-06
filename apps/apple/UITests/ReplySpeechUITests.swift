@@ -43,7 +43,7 @@ final class ReplySpeechUITests: XCTestCase {
         XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
         for _ in 0..<10 {
             if reply.exists { break }
-            transcript.scrollDown()
+            transcript.scroll(byDeltaX: 0, deltaY: -300)
         }
         XCTAssertTrue(reply.waitForExistence(timeout: 5), app.debugDescription)
     }
