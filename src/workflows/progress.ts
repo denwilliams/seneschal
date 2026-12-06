@@ -17,6 +17,11 @@ export type ProgressJournal = {
 export type ProgressHolder = { progress?: ProgressJournal };
 export type ProgressObservation = { kind: "activity" } | { kind: "commentary"; text: string; id?: string };
 
+/** Share priority between queue admission/eviction and durable Slack coalescing. */
+function isImportantProgress(text: string): boolean {
+  return /\b(blocked|blocker|fail(?:s|ed|ing|ures?)?|error|passed|results?|fixed|repaired)\b/i.test(text);
+}
+
 /** Only completed public commentary enters this record. No prompts, reasoning, tool arguments or output. */
 export function appendProgress(holder: ProgressHolder, identity: ProgressIdentity, observation: ProgressObservation, at: number): void {
   const journal = holder.progress ??= { sequence: 0, entries: [] };
@@ -30,7 +35,7 @@ export function appendProgress(holder: ProgressHolder, identity: ProgressIdentit
   if (journal.entries.some((entry) => entry.id === id)) return;
   // Repeated narration is not new work. Keep the first observation within the recent window.
   if (journal.entries.slice(-5).some((entry) => entry.runKey === identity.runKey && entry.text === text)) return;
-  const important = /\b(blocked|blocker|failed|failure|error|passed|results?|fixed|repaired)\b/i.test(text);
+  const important = isImportantProgress(text);
   journal.entries.push({ ...identity, seq: ++journal.sequence, id, at, text, important });
   journal.entries = journal.entries.slice(-MAX_PROGRESS);
   journal.activity = { ...identity, at };
@@ -42,7 +47,7 @@ export function progressRecorder(persist: (observation: ProgressObservation) => 
   let activityAt = 0;
   let running: Promise<void> | undefined;
   const pending: ProgressObservation[] = [];
-  const important = (value: ProgressObservation) => value.kind === "commentary" && /\b(blocked|blocker|failed|failure|error|passed|results?|fixed|repaired)\b/i.test(value.text);
+  const important = (value: ProgressObservation) => value.kind === "commentary" && isImportantProgress(value.text);
   const start = () => {
     if (running || !pending.length) return;
     running = Promise.resolve().then(async () => {

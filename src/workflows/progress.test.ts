@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appendProgress, progressView, progressRecorder, type ProgressHolder } from "./progress.ts";
+import { appendProgress, progressView, progressRecorder, MAX_PROGRESS, type ProgressHolder } from "./progress.ts";
 import { deliverWorkflowProgress } from "../slack/workflow-progress.ts";
 const identity = { stage: "implement", agent: "coder", attempt: 1, runKey: "sub-test" };
 const say = (h: ProgressHolder, text: string, id = text, at = 1_700_000_000_000) => appendProgress(h, identity, { kind: "commentary", text, id }, at);
@@ -34,6 +34,74 @@ test("rolling delivery coalesces noise but retains blockers and results beyond s
   assert.ok(posts.every((text) => text.includes("Blocked on synthetic dependency")));
   assert.ok(posts.every((text) => text.length < 3000));
   await delivery(h, async () => { assert.fail("duplicate observation was sent again"); }, 1_700_001_000_000);
+});
+
+const failureUpdates = [
+  "The suite fails in two places",
+  "Two tests fail on the new branch",
+  "The suite is failing in two places",
+  "The suite failed in two places",
+  "A test failure needs repair",
+  "Two test failures need repair",
+];
+
+for (const text of failureUpdates) {
+  test(`failure commentary survives throttled Slack coalescing: ${text}`, async () => {
+    const h: ProgressHolder = {}; const posts: string[] = [];
+    const now = 1_700_000_000_000;
+    const post = async (value: string) => { posts.push(value); };
+    say(h, "Starting the suite");
+    await delivery(h, post, now);
+    say(h, "Inspecting the fixture");
+    say(h, text);
+    say(h, "Looking at the first affected component");
+    assert.equal(h.progress!.entries.find((entry) => entry.text === text)!.important, true);
+    assert.equal(await delivery(h, post, now + 1), 9_999);
+    assert.equal(posts.length, 1, "throttling still applies");
+    await delivery(h, post, now + 10_000);
+    assert.equal(posts.length, 2);
+    assert.ok(posts[1]!.includes(text), "later ordinary narration must not coalesce away a failure");
+    assert.ok(posts[1]!.includes("Looking at the first affected component"));
+    assert.ok(!posts[1]!.includes("Inspecting the fixture"), "ordinary narration still coalesces");
+    await delivery(h, async () => { assert.fail("failure was delivered twice"); }, now + 20_000);
+  });
+
+  for (const failureFirst of [false, true]) {
+    test(`failure survives persistence queue overflow (${failureFirst ? "already queued" : "arriving full"}): ${text}`, async () => {
+      const h: ProgressHolder = {};
+      let release!: () => void, entered!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      let first = true;
+      const errors: unknown[] = [];
+      const recorder = progressRecorder(async (observation) => {
+        if (first) { first = false; entered(); await held; }
+        appendProgress(h, identity, observation, 1_700_000_000_000);
+      }, (error) => { errors.push(error); });
+      const update = (value: string) => recorder.progress({ kind: "update", ...identity, text: value });
+      update("Starting persistence");
+      await started;
+      if (failureFirst) update(text);
+      for (let i = 0; i < MAX_PROGRESS - (failureFirst ? 1 : 0); i++) update(`Inspecting component ${i}`);
+      // At capacity, a failure must displace noise; an already queued failure must not be the noise displaced.
+      update(failureFirst ? "Tests passed after repair" : text);
+      update("More ordinary narration after overflow");
+      release();
+      await recorder.close();
+      assert.deepEqual(errors, [], "persistence succeeded");
+      const entries = progressView(h, false)!.entries;
+      assert.equal(entries.length, MAX_PROGRESS, "durable catch-up remains bounded");
+      assert.ok(entries.some((entry) => entry.text === text && entry.important), "catch-up must retain the failure");
+      assert.ok(!entries.some((entry) => entry.text === "More ordinary narration after overflow"));
+      if (failureFirst) assert.ok(entries.some((entry) => entry.text === "Tests passed after repair"));
+    });
+  }
+}
+
+test("ordinary words containing failure substrings are not prioritized", () => {
+  const h: ProgressHolder = {};
+  for (const text of ["Inspecting failover routing", "Reviewing the failureMode field", "Checking errorHandling options"]) say(h, text);
+  assert.ok(h.progress!.entries.every((entry) => !entry.important));
 });
 
 test("rate-limit deadlines survive restart and unknown sends are not replayed", async () => {
