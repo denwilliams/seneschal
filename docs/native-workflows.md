@@ -77,11 +77,31 @@ scripts/workflow-screenshots.sh
 The opt-in UI tests cover discovery, factory details, custom parent review,
 empty vs unavailable and project separation, and retain screenshot attachments.
 The capture script writes public-safe native list/factory/custom window PNGs to
-`docs/screenshots/native-workflows/`. Inspect and optimize those actual captures
-before publishing. **This implementation environment is Linux without Xcode or
-a Mac window server: native UI tests and actual Mac screenshots could not be
-run/captured here.** Website screenshots are website evidence only, not substitutes
-for native rendering. Native capture/build verification remains a review gap.
+`docs/screenshots/native-workflows/`. Inspect those actual captures before publishing.
+The **Native companion** pull-request job runs these checks on `macos-15` and retains
+the Xcode test results, UI attachments and screenshots as the `native-workflows`
+artifact. It has read-only repository permissions and never publishes or deploys.
+
+[Verified native run](https://github.com/denwilliams/seneschal/actions/runs/47614613328)
+at `bb89539e96ee409f64e24668ee39af01a851a02a`: shared Swift tests completed with
+102 passed, 6 skipped (real-server tests require an explicitly configured harness),
+and no failures; Mac and iPhone simulator builds passed; all 3 Mac UI tests passed.
+Actual Mac window captures from that run are committed below. All content is
+synthetic, including the adjacent main conversation. iPhone rendering/UI tests
+and testing against a real harness remain outside this evidence; the local coding
+sandbox is Linux, and the native checks ran on the hosted Mac, not locally.
+
+### Mac workflow list
+
+![Mac workflow list, light appearance](screenshots/native-workflows/list.png)
+
+### Factory stage and attempt details
+
+![Mac factory run, light appearance](screenshots/native-workflows/factory.png)
+
+### Custom workflow parent-review gate
+
+![Mac custom workflow run, dark appearance](screenshots/native-workflows/custom.png)
 
 Rollback: revert this feature commit. No configuration, workflow engine,
 permissions, persistence schema or migration changes are needed.
