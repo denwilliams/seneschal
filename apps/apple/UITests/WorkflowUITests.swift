@@ -9,7 +9,7 @@ final class WorkflowUITests: XCTestCase {
         app.launchEnvironment["SENESCHAL_PANE"] = "workflows"
         if let run { app.launchEnvironment["SENESCHAL_OPEN_RUN"] = run }
         app.launch()
-        XCTAssertTrue(app.otherElements["workflowBrowser"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["refreshWorkflows"].waitForExistence(timeout: 15), app.debugDescription)
         return app
     }
 
@@ -40,7 +40,9 @@ final class WorkflowUITests: XCTestCase {
         XCTAssertFalse(app.buttons["workflow-frun_native_running"].exists)
         app.terminate()
         app = launch(project: "C0ARCHIVE")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "runtime is not open")).firstMatch.waitForExistence(timeout: 10))
+        let unavailable = app.descendants(matching: .any)["workflowAvailability"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(unavailable.label.contains("runtime is not open"))
         XCTAssertFalse(app.staticTexts["emptyWorkflows"].exists)
     }
 

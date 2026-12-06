@@ -34,6 +34,7 @@ jobs:
         run: xcodebuild -project Seneschal.xcodeproj -scheme SeneschalPhone -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
         working-directory: apps/apple
       - name: Start the public-safe synthetic harness
+        id: mock
         run: |
           node apps/apple/MockHarness/server.mjs --port 4031 --workflow-fixtures > "$RUNNER_TEMP/mock-harness.log" 2>&1 &
           for attempt in {1..30}; do
@@ -44,7 +45,15 @@ jobs:
       - name: Native Mac UI regressions
         run: xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac -derivedDataPath build -destination 'platform=macOS' -resultBundlePath build/WorkflowUITests.xcresult test
         working-directory: apps/apple
+      - name: Export native UI attachments for inspection
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d build/WorkflowUITests.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/WorkflowUITests.xcresult --output-path build/workflow-attachments
+          fi
+        working-directory: apps/apple
       - name: Capture actual Mac workflow windows
+        if: ${{ !cancelled() && steps.mock.outcome == 'success' }}
         run: scripts/workflow-screenshots.sh
         working-directory: apps/apple
       - name: Retain native test results and synthetic screenshots
@@ -54,5 +63,6 @@ jobs:
           name: native-workflows
           path: |
             apps/apple/build/WorkflowUITests.xcresult
+            apps/apple/build/workflow-attachments
             docs/screenshots/native-workflows/*.png
           if-no-files-found: warn

@@ -27,6 +27,7 @@ struct WorkflowBrowser: View {
                         if let page = model.overview {
                             if let message = page.availabilityMessage {
                                 Label(message, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("workflowAvailability")
                             }
                             if model.runs.isEmpty && model.error == nil && page.availabilityMessage == nil {
                                 Text("No workflow runs reported.").foregroundStyle(.secondary).accessibilityIdentifier("emptyWorkflows")
