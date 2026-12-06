@@ -236,7 +236,7 @@ export function fixture(t: TestContext, options: FixtureOptions = {}) {
 export type Fixture = ReturnType<typeof fixture>;
 
 /** One process's worth of runtime: the channel's store opened with the recovery gate, workflow runs and a fake GitHub wired in. */
-export async function openProcess(f: Fixture, recovered?: (outcome: RecoveryOutcome) => void, extra: { factoryProblem?: (run: FactoryRunData) => string | undefined } = {}) {
+export async function openProcess(f: Fixture, recovered?: (outcome: RecoveryOutcome) => void, extra: { factoryProblem?: (run: FactoryRunData) => string | undefined; onFactoryRunChange?: (channel: ResolvedChannel, run: FactoryRunData) => void } = {}) {
   const modelRuntime = await f.ready;
   const probe = (runtimes: ChannelRuntimes): CreateThreadSessionOptions => ({
     channel: f.channel, threadKey: "channel-runtime", harnessName: "Test", slackChannelLabel: "#factory", botUserId: "UBOT", modelRuntime, runtimes, initialUserId: "U1",
@@ -246,6 +246,7 @@ export async function openProcess(f: Fixture, recovered?: (outcome: RecoveryOutc
   const runtimes: ChannelRuntimes = new ChannelRuntimes({
     modelRuntime,
     factoryGitHub: () => f.github,
+    onFactoryRunChange: extra.onFactoryRunChange,
     ...(f.needsInfoMs !== undefined ? { factoryNeedsInfoMs: () => f.needsInfoMs! } : {}),
     ...(f.assumeAfterMs !== undefined ? { factoryAssumeAfterMs: () => f.assumeAfterMs! } : {}),
     subagentHost: {

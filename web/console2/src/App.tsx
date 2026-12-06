@@ -79,6 +79,10 @@ export default function App() {
   const onEvent = useCallback((event: ConsoleEvent) => {
     if (event.type === "tree") { setTreeToken((n) => n + 1); return; }
     if (event.type === "hello") return;
+    if (event.type === "workflows") {
+      if (watchRef.current.startsWith(`${event.channelId}\n`)) setTreeToken((n) => n + 1);
+      return;
+    }
     const current = `${event.channelId}\n${event.threadKey}`;
     if (current !== watchRef.current) return;
     if (event.type === "resync") { setDraft(undefined); setTranscriptToken((n) => n + 1); return; }

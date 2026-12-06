@@ -1,3 +1,4 @@
+import { progressView } from "../workflows/progress.ts";
 import type { TaskWorkflow } from "../tasks/workflow.ts";
 import type { WorkflowRunView } from "./api-types.ts";
 
@@ -27,6 +28,7 @@ export function taskWorkflowRunView(workflow: TaskWorkflow, direct: boolean, opt
     unknown: "No live worker is confirmed. The persisted working attempt may have been interrupted or finished without submitting. The cause is unknown; inspect before retrying.",
   };
   return {
+    ...(workflow.progress ? { progress: progressView(workflow, direct) } : {}),
     taskControl: { revision: workflow.revision, actions: options.actions && workflow.status === "active" ? ["stop", ...(options.bump ? ["bump" as const] : [])] : [] },
     taskActivity: { state, summary: summaries[state], ...(activityAt > 0 ? { lastAt: new Date(activityAt).toISOString() } : {}),
       ...(!direct && (options.blocked || step?.status === "working" && step.diagnostic?.detail) ? { diagnostic: bound(options.blocked || step!.diagnostic!.detail) } : {}) },

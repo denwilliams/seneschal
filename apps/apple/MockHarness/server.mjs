@@ -83,6 +83,19 @@ if (args.includes("--workflow-fixtures")) {
   workflowRuns.splice(0, workflowRuns.length, ...page.runs);
 }
 
+// Synthetic live snapshots for native rendering/polling regressions. No conversation node is required.
+let progressFixtureAt;
+function progressFixture(run) {
+  if (!args.includes("--workflow-fixtures") || run.runId !== "frun_native_running") return run;
+  progressFixtureAt ??= Date.now();
+  const entries = [{ sequence: 1, stage: "implement", attempt: 1, agent: "coder", at: new Date(progressFixtureAt).toISOString(),
+    text: "Inspected synthetic workflow components.", important: false }];
+  if (Date.now() - progressFixtureAt >= 1500) entries.push({ sequence: 2, stage: "implement", attempt: 1, agent: "coder",
+    at: new Date(progressFixtureAt + 1500).toISOString(), text: "Synthetic tests passed; preparing review.", important: true });
+  return { ...run, progress: { firstSequence: 1, lastSequence: entries.length, truncated: false, entries,
+    lastActivity: { stage: "implement", attempt: 1, at: entries.at(-1).at } } };
+}
+
 // What the console may do to each run now, as the real harness derives it from the run's state. Merge approval needs the
 // run-scoped verification a browser gets as a cookie; here Slack "confirms" by itself a few seconds after it is asked.
 const MERGE_COOKIE = "harness-merge-verification";
@@ -415,7 +428,7 @@ const server = createServer(async (req, res) => {
     if (parts.length === 4 && parts[2] === "threads") return json(res, 200, transcript(ch.id, parts[3], url.searchParams));
     if (parts.length === 4 && parts[2] === "workflows") {
       const run = ch.id === "C0SENESCHAL" ? workflowRuns.find((candidate) => candidate.runId === parts[3]) : undefined;
-      return run ? json(res, 200, { channelId: ch.id, run: runView(run, req) }) : json(res, 404, { error: "No such run." });
+      return run ? json(res, 200, { channelId: ch.id, run: progressFixture(runView(run, req)) }) : json(res, 404, { error: "No such run." });
     }
     if (parts.length === 3) {
       const body = surface(ch, parts[2], url.searchParams);

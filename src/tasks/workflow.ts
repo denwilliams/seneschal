@@ -18,6 +18,7 @@ export interface WorkflowStep extends WorkflowStepDefinition {
   diagnostic?: { at: number; interrupted: boolean; detail: string };
 }
 export interface TaskWorkflow {
+  progress?: import("../workflows/progress.ts").ProgressJournal;
   id: string;
   channelId: string;
   parentThreadKey: string;

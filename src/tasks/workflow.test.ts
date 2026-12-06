@@ -704,3 +704,69 @@ test("legacy reply migration identity survives real-store reopen, including abor
   assert.equal(posts, 1); assert.equal(updates.at(-1), "1700000001.000100");
   assert.deepEqual(await f.store().taskWorkflow(w.id), migrated);
 });
+
+
+test("custom subagent progress is durable before report, attempt-scoped, revision-neutral and never approves gates", async (t) => {
+  const f = await fixture(t);
+  const role = { name: "writer", requireApproval: false } as ResolvedSubagent;
+  let captured!: SubagentRunRequest, release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const runner: SubagentRunner = { run: async (request) => {
+    captured = request;
+    request.onActivity?.();
+    request.onProgress?.({ kind: "update", agent: "writer", runKey: request.runKey!, text: "Drafting synthetic report; tests passed.", observationId: "same" });
+    request.onProgress?.({ kind: "update", agent: "writer", runKey: request.runKey!, text: "Drafting synthetic report; tests passed.", observationId: "same" });
+    await held;
+    return { agent: "writer", status: "done", summary: "Report", runKey: request.runKey! };
+  } };
+  const call = tools({ ...f.ctx, agents: [role], runner: () => runner });
+  const initial = await create(call, [{ ...definitions[0]!, agent: "writer" }]);
+  const running = call("run_task_workflow_step", ref(initial));
+  let live!: TaskWorkflow;
+  for (let i = 0; i < 100; i++) {
+    live = (await f.store().taskWorkflow(initial.id))!;
+    if (live.progress?.entries.length) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(live.progress!.entries.length, 1);
+  assert.equal(live.steps[0]!.status, "working");
+  assert.equal(live.progress!.entries[0]!.runKey, live.steps[0]!.runKey);
+  assert.equal(live.revision, initial.revision + 1, "progress does not invalidate parent/tool revisions");
+  const { taskWorkflowRunView } = await import("../console2/task-workflows.ts");
+  assert.match(taskWorkflowRunView(live, false).progress!.entries[0]!.text!, /tests passed/);
+  assert.ok(!JSON.stringify(taskWorkflowRunView(live, true).progress).includes("Drafting"));
+  release(); await running;
+  captured.onProgress?.({ kind: "update", agent: "writer", runKey: captured.runKey!, text: "Too late" });
+  await f.reopen();
+  const restored = (await f.store().taskWorkflow(initial.id))!;
+  assert.equal(restored.progress!.entries.length, 1);
+  assert.equal(restored.status, "active"); assert.equal(restored.steps[0]!.status, "working", "reports do not submit or approve");
+});
+
+
+test("progress reservations and retry deadlines survive real-store reopen without changing workflow authority", async (t) => {
+  const { appendProgress, progressView } = await import("../workflows/progress.ts");
+  const { deliverWorkflowProgress } = await import("../slack/workflow-progress.ts");
+  const f = await fixture(t); const w = await create(tools(f.ctx));
+  const at = 1_700_000_000_000;
+  await f.store().changeTaskWorkflow(w.id, (current) => {
+    appendProgress(current!, { stage: "draft", agent: "writer", attempt: 1, runKey: "old-attempt" }, { kind: "commentary", text: "Blocked on synthetic input" }, at);
+    appendProgress(current!, { stage: "draft", agent: "writer", attempt: 2, runKey: "rework-attempt" }, { kind: "commentary", text: "Synthetic repair passed" }, at + 1);
+    return current!;
+  });
+  let sends = 0;
+  await deliverWorkflowProgress({ store: f.store(), kind: "task", id: w.id, now: at,
+    post: async () => { sends++; throw { retryAfter: 400 }; } });
+  await f.reopen();
+  await deliverWorkflowProgress({ store: f.store(), kind: "task", id: w.id, now: at + 399_999,
+    post: async () => { assert.fail("persisted Slack deadline bypassed"); } });
+  await deliverWorkflowProgress({ store: f.store(), kind: "task", id: w.id, now: at + 400_000,
+    post: async (text) => { sends++; assert.match(text, /attempt 1/); assert.match(text, /attempt 2/); throw new Error("uncertain acceptance"); } });
+  await f.reopen();
+  await deliverWorkflowProgress({ store: f.store(), kind: "task", id: w.id, now: at + 500_000,
+    post: async () => { assert.fail("uncertain send replayed after restart"); } });
+  const restored = (await f.store().taskWorkflow(w.id))!;
+  assert.equal(sends, 2); assert.equal(restored.revision, w.revision); assert.equal(restored.status, w.status);
+  assert.equal(restored.progress!.entries.length, 2);
+  assert.equal(progressView(restored, false)!.deliveryUncertain, true);
+});

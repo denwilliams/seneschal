@@ -97,6 +97,21 @@ export class EventHub {
     const { generatedAt: _ignored, ...initial } = await buildTree(await viewer());
     client.signature = createHash("sha1").update(JSON.stringify(initial)).digest("hex");
     this.startTimer();
+    if (request.channelId) {
+      let lastRuntime: unknown;
+      let lastVersion = -1;
+      timers.push(setInterval(() => {
+        const source = this.source();
+        const channel = findChannel(source, request.channelId!);
+        if (!channel) { close(); return; }
+        const runtime = source.runtime(channel.id);
+        const version = runtime?.jobs.version ?? -1;
+        if (runtime !== lastRuntime || version !== lastVersion) {
+          lastRuntime = runtime; lastVersion = version;
+          write(frame({ type: "workflows", channelId: channel.id, at: new Date().toISOString() }));
+        }
+      }, this.opts.pollMs).unref());
+    }
 
     if (request.channelId && request.threadKey) {
       const source = await viewer();

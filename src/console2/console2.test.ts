@@ -1259,3 +1259,35 @@ test("a spawn_thread card names the thread it opened and its public summary, and
   assert.equal(calls(view({ rootTs: "1700000000.000100" }, true))[0]!.thread, undefined, "a failed call opened nothing");
   assert.equal(calls(view(undefined))[0]!.thread, undefined);
 });
+
+
+test("workflow progress API retains attribution and redacts DM commentary; SSE invalidates without a thread node", async () => {
+  const { appendProgress } = await import("../workflows/progress.ts");
+  for (const dm of [false, true]) {
+    const f = fixture({ dm });
+    const runtime = f.source.runtime(f.channelId)!;
+    const run = (await runtime.store.factoryRun("frun_wait"))!;
+    appendProgress(run, { stage: "implement", agent: "coder", attempt: 2, runKey: "sub-synthetic" }, { kind: "commentary", text: "Synthetic focused tests passed" }, Date.now());
+    const { get } = await start(f);
+    try {
+      const response = await get(`/console2/api/v1/channels/${f.channelId}/workflows/frun_wait`);
+      assert.equal(response.status, 200);
+      assert.equal(response.json().run.progress.entries[0].attempt, 2);
+      assert.equal(response.text.includes("Synthetic focused tests passed"), !dm);
+      assert.equal((await get("/console2/api/v1/channels/OTHER/workflows/frun_wait")).status, 404);
+    } finally { await f.server.stop(); }
+    const source = { ...f.source, runtime: (id: string) => id === f.channelId ? runtime : undefined };
+    const hub = new EventHub(() => source, { pollMs: 10, heartbeatMs: 1_000_000 });
+    const writes: string[] = [];
+    const res = { writeHead() {}, write(chunk: string) { writes.push(chunk); }, end() {}, on() {}, writableLength: 0, writableEnded: false };
+    await hub.connect(res as never, { channelId: f.channelId }, () => {});
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      runtime.jobs.version++;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.ok(writes.filter((frame) => frame.includes('"type":"workflows"')).length >= 2);
+      assert.ok(!writes.join("").includes("Synthetic focused tests passed"), "invalidation contains no narrative");
+      assert.ok(!writes.join("").includes("OTHER"));
+    } finally { hub.closeAll(); }
+  }
+});

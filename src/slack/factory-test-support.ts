@@ -63,6 +63,11 @@ export class MemoryRuns implements PresenceStore, FactoryRunStore {
   slackWrites = 0;
   failSlackWrites = false;
   put(run: FactoryRunData): FactoryRunData { this.runs.set(run.runId, structuredClone(run)); return run; }
+  async changeWorkflowProgress(_kind: "factory" | "task", id: string, change: (journal: import("../workflows/progress.ts").ProgressJournal) => void) {
+    if (this.failSlackWrites) throw new Error("store write failed");
+    const run = this.runs.get(id);
+    if (run?.progress) change(run.progress);
+  }
   async factoryRun(runId: string) { const run = this.runs.get(runId); return run && structuredClone(run); }
   async listFactoryRuns() { return [...this.runs.values()].map((run) => structuredClone(run)).reverse(); }
   async setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }) {

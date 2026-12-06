@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateSteps, type TaskWorkflow } from "../tasks/workflow.ts";
 import { TaskWorkflowPresence, taskWorkflowStatus } from "./task-workflow-presence.ts";
+import { appendProgress, type ProgressJournal } from "../workflows/progress.ts";
 
 function fixture() {
   let workflow: TaskWorkflow = { id: "workflow_1", channelId: "C1", parentThreadKey: "1700000000.000100", parentTaskId: "task", revision: 1, status: "active", index: 0,
@@ -10,13 +11,14 @@ function fixture() {
   const timers = new Set<() => void>();
   let fail: unknown = false;
   const delays: number[] = [];
-  const store = { taskWorkflow: async () => structuredClone(workflow), listTaskWorkflows: async () => [structuredClone(workflow)], setTaskWorkflowSlack: async (_id: string, ts: string, location?: "channel" | "thread") => { workflow.slack = { ts, location }; } };
-  const deps = { store: () => store, schedule: (fn: () => void, ms: number) => { delays.push(ms); timers.add(fn); return () => { timers.delete(fn); }; }, slack: {
+  let now = 1_700_000_000_000;
+  const store = { changeWorkflowProgress: async (_kind: "factory" | "task", _id: string, change: (journal: ProgressJournal) => void) => { if (workflow.progress) change(workflow.progress); }, taskWorkflow: async () => structuredClone(workflow), listTaskWorkflows: async () => [structuredClone(workflow)], setTaskWorkflowSlack: async (_id: string, ts: string, location?: "channel" | "thread") => { workflow.slack = { ts, location }; } };
+  const deps = { now: () => now, store: () => store, schedule: (fn: () => void, ms: number) => { delays.push(ms); timers.add(fn); return () => { timers.delete(fn); }; }, slack: {
     post: async (args: unknown) => { if (fail) throw fail === true ? new Error("Slack unavailable") : fail; posts.push(args); return { ts: `1700000001.00000${posts.length}` }; },
     update: async (args: unknown) => { if (fail) throw fail === true ? new Error("Slack unavailable") : fail; updates.push(args); },
     permalink: async (args: { channel: string; ts: string }) => { permalinks.push(args); return `https://example.slack.com/archives/${args.channel}/p${args.ts.replace(".", "")}`; },
   } };
-  return { deps, workflow, posts, updates, permalinks, timers, delays, setFail: (value: unknown) => { fail = value; } };
+  return { deps, workflow, posts, updates, permalinks, timers, delays, advance: (ms: number) => { now += ms; }, setFail: (value: unknown) => { fail = value; } };
 }
 
 test("Slack task status is ordered, bounded and uses plain text, with no private DM stage names", () => {
@@ -132,7 +134,8 @@ test("Slack failures don't affect workflow state, retry is bounded, and another 
   p.notify("C2", f.workflow); await p.flush(); assert.equal(f.timers.size, 0);
   p.notify("C1", f.workflow); await p.flush();
   assert.equal(f.workflow.status, "active"); assert.equal(f.workflow.revision, 1); assert.equal(f.timers.size, 1);
-  f.setFail(false); await p.flush(); assert.equal(f.posts.length, 1);
+  f.setFail(false); await p.flush(); assert.equal(f.posts.length, 0, "flush cannot bypass a retry deadline");
+  f.advance(10_000); await p.flush(); assert.equal(f.posts.length, 1);
   f.workflow.status = "aborted"; p.notify("C1", f.workflow); await p.flush(); assert.match(f.updates.at(-1).text, /🛑 aborted/);
 });
 
@@ -141,12 +144,14 @@ test("deleted posts are replaced on retry and persisted; rate limits cannot be b
   p.notify("C1", f.workflow); await p.flush();
   f.setFail({ data: { error: "message_not_found" } }); f.workflow.revision++;
   p.notify("C1", f.workflow); await p.flush(); assert.equal(f.workflow.slack?.ts, "");
-  f.setFail(false); await p.flush(); assert.equal(f.posts.length, 2); assert.ok(f.workflow.slack?.ts);
+  f.setFail(false); await p.flush(); assert.equal(f.posts.length, 1);
+  f.advance(10_000); await p.flush(); assert.equal(f.posts.length, 2); assert.ok(f.workflow.slack?.ts);
   f.setFail({ retryAfter: 60 }); f.workflow.revision++;
   p.notify("C1", f.workflow); await p.flush(); assert.equal(f.delays.at(-1), 60_000);
   f.workflow.status = "aborted"; p.notify("C1", f.workflow);
   assert.ok(f.delays.at(-1)! > 59_000, "terminal changes still respect Slack's retry-after");
-  f.setFail(false); await p.flush(); assert.match(f.updates.at(-1).text, /aborted/);
+  f.setFail(false); await p.flush(); assert.doesNotMatch(f.updates.at(-1)?.text ?? "", /aborted/);
+  f.advance(60_000); await p.flush(); assert.match(f.updates.at(-1).text, /aborted/);
 });
 
 for (const status of ["active", "completed", "aborted"] as const) {
@@ -232,4 +237,38 @@ test("a permalink outage does not hide the card and a later change repairs the o
   f.deps.slack.permalink = permalink;
   p.notify("C1", f.workflow); await p.flush();
   assert.equal(f.posts.length, 1); assert.ok(JSON.stringify(f.updates[0].blocks).includes("https://example.slack.com/archives/C1/"));
+});
+
+
+test("custom commentary routes to its owning thread, catches up durably and never creates progress roots", async () => {
+  const f = fixture();
+  appendProgress(f.workflow, { stage: "Draft", agent: "writer", attempt: 2, runKey: "synthetic-rework" },
+    { kind: "commentary", text: "Synthetic tests passed after repair." }, f.deps.now());
+  const p = new TaskWorkflowPresence(f.deps); p.notify("C2", f.workflow); await p.flush();
+  assert.equal(f.posts.length, 0);
+  p.notify("C1", f.workflow); await p.flush();
+  const progress = f.posts.filter((post) => post.text.includes("Synthetic tests passed"));
+  assert.equal(progress.length, 1); assert.equal(progress[0].channel, "C1");
+  assert.equal(progress[0].threadTs, f.workflow.parentThreadKey);
+  assert.match(progress[0].text, /Draft · attempt 2 · writer/);
+  const restarted = new TaskWorkflowPresence(f.deps); await restarted.catchUp("C1"); await restarted.flush();
+  assert.equal(f.posts.filter((post) => post.text.includes("Synthetic tests passed")).length, 1);
+  assert.equal(f.workflow.revision, 1); assert.equal(f.workflow.status, "active");
+});
+
+for (const thread of ["scheduled-synthetic", "dream-synthetic"]) test(`quiet ${thread} never announces commentary or status`, async () => {
+  const f = fixture(); f.workflow.parentThreadKey = thread;
+  appendProgress(f.workflow, { stage: "Draft", agent: "writer", attempt: 1, runKey: "quiet" },
+    { kind: "commentary", text: "Private synthetic progress" }, f.deps.now());
+  const p = new TaskWorkflowPresence(f.deps); await p.catchUp("C1"); await p.flush();
+  assert.equal(f.posts.length, 0); assert.equal(f.updates.length, 0);
+  assert.equal(f.workflow.progress?.entries.length, 1, "quiet is a delivery policy, not lost history");
+});
+
+test("DM progress is retained but never added to Slack cards or replies", async () => {
+  const f = fixture(); f.workflow.channelId = "D1";
+  appendProgress(f.workflow, { stage: "Secret stage", agent: "writer", attempt: 1, runKey: "dm" },
+    { kind: "commentary", text: "Private synthetic progress" }, f.deps.now());
+  const p = new TaskWorkflowPresence(f.deps); p.notify("D1", f.workflow, true); await p.flush();
+  assert.equal(f.posts.length, 1); assert.doesNotMatch(JSON.stringify(f.posts), /Private synthetic|Secret stage/);
 });

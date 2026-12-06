@@ -569,6 +569,8 @@ export type ConsoleEvent =
   | { type: "hello"; at: string }
   /** The tree changed in some way: refetch `/tree`. */
   | { type: "tree"; at: string }
+  /** Project job/workflow data changed; fetch a fresh bounded snapshot, including after reconnect. */
+  | { type: "workflows"; at: string; channelId: string }
   /** A subscribed thread produced live activity. */
   | { type: "thread"; at: string; channelId: string; threadKey: string; event: ThreadLiveEvent }
   /** The server dropped events for this thread: refetch its transcript. */
@@ -724,7 +726,18 @@ export interface WorkflowGuidance {
   restartFrom?: string[];
 }
 
+export interface WorkflowProgressView {
+  firstSequence: number;
+  lastSequence: number;
+  truncated: boolean;
+  deliveryUncertain?: boolean;
+  lastActivity?: { stage: string; attempt: number; at: string };
+  entries: { sequence: number; at: string; stage: string; attempt: number; agent?: string; text?: string; important: boolean }[];
+}
+
 export interface WorkflowRunView extends Omit<WorkflowRunSummary, "stages" | "risk"> {
+  /** Rolling durable snapshot, replaced (not concatenated) on reconnect. DM text withheld. */
+  progress?: WorkflowProgressView;
   /** Task controls use optimistic revision checks, not factory merge/retry actions. */
   taskControl?: { revision: number; actions: ("stop" | "bump")[] };
   taskActivity?: { state: "executing" | "waiting" | "unknown" | "interrupted" | "ready" | "stopped" | "completed"; summary: string; lastAt?: string; diagnostic?: string };
