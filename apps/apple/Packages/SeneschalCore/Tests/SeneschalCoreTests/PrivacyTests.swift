@@ -73,6 +73,26 @@ import XCTest
         XCTAssertEqual(fresh, "fresh authorized data")
     }
 
+    func testCallerCancellationWrappedAsTransportFailureDoesNotRevokeTheProject() async {
+        let session = PrivacySession { _, _ in XCTFail("caller cancellation is not an authorization failure") }
+        let started = AsyncStream<Void>.makeStream()
+        let request = Task {
+            try await session.read("CPRIVATE") {
+                started.continuation.yield(())
+                started.continuation.finish()
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { throw HarnessError.transport("The network request was cancelled.") }
+                return "old reply"
+            }
+        }
+        for await _ in started.stream { break }
+        request.cancel()
+        do { _ = try await request.value; XCTFail("cancelled read returned data") }
+        catch is CancellationError {} catch { XCTFail("unexpected error: \(error)") }
+        let fresh = try? await session.read("CPRIVATE") { "fresh authorized data" }
+        XCTAssertEqual(fresh, "fresh authorized data")
+    }
+
     func testLateReplyAfterLogoutCannotRepopulateAView() async {
         let session = PrivacySession { _, _ in XCTFail("no authorization callback for cancellation") }
         let request = Task { try await session.read("CPRIVATE") { try await Task.sleep(for: .milliseconds(40)); return "private late reply" } }

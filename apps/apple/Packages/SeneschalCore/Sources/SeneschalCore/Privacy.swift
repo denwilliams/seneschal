@@ -21,7 +21,9 @@ import Foundation
             return result
         } catch is CancellationError { throw CancellationError()
         } catch {
-            guard active, token == revision else { throw CancellationError() }
+            // URLSession may wrap caller cancellation as a transport error.
+            // Navigating/stopping a view is not evidence of lost authorization.
+            guard active, token == revision, !Task.isCancelled else { throw CancellationError() }
             let failure = (error as? HarnessError) ?? .transport(error.localizedDescription)
             // No offline private viewing. A refusal or failed read discards sensitive state conservatively.
             switch failure {
