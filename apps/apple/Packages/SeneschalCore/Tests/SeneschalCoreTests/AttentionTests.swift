@@ -123,12 +123,19 @@ final class AttentionModelTests: XCTestCase {
         XCTAssertEqual(app.attention?.error, .unsupported)
     }
 
-    func testAThreadIsNamedByTheSummaryItWasStartedWith() async {
+    func testCanonicalTitlesDoNotDependOnParentTranscriptCards() async {
         let api = StubAPI()
         api.entries = [entry(1, .user, "build it"), entry(2, .assistant, "Started.", tools: [ToolCallCard(callId: "c", name: "spawn_thread", status: .ok, thread: "1700.1", title: "Build the skeleton")])]
         let app = await connected(api)
         await waitUntil("history") { app.mainConversation?.state.entries.count == 2 }
-        XCTAssertEqual(app.threadTitle("1700.1"), "Build the skeleton")
+        XCTAssertNotEqual(app.threadTitle("1700.1"), "Build the skeleton", "a parent card is not canonical metadata")
+        var named = tree()
+        named.channels[0].nodes[1].title = ThreadTitle(text: "Canonical garden plan", source: "explicit", revision: 1)
+        api.treeValue = named
+        await app.refreshTree()
+        XCTAssertEqual(app.threadTitle("1700.1"), "Canonical garden plan")
+        api.entries = []
+        XCTAssertEqual(app.threadTitle("1700.1"), "Canonical garden plan", "unloading the parent cannot discard the title")
         XCTAssertTrue(app.threadTitle("1600.5").hasPrefix("Thread"), "an unreferenced thread falls back to its label")
     }
 }

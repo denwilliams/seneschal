@@ -38,6 +38,8 @@ import { TaskWorkflowFamily, type TaskWorkflow } from "../../tasks/workflow.ts";
 import { logger } from "../../util/log.ts";
 import { CoordinatorDoc, PostRouteFamily, ReplyPostFamily, ReplyInputFamily, TurnOriginFamily, DestinationFamily, ThreadTransitionFamily, isCoordinatorKey, type PostRoute, type ReplyInput, type ThreadTransition } from "./thread-routing-docs.ts";
 
+import { ThreadTitleFamily, TitleBackfillDoc, TitleSweepDoc, emptyTitle, titleThread, validTitle, shortTitle, openingTitle, type ThreadTitle } from "./thread-titles.ts";
+
 const context = BACKGROUND_CONTEXT;
 
 /** One per store: which channel/workspace owns it, and its trunk conversation. */
@@ -202,6 +204,8 @@ export class DurableChannelStore {
   private readonly forking = new Map<string, Promise<Conversation>>();
   /** In-process only: a profile always comes from a freshly built tool set, never from persisted state. */
   private readonly profiles = new Map<string, ThreadProfile>();
+  private titleWork?: Promise<void>;
+  private closing = false;
 
   private constructor(
     harness: Harness, storage: Awaited<ReturnType<typeof SqliteStorage.open>>, owner: DatabaseSync, opts: ChannelStoreOptions, tools: readonly ToolRegistration[],
@@ -578,6 +582,11 @@ export class DurableChannelStore {
             conversationId, forkedFromEntry: at, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
           });
           if (thread.conversationId !== conversationId) throw new Error("Thread key already occupied");
+          if (record.kind === "spawn") {
+            const title = shortTitle(record.summary);
+            const metadata = await tx.doc(ThreadTitleFamily, targetKey, emptyTitle());
+            if (title && metadata.source !== "manual") Object.assign(metadata, { text: title, source: "explicit", revision: metadata.revision + 1 });
+          }
           const route = await tx.doc(RouteDoc, conversationId);
           route.kind = "thread"; route.threadKey = targetKey;
           if (record.kind === "continue") {
@@ -1013,8 +1022,8 @@ export class DurableChannelStore {
    * Every conversation with a thread document (threads, scheduled and dream forks, subagent runs), for the read-only web
    * console. Unlike `listThreads` it includes subagent runs, and like it, it creates nothing.
    */
-  async consoleRoutes(): Promise<{ threadKey: string; createdAt: number; lastActivityAt: number; forkedFromEntry: number; pinnedModel: boolean }[]> {
-    const out: { threadKey: string; createdAt: number; lastActivityAt: number; forkedFromEntry: number; pinnedModel: boolean }[] = [];
+  async consoleRoutes(): Promise<{ threadKey: string; createdAt: number; lastActivityAt: number; forkedFromEntry: number; pinnedModel: boolean; title?: ThreadTitle }[]> {
+    const out: { threadKey: string; createdAt: number; lastActivityAt: number; forkedFromEntry: number; pinnedModel: boolean; title?: ThreadTitle }[] = [];
     let cursor: Cursor | undefined;
     do {
       const page = await this.storage.scanDocuments(
@@ -1027,11 +1036,101 @@ export class DurableChannelStore {
         out.push({
           threadKey: record.key, createdAt: thread.createdAt, lastActivityAt: thread.lastActivityAt,
           forkedFromEntry: thread.forkedFromEntry, pinnedModel: thread.pinnedModel,
+          ...(await this.threadTitle(record.key).then(title => title ? { title } : {})),
         });
       }
       cursor = page.next;
     } while (cursor);
     return out;
+  }
+
+  async threadTitle(key: string): Promise<ThreadTitle | undefined> {
+    const value = await this.harness.snapshot(ThreadTitleFamily, key, context);
+    return value?.text && value.source ? { text: value.text, source: value.source, revision: value.revision } : undefined;
+  }
+
+  /** Compare-and-set protects two editors; the same commit protects manual names from background work. */
+  async renameThread(key: string, text: string, expectedRevision: number): Promise<ThreadTitle | "missing" | "conflict"> {
+    if (!titleThread(key) || !await this.threadId(key)) return "missing";
+    if (!validTitle(text)) throw new Error("Invalid thread title");
+    return this.harness.commit(async tx => {
+      const doc = await tx.doc(ThreadTitleFamily, key, emptyTitle());
+      // An automatic first publication is not another editor: a manual draft opened on the fallback still wins.
+      if (doc.revision !== expectedRevision && !(expectedRevision === 0 && doc.source === "auto" && doc.revision === 1)) return "conflict" as const;
+      doc.text = text; doc.source = "manual"; doc.revision++;
+      return { text: doc.text, source: "manual" as const, revision: doc.revision };
+    }, context);
+  }
+
+  /** Best-effort lazy maintenance, one batch per store at a time; never awaited by a response or reply. */
+  scheduleThreadTitles(keys: readonly string[]): void {
+    if (this.closing || this.titleWork) return;
+    this.titleWork = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      // Recover legacy spawn summaries in bounded, restart-safe pages, independently of transcript loading.
+      const progress = await this.harness.snapshot(TitleBackfillDoc, context);
+      if (!progress?.done) {
+        const page = await this.storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind: "slack.thread-transition" }, 20, progress?.cursor ?? undefined, context);
+        for (const item of page.items) {
+          if (!item.key) continue;
+          const transition = await this.threadTransition(item.key);
+          const text = transition?.kind === "spawn" && transition.state === "ready" ? shortTitle(transition.summary) : undefined;
+          if (!transition || !text) continue;
+          await this.harness.commit(async tx => {
+            const doc = await tx.doc(ThreadTitleFamily, transition.rootTs, emptyTitle());
+            if (doc.source === "manual" || doc.source === "explicit") return;
+            doc.text = text; doc.source = "explicit"; doc.revision++;
+          }, context);
+        }
+        await this.harness.commit(async tx => {
+          const doc = await tx.doc(TitleBackfillDoc);
+          doc.cursor = page.next ?? null; doc.done = !page.next;
+        }, context);
+      }
+      const after = (await this.harness.snapshot(TitleSweepDoc, context))?.after ?? "";
+      const ordered = [...new Set(keys)].sort();
+      const next = ordered.findIndex(key => key > after);
+      const start = next < 0 ? 0 : next;
+      let last = after;
+      let attempts = 0;
+      // Both scanning and extraction are bounded. Resume after the last examined key even after a restart.
+      for (let i = 0; i < Math.min(150, ordered.length); i++) {
+        const key = ordered[(start + i) % ordered.length]!;
+        last = key;
+        if (!titleThread(key)) continue;
+        const thread = await this.harness.snapshot(ThreadFamily, key, context);
+        if (!thread) continue;
+        const stamp = `${thread.conversationId}:${thread.admittedRequests ?? 0}`;
+        const metadata = await this.harness.snapshot(ThreadTitleFamily, key, context);
+        if (metadata?.text || metadata?.checked === stamp) continue;
+        // Spend the attempt before extraction. A restart/error cannot retry unchanged content forever.
+        await this.harness.commit(async tx => { (await tx.doc(ThreadTitleFamily, key, emptyTitle())).checked = stamp; }, context);
+        try {
+          const conversation = await this.harness.conversation(thread.conversationId, context);
+          // Raw fork-aware entries preserve the opening even after compaction, without reading inherited history.
+          const entries = await conversation?.entries({ minEntryId: (thread.forkedFromEntry + 1) as never, order: "ascending" }, 24, undefined, context);
+          let text: string | undefined;
+          for (const entry of entries?.items ?? []) {
+            if (entry.kind !== "pi.user" && entry.kind !== "user") continue;
+            for (const message of entry.model ?? []) {
+              if (message.role !== "user") continue;
+              const content = typeof message.content === "string" ? message.content : message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+              text = openingTitle(content);
+              if (text) break;
+            }
+            if (text) break;
+          }
+          if (text) await this.harness.commit(async tx => {
+            const current = await tx.doc(ThreadFamily, key, thread);
+            const doc = await tx.doc(ThreadTitleFamily, key, emptyTitle());
+            // A reset or a manual/explicit title that won while we read must not be overwritten.
+            if (current.conversationId !== thread.conversationId || doc.text) return;
+            doc.text = text!; doc.source = "auto"; doc.revision++;
+          }, context);
+        } catch { /* Keep fallback; never log user text or affect conversation work. */ }
+        if (++attempts >= 4) break;
+      }
+      if (last !== after) await this.harness.commit(async tx => { (await tx.doc(TitleSweepDoc)).after = last; }, context);
+    }).catch(() => { /* A retired/failed store cannot prevent replies. */ }).finally(() => { this.titleWork = undefined; });
   }
 
   /**
@@ -1889,6 +1988,8 @@ export class DurableChannelStore {
 
   /** Close preserves pending work, unlike abort. Release owner lock only after tasks stop. */
   async close(): Promise<void> {
+    this.closing = true;
+    await this.titleWork;
     try {
       await this.harness.close(context);
     } finally {

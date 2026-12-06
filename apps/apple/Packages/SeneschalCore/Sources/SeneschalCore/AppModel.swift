@@ -230,14 +230,18 @@ public final class AppModel {
         Task { await model.refresh() }
     }
 
-    /// A thread's name: the summary it was started with when the main conversation shows it, else its label.
+    /// Canonical server metadata, independent of which parent transcript pages are loaded.
     public func threadTitle(_ key: String) -> String {
-        if let entries = mainConversation?.state.entries {
-            for entry in entries.reversed() {
-                if let title = entry.toolCalls?.first(where: { $0.thread == key })?.title, !title.isEmpty { return title }
-            }
-        }
         return threadNode(key).map(DisplayText.threadTitle) ?? "Thread"
+    }
+
+    public func renameThread(_ key: String, title: String, revision: Int) async throws {
+        guard let api, let project = selectedProject, !project.isDm, threadNode(key)?.canRename == true else {
+            throw HarnessError.forbidden("This conversation cannot be renamed.")
+        }
+        _ = try await api.renameThread(channelId: project.id, threadKey: key, title: title, revision: revision)
+        await conversations["\(project.id)/\(key)"]?.refresh()
+        await refreshTree()
     }
 
     public func select(project id: String?) { setSelection(id, persist: true) }
@@ -270,7 +274,13 @@ public final class AppModel {
         return conversation(channelId: project, threadKey: key)
     }
 
-    public func threadNode(_ key: String) -> TreeNode? { selectedProject?.nodes.first { $0.id == key } }
+    public func threadNode(_ key: String) -> TreeNode? {
+        guard let project = selectedProject else { return nil }
+        if let listed = project.nodes.first(where: { $0.id == key }) { return listed }
+        // A remembered older thread can be outside the bounded tree. Use its own snapshot, never a parent transcript.
+        guard !project.isDm, let state = conversations["\(project.id)/\(key)"]?.state, state.available, !state.redacted, state.loadedOnce else { return nil }
+        return TreeNode(id: key, kind: .thread, label: key, state: state.running ? .running : .idle, title: state.title, canRename: state.canRename)
+    }
 
     /// The model for a conversation. One instance per conversation per connection, so its history and its draft are
     /// never shared with, or sent to, another.

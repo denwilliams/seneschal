@@ -410,7 +410,7 @@ export class ArtifactServer {
     // POSTs may administer config or perform a console action. Anything else, or an action name that is not on the list, is not served.
     if (req.method === "POST") {
       const action = this.config.console && this.console2Source && this.hub && path ? console2Route(path, request.searchParams) : undefined;
-      if (action?.page !== "action" && action?.page !== "admin" && action?.page !== "secrets" && action?.page !== "lists" && action?.page !== "message" && action?.page !== "companion-session") {
+      if (action?.page !== "action" && action?.page !== "admin" && action?.page !== "secrets" && action?.page !== "lists" && action?.page !== "message" && action?.page !== "title" && action?.page !== "companion-session") {
         // An action name that is not on the list does not exist; any other POST is the method the page does not take.
         if (this.config.console && path !== undefined && /^\/console2\/api\/v1\/channels\/[^/]+\/(workflows\/[^/]+\/actions\/|factory\/)[^/]+$/.test(path)) return notFound(res);
         res.writeHead(405, { allow: "GET, HEAD" }); res.end("Method not allowed"); return;

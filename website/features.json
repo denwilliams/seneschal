@@ -339,10 +339,14 @@
       {
         "id": "live-console",
         "title": "Live conversations & activity",
-        "description": "Browse the cross-channel activity feed, thread tree, transcripts and streamed progress. A timeline separates parent and subagent work. Direct-message content is withheld from monitoring views.",
+        "description": "Browse the cross-channel activity feed, thread tree, transcripts and streamed progress. The web console and Mac app share stable topic titles extracted from a conversation’s own opening words, preserving explicit spawned-work summaries. Rename ordinary threads in either client when console actions are enabled; names stay in the harness, not Slack posts. Older unnamed threads are named lazily in bounded batches, with date fallbacks. A timeline separates parent and subagent work. Direct-message content and titles are withheld from monitoring views.",
         "sources": [
           "src/console2/activity.ts",
           "src/console2/transcript.ts",
+          "src/agent/durable/thread-titles.ts",
+          "src/console2/titles.ts",
+          "apps/apple/Packages/SeneschalCore/Sources/SeneschalCore/AppModel.swift",
+          "docs/conversation-titles.md",
           "src/console2/timeline.ts",
           "docs/activity-feed.md"
         ]

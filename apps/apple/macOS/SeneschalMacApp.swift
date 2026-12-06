@@ -174,6 +174,7 @@ private struct ThreadPanel: View {
                 Button { app.open(thread: nil) } label: { Label("Threads", systemImage: "chevron.left").labelStyle(.iconOnly) }
                     .buttonStyle(.borderless).help("Back to all threads")
                     .keyboardShortcut("[", modifiers: .command)
+                if let node, node.canRename == true { RenameThreadButton(node: node).id(key) }
             })
             Divider()
             ThreadAttentionBanner(threadKey: key)

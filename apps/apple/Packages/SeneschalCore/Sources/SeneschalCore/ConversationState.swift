@@ -49,6 +49,8 @@ public struct StreamingDraft: Sendable, Hashable {
 public struct ConversationState: Sendable {
     /// Server-confirmed entries, oldest first. Bounded by `maxEntries`.
     public private(set) var entries: [TranscriptEntry] = []
+    public private(set) var title: ThreadTitle?
+    public private(set) var canRename: Bool?
     /// Cursor for the next older page, when there is one.
     public private(set) var olderCursor: Int?
     public private(set) var draft: StreamingDraft?
@@ -81,6 +83,8 @@ public struct ConversationState: Sendable {
         available = page.available
         unavailableReason = page.reason
         redacted = page.redacted
+        title = page.available && !page.redacted ? page.title : nil
+        canRename = page.available && !page.redacted ? page.canRename : nil
         running = page.running
         guard page.available else { return }
         let hadOlder = olderCursor

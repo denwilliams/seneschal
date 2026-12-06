@@ -148,3 +148,43 @@ struct ConnectView: View {
 
     private func connect() { Task { await app.connect(to: address) } }
 }
+
+/// Edits only harness display metadata. The captured revision never silently overwrites another editor.
+struct RenameThreadButton: View {
+    @Environment(AppModel.self) private var app
+    let node: TreeNode
+    @State private var showing = false
+    @State private var name = ""
+    @State private var revision = 0
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        Button {
+            name = app.threadTitle(node.id); revision = node.title?.revision ?? 0; error = nil; showing = true
+        } label: { Label("Rename conversation", systemImage: "pencil").labelStyle(.iconOnly) }
+        .buttonStyle(.borderless).help("Rename conversation")
+        .sheet(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Rename conversation").font(.headline)
+                Text("Shared with the web console. Slack messages and conversation history stay unchanged.").font(.callout)
+                TextField("Conversation name", text: $name).textFieldStyle(.roundedBorder).disabled(saving)
+                if let error { Text(error + " Close and reopen to use the latest title.").foregroundStyle(.red).font(.callout) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showing = false }.disabled(saving)
+                    Button(saving ? "Saving…" : "Save name") {
+                        saving = true
+                        Task {
+                            do { try await app.renameThread(node.id, title: name.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision); showing = false }
+                            catch let failure as HarnessError { error = failure.userMessage; await app.refreshTree() }
+                            catch { self.error = "Renaming failed." }
+                            saving = false
+                        }
+                    }.disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 120 || error != nil)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }.padding(24).frame(idealWidth: 420).interactiveDismissDisabled(saving)
+        }
+    }
+}

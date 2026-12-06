@@ -63,6 +63,7 @@ public struct HarnessEndpoint: Sendable, Equatable {
 }
 
 public protocol HarnessAPI: Sendable {
+    func renameThread(channelId: String, threadKey: String, title: String, revision: Int) async throws -> ThreadTitle
     func tree() async throws -> TreeResponse
     func transcript(channelId: String, threadKey: String, before: Int?, limit: Int?) async throws -> TranscriptResponse
     func capabilities() async throws -> Capabilities
@@ -86,6 +87,7 @@ public protocol HarnessAPI: Sendable {
 }
 
 public extension HarnessAPI {
+    func renameThread(channelId: String, threadKey: String, title: String, revision: Int) async throws -> ThreadTitle { throw HarnessError.unsupported }
     func dismissTask(channelId: String, taskId: String, alike: [String]) async throws -> ActionReceipt { throw HarnessError.unsupported }
     func memory(channelId: String) async throws -> MemoryResponse { throw HarnessError.unsupported }
     func capabilitiesOverview(channelId: String) async throws -> CapabilitiesOverview { throw HarnessError.unsupported }
@@ -236,6 +238,19 @@ public struct HTTPHarnessAPI: HarnessAPI {
         if Self.leftHarness(response, asked: url) { throw HarnessError.unauthorized }
         guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
         do { return try JSONDecoder().decode(type, from: data) } catch { throw HarnessError.decoding(String(describing: error)) }
+    }
+
+    public func renameThread(channelId: String, threadKey: String, title: String, revision: Int) async throws -> ThreadTitle {
+        struct Body: Encodable { var title: String; var revision: Int }
+        struct Result: Decodable { var title: ThreadTitle }
+        var request = request(url(["channels", channelId, "threads", threadKey, "title"]), method: "POST")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("1", forHTTPHeaderField: "x-console-action")
+        request.httpBody = try JSONEncoder().encode(Body(title: title, revision: revision))
+        let (data, response) = try await transport.data(for: request)
+        if let asked = request.url, Self.leftHarness(response, asked: asked) { throw HarnessError.unauthorized }
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(status: response.statusCode, body: data) }
+        do { return try JSONDecoder().decode(Result.self, from: data).title } catch { throw HarnessError.decoding(String(describing: error)) }
     }
 
     public func tree() async throws -> TreeResponse { try await get(TreeResponse.self, url(["tree"])) }

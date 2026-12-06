@@ -17,6 +17,8 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
 
     var capabilitiesResult: Result<Capabilities, HarnessError> = .success(Capabilities(apiVersion: 1, features: .init(sendMessage: true)))
     var transcriptError: HarnessError?
+    var transcriptTitle: ThreadTitle?
+    var transcriptCanRename: Bool?
     /// Called for each send attempt, before the stub admits it. Throw to fail the attempt.
     var onSend: (@Sendable (_ attempt: Int, _ key: String) throws -> Void)?
     /// When true the stub admits the message and then throws: the request reached the server, the answer was lost.
@@ -61,8 +63,18 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
             let eligible = before.map { cursor in _entries.filter { $0.entryId < cursor } } ?? _entries
             let page = Array(eligible.suffix(pageSize))
             let more = eligible.count > page.count
-            return TranscriptResponse(channelId: channelId, threadKey: threadKey, running: _running, entries: page, nextBefore: more ? page.first?.entryId : nil)
+            return TranscriptResponse(channelId: channelId, threadKey: threadKey, running: _running, entries: page, nextBefore: more ? page.first?.entryId : nil, title: transcriptTitle, canRename: transcriptCanRename)
         }
+    }
+
+    struct RenameCall: Equatable { var channelId: String; var threadKey: String; var title: String; var revision: Int }
+    private var _renames: [RenameCall] = []
+    var renameCalls: [RenameCall] { locked { _renames } }
+    var onRename: @Sendable (RenameCall) throws -> ThreadTitle = { _ in throw HarnessError.unsupported }
+    func renameThread(channelId: String, threadKey: String, title: String, revision: Int) async throws -> ThreadTitle {
+        let call = RenameCall(channelId: channelId, threadKey: threadKey, title: title, revision: revision)
+        locked { _renames.append(call) }
+        return try onRename(call)
     }
 
     func capabilities() async throws -> Capabilities { try capabilitiesResult.get() }
