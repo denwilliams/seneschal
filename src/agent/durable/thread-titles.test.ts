@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { FactoryPresence } from "../../slack/factory-presence.ts";
+import { aRun, FakeSlack, MemoryRuns, slackFactoryChannel } from "../../slack/factory-test-support.ts";
 import { DurableChannelStore } from "./channel-store.ts";
 import { ThreadTitleFamily, TitleBackfillDoc, emptyTitle, openingTitle, validTitle } from "./thread-titles.ts";
 
@@ -38,6 +40,62 @@ test("opening extraction is concise, plain, contextual and refuses empty/generic
   assert.ok(openingTitle("Repair the " + "garden timer ".repeat(20))!.length <= 80);
   for (const title of ["", "  padded", "line\nbreak", "a\u202eb", "<img src=x>", "a".repeat(121), "\u200b"]) assert.equal(validTitle(title), false, title);
   assert.equal(validTitle("Garden timer — Monday schedule"), true);
+});
+
+// Use the production context producer, then the same context/body/speaker ordering as SlackApp.runAgent.
+async function factoryContext(t: TestContext, issueTitle = "Synthetic issue with brackets ] [ and escaped\n\nnewlines") {
+  const channel = await slackFactoryChannel(t);
+  const runs = new MemoryRuns();
+  const run = aRun({ issueTitle });
+  run.slack.ts = "1700000000.000038";
+  runs.put(run);
+  const presence = new FactoryPresence({ slack: new FakeSlack(), store: () => runs });
+  const context = await presence.contextForThread(channel, run.slack.ts);
+  assert.ok(context);
+  return context;
+}
+
+test("factory speaker frames exclude the whole production harness preamble", async t => {
+  const context = await factoryContext(t);
+  assert.match(context, /\nThe run's reports/);
+  for (const history of ["", "[Unrelated history from Slack]\n\n"]) {
+    const framed = `${history}<@U1> says:\n\n${context}\n\nWhy did review fail?`;
+    assert.equal(openingTitle(framed), "Why did review fail");
+    assert.equal(openingTitle(framed.replace(/\n/g, "\r\n")), "Why did review fail");
+  }
+  const longContext = await factoryContext(t, "Internal context words ] [ ".repeat(300));
+  assert.ok(longContext.length > 4000, "the preamble must not consume the user extraction budget");
+  assert.equal(openingTitle(`<@U1> says:\n\n${longContext}\n\nWhy did review fail?`), "Why did review fail");
+  assert.equal(openingTitle(`<@U1> says:\n\n${context}`), undefined);
+  for (const message of ["", "hi", "thanks"]) {
+    assert.equal(openingTitle(`<@U1> says:\n\n${context}\n\n${message}`), undefined);
+  }
+  for (const preamble of [
+    "[Unknown internal wrapper\nThese internal words must not become a title]",
+    "[From the harness, not from the person: incomplete\nThese internal words must not become a title",
+    context.slice(0, -1),
+  ]) {
+    assert.equal(openingTitle(`<@U1> says:\n\n${preamble}\n\nWhy did review fail?`), undefined);
+  }
+  assert.equal(openingTitle(`<@U1> says:\n\n${context}\n\n[Unknown wrapper\nThese internal words must not become a title]`), undefined);
+});
+
+test("factory status titles publish only user words and persist across restart", async t => {
+  const context = await factoryContext(t);
+  const f = await fixture(t); const key = "1700000000.000038"; const emptyKey = "1700000000.000039";
+  await ask(f, key, `[Unrelated Slack history]\n\n<@U1> says:\n\n${context}\n\nWhy did review fail?`);
+  await ask(f, emptyKey, `<@U1> says:\n\n${context}\n\nthanks`);
+  await maintain(f.store, [key, emptyKey]);
+  const expected = { text: "Why did review fail", source: "auto", revision: 1 };
+  assert.deepEqual(await f.store.threadTitle(key), expected);
+  assert.deepEqual((await f.store.consoleRoutes()).find(route => route.threadKey === key)?.title, expected);
+  assert.equal(await f.store.threadTitle(emptyKey), undefined, "no harness line may replace the fallback");
+  await f.restart(); await maintain(f.store, [key, emptyKey]);
+  assert.deepEqual(await f.store.threadTitle(key), expected);
+  assert.equal(await f.store.threadTitle(emptyKey), undefined);
+  await ask(f, key, `<@U1> says:\n\n${context}\n\nAn unrelated follow up topic`);
+  await maintain(f.store, [key]);
+  assert.deepEqual(await f.store.threadTitle(key), expected);
 });
 
 test("ordinary and legacy threads name only their own opening, persist and remain stable", async t => {

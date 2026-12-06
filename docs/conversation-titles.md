@@ -12,7 +12,10 @@ phrase (at least three words, up to 80 characters) from the opening user turns.
 Greetings, empty/generic messages, tool results and assistant reasoning are not sources.
 Only raw entries after the thread’s fork boundary are read; inherited coordinator or
 other-topic history is excluded. The Slack live-message frame is separated from its
-one-time history preamble. Unknown history/system wrappers are skipped conservatively.
+one-time history preamble. Factory status context inside the speaker frame is removed
+as a complete paragraph before considering user words, including multiline context and
+JSON containing brackets. Unknown or incomplete history/system wrappers retain the safe
+fallback rather than exposing later internal lines as a topic.
 A useful summary supplied to `spawn_thread` is saved as an explicit title immediately.
 Legacy spawn transitions recover that summary lazily. Main/coordinator, scheduled,
 dream and subagent conversations keep their existing special labels.

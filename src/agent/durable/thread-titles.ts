@@ -35,10 +35,20 @@ export function shortTitle(text: string): string | undefined {
 /** Extractive, not an LLM: only the opening user's own words, never tools or assistant reasoning. */
 export function openingTitle(text: string): string | undefined {
   // Real Slack inputs can include a one-time history preamble. Only the attributed live message belongs to this turn.
-  const framed = [...text.matchAll(/(?:^|\n\n)<@[^>\n]+> says:\n\n/g)].at(-1);
+  const framed = [...text.matchAll(/(?:^|\r?\n\r?\n)<@[^>\r\n]+> says:\r?\n\r?\n/g)].at(-1);
   if (framed) text = text.slice(framed.index! + framed[0].length);
-  // Unknown harness/history wrappers are not safe topic sources.
-  else if (/^\s*(?:\[|<|# Context|Scheduled)/i.test(text)) return undefined;
+  text = text.trimStart();
+  // FactoryPresence adds a multiline context paragraph INSIDE the live speaker frame.
+  // Its state is JSON-stringified (newlines escaped), so the blank line separates the
+  // complete internal paragraph from the person's words. Never stop at a ']' inside JSON.
+  if (text.startsWith("[From the harness, not from the person:")) {
+    const boundary = /\r?\n\r?\n/.exec(text);
+    if (!boundary || !text.slice(0, boundary.index).endsWith("]")) return undefined;
+    text = text.slice(boundary.index + boundary[0].length).trimStart();
+  }
+  // Unknown/incomplete wrappers are unsafe even inside a speaker frame: skipping only
+  // their first line would expose the rest of an internal preamble as a title source.
+  if (/^(?:\[|<|# Context|Scheduled)/i.test(text)) return undefined;
   const lines = text.slice(0, 4000).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   for (let line of lines.slice(0, 6)) {
     if (/^(?:>|```|~~~|\[|https?:\/\/)/.test(line)) continue;
