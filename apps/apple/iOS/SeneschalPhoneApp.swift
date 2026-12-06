@@ -70,7 +70,7 @@ private struct PhoneProjectScreen: View {
                         ToolbarItem(placement: .topBarTrailing) {
                             Menu {
                                 Button { showsThreads = true } label: { Label(project.attentionCount > 0 ? "Threads (\(project.attentionCount) need you)" : "Threads", systemImage: ProjectPane.threads.systemImage) }
-                                ForEach([ProjectPane.context, .workspace, .scheduled]) { pane in
+                                ForEach([ProjectPane.workflows, .context, .workspace, .scheduled]) { pane in
                                     Button { surface = pane } label: { Label(pane.title, systemImage: pane.systemImage) }
                                 }
                             } label: { Label("Project", systemImage: "list.bullet.indent") }
@@ -85,6 +85,7 @@ private struct PhoneProjectScreen: View {
                                 case .context: ContextView(surfaces: surfaces)
                                 case .workspace: WorkspaceView(surfaces: surfaces)
                                 case .scheduled: ScheduledView(surfaces: surfaces)
+                                case .workflows: if let workflows = app.workflows { WorkflowBrowser(model: workflows).id(workflows.channelId) }
                                 case .threads: EmptyView()
                                 }
                             }

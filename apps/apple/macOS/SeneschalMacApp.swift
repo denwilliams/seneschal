@@ -117,7 +117,7 @@ private struct ProjectDetail: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showsPanel.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
-                        .help(showsPanel ? "Hide the detail pane" : "Show threads, context, workspace and schedules")
+                        .help(showsPanel ? "Hide the detail pane" : "Show threads, workflows, context, workspace and schedules")
                 }
             }
         } else {
@@ -149,11 +149,12 @@ private struct ThreadPanel: View {
             Picker("Show", selection: $paneName) {
                 ForEach(ProjectPane.allCases) { Text($0.title).tag($0.rawValue) }
             }
-            .pickerStyle(.segmented).labelsHidden()
+            .pickerStyle(.menu).accessibilityIdentifier("projectPane")
             .padding(.horizontal, 12).frame(height: 40)
             Divider()
             switch pane {
             case .threads: threads
+            case .workflows: if let workflows = app.workflows { WorkflowBrowser(model: workflows).id(workflows.channelId) }
             case .context: if let surfaces = app.surfaces { ContextView(surfaces: surfaces).id(surfaces.channelId) }
             case .workspace: if let surfaces = app.surfaces { WorkspaceView(surfaces: surfaces).id(surfaces.channelId) }
             case .scheduled: if let surfaces = app.surfaces { ScheduledView(surfaces: surfaces).id(surfaces.channelId) }

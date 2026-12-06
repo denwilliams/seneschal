@@ -816,7 +816,12 @@ export interface WorkflowChannelActions {
 export interface WorkflowsResponse {
   channelId: string;
   actions?: WorkflowChannelActions;
-  /** Runs needing a person first, then newest first. Empty when the channel's store is not open. */
+  /** Additive read-health metadata; absent on older harnesses. No store error text is exposed. */
+  availability?: "available" | "partial" | "unavailable";
+  problems?: ("runtime_closed" | "factory_read_failed" | "task_read_failed")[];
+  /** The existing bounded list is not a complete history index and has no paging cursor. */
+  history?: { limit: number; mayHaveMore: boolean };
+  /** Runs needing attention first, then newest first. */
   runs: WorkflowRunSummary[];
   /** Issue intake's mapping. Absent for a channel that has none and does not poll. */
   intake?: IntakeView;

@@ -64,6 +64,8 @@ struct DecisionCardView: View {
     let card: DecisionCard
     /// Hide the button when the card is already shown inside its own thread.
     var showsOpenThread = true
+    var showsOpenRun = true
+    @State private var showsRun = false
     @State private var confirming: PendingAction?
     @State private var answering = false
     @State private var answer = ""
@@ -84,6 +86,7 @@ struct DecisionCardView: View {
         case .deploy: return "shippingbox"
         case .rounds: return "arrow.triangle.2.circlepath"
         case .question: return "questionmark.bubble"
+        case .parentReview: return "person.crop.circle.badge.checkmark"
         case .recovery: return "exclamationmark.arrow.circlepath"
         case .blocked: return "pause.circle"
         }
@@ -117,6 +120,9 @@ struct DecisionCardView: View {
             line(card.answeredByReply ? "arrowshape.turn.up.left" : card.canDecideHere || card.dismissTaskId != nil ? "hand.tap" : "lock", card.whereDecided)
             if card.canDecideHere || card.verification?.state == "pending" { actionRow }
             HStack(spacing: 8) {
+                if showsOpenRun, let runId = card.runId {
+                    Button("View Run") { app.workflows?.select(runId: runId); showsRun = true }
+                }
                 if showsOpenThread, let key = card.threadKey, key != "main" {
                     Button(card.answeredByReply ? "Reply in Thread" : "Open Thread") { openThread(key) }
                 }
@@ -154,6 +160,11 @@ struct DecisionCardView: View {
             Button("Cancel", role: .cancel) {}
         } message: { pending in Text(consequence(of: pending)) }
         .sheet(isPresented: $answering) { answerSheet }
+        .sheet(isPresented: $showsRun) {
+            if let workflows = app.workflows {
+                WorkflowRunSheet(model: workflows).id(workflows.channelId)
+            }
+        }
     }
 }
 

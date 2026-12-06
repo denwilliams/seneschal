@@ -7,6 +7,6 @@ let package = Package(
     products: [.library(name: "SeneschalCore", targets: ["SeneschalCore"])],
     targets: [
         .target(name: "SeneschalCore"),
-        .testTarget(name: "SeneschalCoreTests", dependencies: ["SeneschalCore"]),
+        .testTarget(name: "SeneschalCoreTests", dependencies: ["SeneschalCore"], resources: [.copy("Fixtures")]),
     ]
 )

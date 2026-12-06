@@ -7,6 +7,7 @@
 //
 // Everything here is synthetic. It is not a test of the harness and proves nothing about it.
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--port") + 1]) || 4031;
@@ -54,7 +55,7 @@ const channels = [
   { id: "D0DIRECT", isDm: true, linkable: true, live: true, threads: [] },
 ];
 
-// Runs parked on a person, as `/workflows` and `/workflows/:id` report them. The app only explains these.
+// Synthetic parked, running and terminal runs; the native index does not depend on conversation nodes.
 // A daily job that blocked the same way three times, as durable task records.
 const blockedTasks = [1, 2, 3].map((n) => ({ id: `task-digest-${n}`, summary: "Daily garden digest", kind: "agent", status: "blocked", detail: "The weather connector needs signing in again.",
   startedAt: new Date(Date.now() - n * 86_400_000).toISOString(), updatedAt: new Date(Date.now() - n * 86_400_000).toISOString() }));
@@ -76,6 +77,12 @@ const workflowRuns = [
     guidance: { summary: "Waiting for an answer on the issue.", elsewhere: ["Answer on the issue in GitHub."] } },
 ];
 
+// Optional real-adapter fixtures for the workflow browser's regression tests and native screenshots.
+if (args.includes("--workflow-fixtures")) {
+  const page = JSON.parse(readFileSync(new URL("../Packages/SeneschalCore/Tests/SeneschalCoreTests/Fixtures/workflows.json", import.meta.url), "utf8"));
+  workflowRuns.splice(0, workflowRuns.length, ...page.runs);
+}
+
 // What the console may do to each run now, as the real harness derives it from the run's state. Merge approval needs the
 // run-scoped verification a browser gets as a cookie; here Slack "confirms" by itself a few seconds after it is asked.
 const MERGE_COOKIE = "harness-merge-verification";
@@ -83,7 +90,7 @@ const verification = { state: "unverified", browser: undefined, challenge: undef
 const mergeBrowser = (req) => /(?:^|;\s*)harness-merge-verification=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie ?? "")?.[1];
 const parked = (run) => run.status === "waiting" || run.status === "needs_decision";
 function runView(run, req) {
-  if (!actionsOn || !parked(run)) return run;
+  if (!actionsOn || !parked(run) || run.kind === "task") return run;
   const guidance = { ...run.guidance };
   if (run.waiting.kind === "merge") {
     const mine = verification.browser !== undefined && mergeBrowser(req) === verification.browser;
@@ -272,7 +279,10 @@ function surface(ch, name, query) {
       knowledgeBases: [{ name: "garden-manuals" }], knowledgeFiles: [] };
   }
   if (name === "workflows") {
-    return { channelId: ch.id, runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, ...summary }) => ({ ...summary, risk: { scored: summary.risk.scored, ...(summary.risk.final ? { final: summary.risk.final } : {}) } })) : [] };
+    return { channelId: ch.id, availability: ch.live ? "available" : "unavailable", problems: ch.live ? [] : ["runtime_closed"], history: { limit: 20, mayHaveMore: args.includes("--workflow-fixtures") },
+      runs: ch.id === "C0SENESCHAL" ? workflowRuns.map(({ guidance, reason, taskActivity, taskControl, ...summary }) => ({ ...summary,
+        stages: summary.stages.map(({ attempts, result, ...stage }) => stage),
+        risk: { scored: summary.risk.scored, ...(summary.risk.final ? { final: summary.risk.final } : {}) } })) : [] };
   }
   if (name === "tasks") {
     const active = ch.id === "C0HOME" ? blockedTasks.filter((task) => task.status === "blocked").map((task) => ({ ...task, ...(actionsOn ? { dismissable: true } : {}) })) : [];

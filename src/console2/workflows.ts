@@ -205,15 +205,20 @@ async function buildIntake(source: Console2Source, channel: ChannelRecord, direc
   return { enabled: settings?.enabled === true, ...(settings?.source ? { source: settings.source } : {}), ...(settings?.enabled ? { intervalSeconds: settings.intervalSeconds } : {}), repos };
 }
 
-/** The channel's workflow runs, from its open store. A store that is not open, or cannot be read, lists none. */
+/** The channel's bounded workflow list, with read-health metadata rather than a misleading empty success. */
 export async function buildWorkflows(source: Console2Source, channel: ChannelRecord): Promise<WorkflowsResponse> {
   const direct = isDirect(channel);
   let runs: WorkflowRunSummary[] = [];
+  const problems: NonNullable<WorkflowsResponse["problems"]> = [];
+  let mayHaveMore = false;
   const runtime = source.runtime(channel.id);
+  if (!runtime) problems.push("runtime_closed");
   if (runtime) {
     try {
-      runs = orderRuns(await runtime.store.listFactoryRuns(LIST_LIMIT)).map((run) => workflowRunSummary(run, direct));
-    } catch { /* an unreadable run list is an empty one */ }
+      const factory = await runtime.store.listFactoryRuns(LIST_LIMIT);
+      mayHaveMore = factory.length >= LIST_LIMIT;
+      runs = orderRuns(factory).map((run) => workflowRunSummary(run, direct));
+    } catch { problems.push("factory_read_failed"); }
   }
   if (runtime) {
     try {
@@ -223,15 +228,20 @@ export async function buildWorkflows(source: Console2Source, channel: ChannelRec
         return { ...summary, stages: summary.stages.map(({ result: _result, attempts: _attempts, ...stage }) => stage) };
       }));
       runs.sort((a, b) => Number(b.status === "waiting" || b.status === "needs_decision") - Number(a.status === "waiting" || a.status === "needs_decision") || Date.parse(b.startedAt) - Date.parse(a.startedAt));
+      mayHaveMore ||= runs.length > LIST_LIMIT;
       runs = runs.slice(0, LIST_LIMIT);
-    } catch { /* task visibility must not hide software-factory runs */ }
+    } catch { problems.push("task_read_failed"); }
+    // A failed custom-workflow read must not bypass the common history bound.
+    runs = runs.slice(0, LIST_LIMIT);
   }
   const intake = await buildIntake(source, channel, direct);
   const resolved = source.resolve(channel);
   const actions: WorkflowChannelActions | undefined = actionsOn(source) && resolved?.factory && !workflowProblem(resolved)
     ? { start: true, ...(resolved.factory.intake?.source === "jira" ? { source: "jira" as const } : {}), poll: resolved.factory.intake?.enabled === true, repositories: [...resolved.factory.repositories] }
     : undefined;
-  return { channelId: channel.id, runs, ...(actions ? { actions } : {}), ...(intake ? { intake } : {}) };
+  const availability = !runtime || problems.length === 2 ? "unavailable" : problems.length ? "partial" : "available";
+  return { channelId: channel.id, runs, availability, problems, history: { limit: LIST_LIMIT, mayHaveMore },
+    ...(actions ? { actions } : {}), ...(intake ? { intake } : {}) };
 }
 
 /** One run, or undefined when the channel has no such run (or its store is not open). */

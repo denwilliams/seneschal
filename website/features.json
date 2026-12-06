@@ -376,9 +376,12 @@
       },
       {
         "id": "companion-send",
-        "title": "Messages from a native companion client",
-        "description": "Optionally let a signed-in person send a message from a native client. It is off by default, needs Cloudflare Access session validation, and only accepts people whose verified email is mapped to a Slack user in config. The message is posted in the Slack channel with attribution and runs through the normal pipeline. Threads are still created only by the agent. Merge approval stays in Slack unless the operator turns on a separate switch that lets a mapped person approve or decline as their Slack user, under the same approver rules; deploy approvals stay in Slack.",
+        "title": "Native companion conversations and workflow runs",
+        "description": "The Mac and iPhone companion offers project workflow browsing alongside conversations: running factory stages, custom steps, waiting decisions and bounded recent results, with attempt summaries and parent-review progress. It reads existing workflow APIs, polls while the workflow view is open and grants no new approval powers. Optionally let a signed-in person send a message from a native client. It is off by default, needs Cloudflare Access session validation, and only accepts people whose verified email is mapped to a Slack user in config. The message is posted in the Slack channel with attribution and runs through the normal pipeline. Threads are still created only by the agent. Merge approval stays in Slack unless the operator turns on a separate switch that lets a mapped person approve or decline as their Slack user, under the same approver rules; deploy approvals stay in Slack.",
         "sources": [
+          "apps/apple/SharedUI/WorkflowViews.swift",
+          "apps/apple/Packages/SeneschalCore/Sources/SeneschalCore/Workflows.swift",
+          "src/console2/workflows.ts",
           "src/console2/companion.ts",
           "src/slack/companion-target.ts",
           "src/slack/app.ts",

@@ -113,76 +113,6 @@ public struct WorkOverview: Decodable, Sendable {
     }
 }
 
-public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
-    public struct Waiting: Decodable, Sendable, Hashable { public var kind: String; public var since: String? }
-    public struct PullRequest: Decodable, Sendable, Hashable { public var number: Int; public var url: String?; public var merged: Bool? }
-    public struct Origin: Decodable, Sendable, Hashable { public var threadKey: String? }
-    public struct Recovery: Decodable, Sendable, Hashable { public var stage: String; public var attempt: Int? }
-    /// Whether this app instance is verified as a Slack approver for the run's merge. `challenge` is shown while pending.
-    public struct MergeVerification: Decodable, Sendable, Hashable {
-        public var state: String
-        public var challenge: String?
-        /// The reviewed commit and approval wait the offer is for, when the harness binds the decision to them.
-        public var snapshot: String?
-        public init(state: String, challenge: String? = nil, snapshot: String? = nil) { self.state = state; self.challenge = challenge; self.snapshot = snapshot }
-    }
-    public struct Guidance: Decodable, Sendable, Hashable {
-        public var summary: String
-        public var elsewhere: [String]
-        /// What the console may do now. Empty unless the operator turned console actions on. Unknown names are dropped.
-        public var actions: [RunAction]
-        public var mergeVerification: MergeVerification?
-        public var restartFrom: [String]
-        enum CodingKeys: String, CodingKey { case summary, elsewhere, actions, mergeVerification, restartFrom }
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            summary = c.value(.summary, or: ""); elsewhere = c.value(.elsewhere, or: [])
-            let names: [String] = c.value(.actions, or: [])
-            actions = names.compactMap(RunAction.init(rawValue:))
-            mergeVerification = c.optional(.mergeVerification); restartFrom = c.value(.restartFrom, or: [])
-        }
-    }
-    public struct Risk: Decodable, Sendable, Hashable { public var final: Int?; public var reason: String? }
-
-    public var runId: String
-    public var title: String?
-    public var repo: String
-    public var issue: Int?
-    public var issueTitle: String?
-    public var status: String
-    public var current: String
-    public var waiting: Waiting?
-    public var pr: PullRequest?
-    public var by: Origin?
-    public var recovery: Recovery?
-    /// Only on the run's own page (`/workflows/:id`).
-    public var guidance: Guidance?
-    public var reason: String?
-    public var risk: Risk?
-    public var id: String { runId }
-
-    enum CodingKeys: String, CodingKey { case runId, title, repo, issue, issueTitle, status, current, waiting, pr, by, recovery, guidance, reason, risk }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        runId = try c.decode(String.self, forKey: .runId)
-        title = c.optional(.title); repo = c.value(.repo, or: ""); issue = c.optional(.issue); issueTitle = c.optional(.issueTitle)
-        status = c.value(.status, or: ""); current = c.value(.current, or: ""); waiting = c.optional(.waiting); pr = c.optional(.pr)
-        by = c.optional(.by); recovery = c.optional(.recovery); guidance = c.optional(.guidance); reason = c.optional(.reason); risk = c.optional(.risk)
-    }
-
-    /// Parked on a person, as opposed to running or finished.
-    public var needsPerson: Bool { status == "waiting" || status == "needs_decision" }
-}
-
-public struct WorkflowsOverview: Decodable, Sendable {
-    public var runs: [WorkflowRun]
-    enum CodingKeys: String, CodingKey { case runs }
-    public init(from decoder: Decoder) throws { runs = try decoder.container(keyedBy: CodingKeys.self).value(.runs, or: []) }
-    public init(runs: [WorkflowRun] = []) { self.runs = runs }
-}
-
-public struct WorkflowRunPage: Decodable, Sendable { public var run: WorkflowRun }
-
 /// One thing waiting on a person: what it is, what it affects, and where it is decided.
 public struct DecisionCard: Sendable, Hashable, Identifiable {
     public enum Kind: String, Sendable, Hashable {
@@ -195,6 +125,8 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
         case question
         /// A stage failed or was interrupted, and someone picks retry, skip or stop.
         case recovery
+        /// A custom workflow submission is reviewed by its parent, not a factory approver.
+        case parentReview
         /// A conversation the harness will not carry on by itself.
         case blocked
     }
@@ -257,6 +189,7 @@ public struct DecisionCard: Sendable, Hashable, Identifiable {
             }
         }
         switch kind {
+        case .parentReview: return "The parent agent reviews this step in its conversation. This app cannot approve a step or retry its worker."
         case .merge, .deploy, .rounds: return "Decided by an approver in Slack. This app cannot approve it."
         case .question: return "Answer by replying in its thread."
         case .recovery: return "Decided in Slack or the web console. This app cannot retry, skip or stop a run."
@@ -274,6 +207,7 @@ public enum Attention {
     }
 
     private static func kind(of run: WorkflowRun) -> DecisionCard.Kind {
+        if run.isTask { return .parentReview }
         switch run.waiting?.kind {
         case "merge": return .merge
         case "deploy": return .deploy
@@ -285,6 +219,7 @@ public enum Attention {
 
     private static func title(of run: WorkflowRun, _ kind: DecisionCard.Kind) -> String {
         switch kind {
+        case .parentReview: return "Parent review required"
         case .merge: return run.pr.map { "Approve merging pull request \($0.number)" } ?? "Approve the merge"
         case .deploy: return "Approve the deployment"
         case .rounds: return "Allow more review rounds, or stop"
@@ -314,11 +249,11 @@ public enum Attention {
             }
             cards.append(DecisionCard(
                 id: "run:\(run.runId)", kind: kind, title: title(of: run, kind), work: workName(of: run),
-                explanation: [run.guidance?.summary, run.reason].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " ").nilIfEmpty,
+                explanation: [run.taskActivity?.summary, run.guidance?.summary, run.reason].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " ").nilIfEmpty,
                 revision: revision, ways: run.guidance?.elsewhere ?? [], since: DisplayText.date(run.waiting?.since),
                 threadKey: run.by?.threadKey, link: httpsURL(run.pr?.url), runId: run.runId,
                 actions: RunAction.allCases.filter { action in
-                    guard run.guidance?.actions.contains(action) == true else { return false }
+                    guard !run.isTask, run.guidance?.actions.contains(action) == true else { return false }
                     return action != .restartFrom || !(run.guidance?.restartFrom.isEmpty ?? true)
                 },
                 verification: run.guidance?.mergeVerification, restartStages: run.guidance?.restartFrom ?? []))

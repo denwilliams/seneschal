@@ -66,6 +66,12 @@ Enter the address in the app's connect screen, or launch a debug build with
 cd apps/apple/Packages/SeneschalCore && SENESCHAL_TEST_SERVER=http://127.0.0.1:4020 swift test
 ```
 
+## Workflow runs
+
+Choose **Workflows** in the Mac detail-pane menu (or the iPhone Project menu) to
+inspect running, waiting and recent factory/custom runs independently of Threads.
+See [workflow browsing, limits and synthetic captures](../../docs/native-workflows.md).
+
 ## Signing in
 
 A harness behind Cloudflare Access answers without a session, so the app shows a sign-in screen and
