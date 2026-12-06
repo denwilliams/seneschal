@@ -36,10 +36,8 @@ struct WorkflowBrowser: View {
                                 Text("No workflow runs reported.").foregroundStyle(.secondary).accessibilityIdentifier("emptyWorkflows")
                             }
                             ForEach(model.runs) { run in
-                                Button { model.select(runId: run.runId) } label: {
-                                    WorkflowRow(run: run).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderless).accessibilityIdentifier("workflow-\(run.runId)")
+                                Button { model.select(runId: run.runId) } label: { WorkflowRow(run: run) }
+                                    .buttonStyle(.plain).accessibilityIdentifier("workflow-\(run.runId)")
                             }
                             Text(page.historyMessage).font(.caption).foregroundStyle(.secondary)
                         } else if model.loading { ProgressView("Loading workflow runs…") }
