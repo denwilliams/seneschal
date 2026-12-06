@@ -100,17 +100,27 @@ export class EventHub {
     if (request.channelId) {
       let lastRuntime: unknown;
       let lastVersion = -1;
-      timers.push(setInterval(() => {
-        const source = this.source();
-        const channel = findChannel(source, request.channelId!);
-        if (!channel) { close(); return; }
-        const runtime = source.runtime(channel.id);
-        const version = runtime?.jobs.version ?? -1;
-        if (runtime !== lastRuntime || version !== lastVersion) {
-          lastRuntime = runtime; lastVersion = version;
-          write(frame({ type: "workflows", channelId: channel.id, at: new Date().toISOString() }));
-        }
-      }, this.opts.pollMs).unref());
+      let pollingWorkflows = false;
+      const pollWorkflows = async () => {
+        if (closed || pollingWorkflows) return;
+        pollingWorkflows = true;
+        try {
+          const source = await viewer();
+          if (closed) return;
+          const channel = findChannel(source, request.channelId!);
+          if (!channel) { close(); return; }
+          const runtime = source.runtime(channel.id);
+          const version = runtime?.jobs.version ?? -1;
+          // Recheck the snapshot immediately before delivery: config/identity changes and expired evidence deny it.
+          if (source.authorizationValid?.() === false || !findChannel(source, channel.id)) { close(); return; }
+          if (runtime !== lastRuntime || version !== lastVersion) {
+            lastRuntime = runtime; lastVersion = version;
+            write(frame({ type: "workflows", channelId: channel.id, at: new Date().toISOString() }));
+          }
+        } catch { close(); }
+        finally { pollingWorkflows = false; }
+      };
+      timers.push(setInterval(() => { void pollWorkflows(); }, this.opts.pollMs).unref());
     }
 
     if (request.channelId && request.threadKey) {

@@ -256,6 +256,115 @@ test("HTTP global SSE sees only viewer-visible changes; channel streams revoke a
   } finally { for (const stream of streams) stream.abort(); await b.server.stop(); }
 });
 
+test("HTTP workflow SSE suppresses private activity after mapping revocation while Slack revalidation is pending", { timeout: 15_000 }, async () => {
+  const b = await boot();
+  const controller = new AbortController();
+  let release = () => {};
+  try {
+    const response = await b.get(`${root}/events?channel=${b.f.channelId}`, "member@example.test", { signal: controller.signal });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let initial = "";
+    while (!initial.includes('"type":"workflows"')) initial += decoder.decode((await reader.read()).value);
+    // Keep the same runtime: the job version, not runtime replacement, triggers the private invalidation.
+    const runtime = b.f.source.runtime(b.f.channelId)!;
+    let entered = () => {};
+    const revalidating = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const usersInfo = b.e.slack.users.info;
+    b.e.slack.users.info = async args => {
+      if (args.user === "UOUTSIDE") { entered(); await pending; }
+      return usersInfo(args);
+    };
+    b.config.webConsole.companion.users["member@example.test"] = "UOUTSIDE";
+    (runtime.jobs as { version: number }).version++;
+    let subsequent = "";
+    const drained = (async () => {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        subsequent += decoder.decode(chunk.value);
+      }
+    })();
+    await revalidating;
+    // Hold Slack across more than one poll, exercising overlapping timer ticks too.
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    const whilePending = subsequent;
+    release();
+    await drained;
+    assert.doesNotMatch(whilePending, /"type":"workflows"/, "no private activity while authorization is unavailable");
+    assert.doesNotMatch(subsequent, /"type":"workflows"/, "denial must not deliver queued activity");
+    assert.equal((await b.get(`${root}/events?channel=${b.f.channelId}`, "member@example.test")).status, 404);
+  } finally { release(); controller.abort(); await b.server.stop(); }
+});
+
+test("workflow polling closes on authorization rejection without an unhandled async failure", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const f = fixture();
+  const hub = new EventHub(() => f.source, { pollMs: 10 });
+  const writes: string[] = [];
+  const res = { writeHead() {}, write(chunk: string) { writes.push(chunk); }, end() { this.writableEnded = true; }, on() {}, writableEnded: false };
+  let calls = 0;
+  try {
+    await hub.connect(res as never, { channelId: f.channelId }, () => {}, async () => {
+      if (++calls > 1) throw new Error("synthetic verifier failure");
+      return f.source;
+    });
+    t.mock.timers.tick(10);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(hub.size, 0);
+    assert.equal(res.writableEnded, true);
+    assert.ok(!writes.some(frame => frame.includes('"type":"workflows"')));
+  } finally { hub.closeAll(); }
+});
+
+test("workflow polling bounds overlapping authorization requests and drops late results after disconnect", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const f = fixture();
+  const hub = new EventHub(() => f.source, { pollMs: 10 });
+  const writes: string[] = [];
+  const res = { writeHead() {}, write(chunk: string) { writes.push(chunk); }, end() { this.writableEnded = true; }, on() {}, writableEnded: false };
+  let release = () => {};
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  try {
+    await hub.connect(res as never, { channelId: f.channelId }, () => {}, async () => {
+      if (++calls > 1) await pending;
+      return f.source;
+    });
+    t.mock.timers.tick(100);
+    // Initial snapshot plus one tree and one workflow verification, not one request per tick.
+    assert.equal(calls, 3);
+    hub.closeAll();
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(res.writableEnded, true);
+    assert.ok(!writes.some(frame => frame.includes('"type":"workflows"')));
+  } finally { release(); hub.closeAll(); }
+});
+
+test("workflow polling rechecks snapshot validity immediately before delivery", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const f = fixture();
+  const hub = new EventHub(() => f.source, { pollMs: 10 });
+  const writes: string[] = [];
+  const res = { writeHead() {}, write(chunk: string) { writes.push(chunk); }, end() { this.writableEnded = true; }, on() {}, writableEnded: false };
+  let valid = true;
+  let calls = 0;
+  const runtime = f.source.runtime(f.channelId)!;
+  try {
+    await hub.connect(res as never, { channelId: f.channelId }, () => {}, async () => {
+      if (++calls === 1) return f.source;
+      return { ...f.source, authorizationValid: () => valid, runtime: () => { valid = false; return runtime; } };
+    });
+    t.mock.timers.tick(10);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(res.writableEnded, true);
+    assert.ok(!writes.some(frame => frame.includes('"type":"workflows"')));
+  } finally { hub.closeAll(); }
+});
+
 test("HTTP reads and stream reconnects fail closed during Slack outages, unknown privacy and mapping reloads", async () => {
   for (const failure of ["fail", "unknown", "wrongWorkspace"] as const) {
     const b = await boot();
