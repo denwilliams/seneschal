@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,12 +77,24 @@ test("duplicate: the same key is one Slack post and one turn, also when sent con
   assert.equal(other.posted.length, 2);
 });
 
-test("a key stands for one message in one conversation: the same key aimed at another thread is not answered as a duplicate", async () => {
-  const f = fixture();
-  assert.equal((await f.send()).status, "accepted");
-  const elsewhere = await f.send({ threadKey: "1700000000.000100" });
-  assert.notEqual(elsewhere.status, "duplicate");
-  assert.equal(f.posted.length, 2);
+test("a record written by an earlier build is still found: accepted answers duplicate, pending answers unknown, nothing is posted", async () => {
+  // The ledger file exactly as the first companion build wrote it: sha256 of `channel:user:key`, first 40 hex characters.
+  const legacy = (key: string) => createHash("sha256").update(`CGENERAL:U0OWNER:${key}`).digest("hex").slice(0, 40);
+  const dataDir = mkdtempSync(join(tmpdir(), "companion-legacy-"));
+  writeFileSync(join(dataDir, "companion-sends.json"), JSON.stringify({ version: 1, sends: {
+    [legacy("k-000000000000001")]: { state: "accepted", at: Date.now(), requestId: "req-from-before", disposition: "started" },
+    [legacy("k-000000000000002")]: { state: "pending", at: Date.now() },
+  } }));
+  const f = fixture({ dataDir });
+  const again = await f.send();
+  assert.equal(again.status, "duplicate");
+  assert.equal(again.requestId, "req-from-before");
+  await assert.rejects(f.send({ key: "k-000000000000002" }), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  // The same key aimed at another thread is the same request, as it was for the build that wrote the record.
+  assert.equal((await f.send({ threadKey: "1700000000.000100" })).status, "duplicate");
+  assert.equal(f.posted.length, 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.handled.length, 0);
 });
 
 test("a restarted harness still answers a repeated key from its record and never posts it again", async () => {
