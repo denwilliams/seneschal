@@ -29,13 +29,17 @@ export interface PresenceSlack {
   post(args: { channel: string; threadTs?: string; text: string; blocks: unknown[]; interaction?: PresenceInteraction }): Promise<{ ts: string }>;
   update(args: { channel: string; ts: string; text: string; blocks: unknown[]; interaction?: PresenceInteraction }): Promise<void>;
   permalink(args: { channel: string; ts: string }): Promise<string | undefined>;
+  listPins(channel: string): Promise<{ ts: string; by: string; at: number }[]>;
+  /** Returns the authenticated bot user, not ownership inferred from a subsequent list. */
+  addPin(args: { channel: string; ts: string }): Promise<{ by: string }>;
+  removePin(args: { channel: string; ts: string }): Promise<void>;
 }
 
 /** The part of the channel's store the presence uses. The real one is `DurableChannelStore`. */
 export interface PresenceStore {
   factoryRun(runId: string): Promise<FactoryRunData | undefined>;
   listFactoryRuns(limit?: number): Promise<FactoryRunData[]>;
-  setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; decision?: RunSlack["decision"] }): Promise<void>;
+  setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }): Promise<void>;
   /** The rolling intake note's record. Absent in a store that does not keep one: nothing is posted then. */
   intakeNote?(): Promise<IntakeNoteData>;
   setIntakeNote?(change: { day?: string; channel?: string; ts?: string; counts?: Record<string, number>; event?: string }): Promise<void>;
@@ -73,7 +77,7 @@ const slackError = (error: unknown): string => {
 function retryAfterMs(error: unknown): number | undefined {
   const value = error as { retryAfter?: unknown; data?: { retry_after?: unknown }; code?: unknown } | undefined;
   const seconds = Number(value?.retryAfter ?? value?.data?.retry_after);
-  if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds, 300) * 1000;
+  if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
   return value?.code === "slack_webapi_rate_limited_error" || slackError(error) === "ratelimited" ? 30_000 : undefined;
 }
 
@@ -81,12 +85,14 @@ interface RunState {
   runId: string;
   channel: PresenceChannel;
   chain: Promise<unknown>;
-  cancel?: () => void;
+  queued?: { at: number; cancel: () => void };
   lastEditAt: number;
   /** What the post last drew, so an unchanged run is not edited. */
   lastRendered: string;
   blockedUntil: number;
   retries: number;
+  pinRetry?: { key: string; attempts: number; after: number; error: string };
+  pinBlockedUntil?: number;
 }
 
 export class FactoryPresence {
@@ -124,24 +130,23 @@ export class FactoryPresence {
   }
 
   /**
-   * Give a live run that should have a status post but has none its post, once per process. Runs get their post when they change, so
-   * one that was already waiting for a person when the harness was upgraded or restarted would otherwise have no thread to reply in.
+   * Reconcile active status posts and terminal owned pins once per process, including posts created before pin support.
+   * Runs missing a post get one through the existing posting policy; existing posts are redrawn, never duplicated.
    * What is said in the thread is derived from the stored run (`replyEvents`), so the question is said too. At most CATCH_UP_MAX runs
    * per pass, a moment apart; the rest follow in a later pass. Never throws. Returns how many runs were queued.
    */
   async catchUp(channel: PresenceChannel): Promise<number> {
     try {
-      if (channel.factory?.announce === false) return 0;
       const store = this.deps.store(channel.ref.id);
       if (!store) return 0;
-      const due = (await store.listFactoryRuns(200)).filter((run) => !isTerminalRun(run.status) && run.slack.ts === "" && !this.caughtUp.has(run.runId) && this.hasOwnPost(channel, run));
+      const due = (await store.listFactoryRuns(Number.MAX_SAFE_INTEGER)).filter((run) => (!isTerminalRun(run.status) || !!run.slack.pin) && !this.caughtUp.has(run.runId) && (!!run.slack.pin || this.hasOwnPost(channel, run)));
       const batch = due.slice(0, CATCH_UP_MAX);
       batch.forEach((run, index) => {
         this.caughtUp.add(run.runId);
         this.queue(this.state(channel, run.runId), index * CATCH_UP_GAP_MS);
       });
       if (due.length > batch.length) this.schedule(() => { void this.catchUp(channel); }, (batch.length + 1) * CATCH_UP_GAP_MS);
-      if (batch.length > 0) logger.info(`factory presence in ${channel.ref.id}: giving ${batch.length} waiting run(s) their status post${due.length > batch.length ? `, ${due.length - batch.length} more to follow` : ""}`);
+      if (batch.length > 0) logger.info(`factory presence in ${channel.ref.id}: reconciling ${batch.length} run status post(s)${due.length > batch.length ? `, ${due.length - batch.length} more to follow` : ""}`);
       return batch.length;
     } catch (error) {
       logger.warn(`factory presence catch-up in ${channel.ref.id} failed: ${error}`);
@@ -162,22 +167,25 @@ export class FactoryPresence {
   }
 
   private queue(state: RunState, delayMs: number): void {
-    const wait = Math.max(delayMs, state.blockedUntil - this.now(), 0);
-    if (state.cancel) {
-      // Something is already queued. Keep whichever is sooner: the later change will be drawn by it anyway, from the stored run.
-      if (wait > 0) return;
-      state.cancel();
+    const now = this.now();
+    const wait = Math.max(delayMs, state.blockedUntil - now, 0);
+    const at = now + wait;
+    if (state.queued) {
+      // Keep the earlier absolute deadline: a pin retry must not hold a throttled card update until its much later retry time.
+      // The draw reads the latest run, and pin reconciliation independently respects its own retry deadline.
+      if (state.queued.at <= at) return;
+      state.queued.cancel();
     }
-    state.cancel = this.schedule(() => {
-      state.cancel = undefined;
+    state.queued = { at, cancel: this.schedule(() => {
+      state.queued = undefined;
       void this.exclusive(state, () => this.draw(state)).catch((error) => logger.warn(`factory run ${state.runId}: Slack presence failed: ${error}`));
-    }, wait);
+    }, wait) };
   }
 
   /** Draw everything pending now and wait for it: for a test, and for shutdown. */
   async flush(): Promise<void> {
     for (const state of this.states.values()) {
-      if (state.cancel) { state.cancel(); state.cancel = undefined; await this.exclusive(state, () => this.draw(state)).catch(() => undefined); }
+      if (state.queued) { state.queued.cancel(); state.queued = undefined; await this.exclusive(state, () => this.draw(state)).catch(() => undefined); }
       await state.chain;
     }
   }
@@ -222,6 +230,9 @@ export class FactoryPresence {
       if (failed && isTerminalRun(run.status) && state.retries < MAX_RETRIES) { state.retries++; this.queue(state, 5000 * 2 ** state.retries); }
       return;
     }
+    // An edit may have replaced a deleted post. Pin and reply against the current timestamp, not the stale snapshot.
+    run = await store.factoryRun(state.runId) ?? run;
+    await this.reconcilePin(state, store, run);
     failed = !(await this.reply(state, store, run)) || failed;
     // The last state of a run is the one people read afterwards: try again a few times if it did not get drawn.
     if (failed && isTerminalRun(run.status) && state.retries < MAX_RETRIES) {
@@ -229,6 +240,73 @@ export class FactoryPresence {
       this.queue(state, 5000 * 2 ** state.retries);
     } else if (!failed) {
       state.retries = 0;
+    }
+  }
+
+  /** Best effort, serialized with status updates. Pin failures never suppress cards, replies or factory execution. */
+  private async reconcilePin(state: RunState, store: PresenceStore, run: FactoryRunData): Promise<void> {
+    const channel = state.channel.ref.id;
+    const active = !isTerminalRun(run.status);
+    // Never follow persisted metadata into another channel. A factory's presence is channel-local.
+    if (run.slack.channel && run.slack.channel !== channel) return;
+    if (this.now() < (state.pinBlockedUntil ?? 0)) {
+      if ((state.pinRetry?.attempts ?? 0) <= MAX_RETRIES) this.queue(state, state.pinBlockedUntil! - this.now());
+      return;
+    }
+    const key = `${run.slack.ts}:${active}`;
+    let retry = state.pinRetry;
+    if (!retry || retry.key !== key) retry = state.pinRetry = { key, attempts: 0, after: 0, error: "" };
+    if (this.now() < retry.after) {
+      if (retry.attempts <= MAX_RETRIES) this.queue(state, retry.after - this.now());
+      return;
+    }
+    // After the bounded burst, only a later lifecycle event (or restart) retries, not an endless timer.
+    if (retry.attempts > MAX_RETRIES) retry.attempts = 0;
+    try {
+      let owned = run.slack.pin;
+      if (owned && owned.channel !== channel) return;
+      if (!owned && (!active || !run.slack.ts || !this.hasOwnPost(state.channel, run))) return;
+      const pins = await this.deps.slack.listPins(channel);
+      if (owned) {
+        const found = pins.find((pin) => pin.ts === owned!.ts);
+        const same = found && found.by === owned.by && found.at === owned.at;
+        if (!same || !active || owned.ts !== run.slack.ts) {
+          if (same) {
+            try { await this.deps.slack.removePin({ channel, ts: owned.ts }); }
+            catch (error) { if (!["no_pin", "message_not_found"].includes(slackError(error))) throw error; }
+          }
+          await store.setFactoryRunSlack(run.runId, { pin: null });
+          owned = null;
+        }
+      }
+      if (active && run.slack.ts && this.hasOwnPost(state.channel, run) && !owned && !pins.some((pin) => pin.ts === run.slack.ts)) {
+        let addedBy: string;
+        try { addedBy = (await this.deps.slack.addPin({ channel, ts: run.slack.ts })).by; }
+        catch (error) {
+          // A person won the race. Never adopt their pin, even if it was added by our bot account elsewhere.
+          if (slackError(error) === "already_pinned") return;
+          throw error;
+        }
+        const added = (await this.deps.slack.listPins(channel)).find((pin) => pin.ts === run.slack.ts);
+        // An uncertain API/store result is deliberately not adopted on retry: prefer a leftover pin to removing a person's pin.
+        if (!added?.by || added.at <= 0 || !addedBy) throw new Error("pin_added_without_identity");
+        if (added.by !== addedBy) return; // a person's replacement won the post-add observation race
+        await store.setFactoryRunSlack(run.runId, { pin: { channel, ...added } });
+      }
+      state.pinRetry = undefined;
+    } catch (error) {
+      const code = slackError(error);
+      retry.attempts++;
+      // Preserve Slack's rate-limit deadline even if a terminal transition or post replacement changes the retry key.
+      const rateLimit = retryAfterMs(error);
+      const wait = rateLimit ?? 5000 * 2 ** retry.attempts;
+      if (rateLimit !== undefined) state.pinBlockedUntil = this.now() + rateLimit;
+      retry.after = this.now() + (retry.attempts > MAX_RETRIES ? Math.max(wait, 300_000) : wait);
+      if (retry.error !== code) {
+        logger.warn(`factory run ${run.runId}: pin reconciliation failed (${code}). Check bot pins:read and pins:write scopes, reinstall the Slack app, and verify channel/message access. Retrying at most ${MAX_RETRIES} times; later lifecycle updates or restart reconcile again.`);
+        retry.error = code;
+      }
+      if (retry.attempts <= MAX_RETRIES) this.queue(state, wait);
     }
   }
 
@@ -369,6 +447,7 @@ export class FactoryPresence {
         if (!store || !run) return undefined;
         const posted = await this.ensurePostLocked(state, store, run);
         if (posted.slack.ts === "") return undefined;
+        await this.reconcilePin(state, store, posted);
         const permalink = await this.deps.slack.permalink({ channel: posted.slack.channel, ts: posted.slack.ts }).catch(() => undefined);
         return permalink ? { permalink } : {};
       });
@@ -432,8 +511,8 @@ export class FactoryPresence {
   /** Redraw the status post now, from the stored run: after a click, so the buttons give way to who decided. */
   async redraw(channel: PresenceChannel, runId: string): Promise<void> {
     const state = this.state(channel, runId);
-    state.cancel?.();
-    state.cancel = undefined;
+    state.queued?.cancel();
+    state.queued = undefined;
     await this.exclusive(state, () => this.draw(state)).catch((error) => logger.warn(`factory run ${runId}: could not redraw the status post: ${error}`));
   }
 }

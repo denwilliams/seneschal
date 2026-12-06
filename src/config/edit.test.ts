@@ -492,6 +492,11 @@ test("reaction read trigger settings are editable without changing authorization
   assert.deepEqual(readConfig(s.file, ["reactionTriggers"]).value, { enabled: true, emoji: "robot_face" });
 });
 
+test("global compaction policy stays an operator edit on the host", async () => {
+  const s = setup();
+  await assert.rejects(s.edit([{ path: ["defaults", "compaction", "backgroundFraction"], value: 0.6 }]), refused(/edited on the host/));
+});
+
 // --- The safety net ---------------------------------------------------------------------------------------------------------
 
 test("every setting the schema has is classified, so a new one cannot become editable by being forgotten", () => {

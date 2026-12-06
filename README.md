@@ -133,6 +133,15 @@ Click *15 min* and it carries on where it stopped. The grant lapses by itself.
 > **seneschal** _running `bash`…_
 > Three PRs need your review — #212 (config schema, 2 days), #209 (docs), #204 (dependency bump, CI red on an unrelated flake).
 
+## Context compaction
+
+Long conversations start background summarization around half the selected model's
+context window, retaining recent context and the original transcript. Slack shows
+one start-to-finish notice in the affected conversation; quiet work stays quiet.
+Set `defaults.compaction.backgroundFraction` to tune the global policy. Small or
+unknown windows retain conservative SDK behavior and blocking/overflow protection
+is unchanged. See [compaction policy and notices](docs/compaction.md).
+
 ## Channel-topic usage indicator
 
 Optionally put compact account-wide recorded model usage in one primary channel's
@@ -322,6 +331,43 @@ The channel agent's tools (offered only to such a channel, never to a subagent):
 | `create_factory_issue` | Files a GitHub issue for a request that has none yet, and optionally starts a run on it. Offered only when the factory turns it on (see below) |
 
 Who may decide is **checked by the harness, not the model**: the speaking Slack user, as the session knows them, must be one of the factory's `approvers` (the repository's own list over the factory's, else the channel's `allowUsers`). An approval is for the commit the reviewer looked at, which the run records; if the pull request has moved, the run goes back to review. A run ends `completed`, `rejected` (a decision not to proceed) or `aborted` (a person stopped it). A stage that fails does **not** end the run: see [When a stage fails](#when-a-stage-fails).
+
+**Pinned factory status posts.** With announcements enabled, the existing run status
+post is automatically pinned while running, waiting for approval/information, or
+awaiting recovery after a failed/interrupted stage. Waiting cards label human
+action explicitly and keep the same authorized controls. Completed, rejected,
+terminal failed and aborted runs lose only their automation-owned pin, not their
+post or thread. A legitimate resume re-pins the same post.
+
+Add **`pins:read` and `pins:write` bot OAuth scopes** in the Slack app's
+**OAuth & Permissions → Bot Token Scopes**, then **Reinstall to Workspace** and
+approve the updated scopes. If reinstall issues a new bot token, update the local
+secret and restart the harness; never commit the token. Invite the bot to each
+intended factory channel yourself if necessary; this feature does not join
+channels or grant approval/merge/deploy permissions. `factory.announce: false`
+does not create status posts or acquire pins; terminal cleanup still retires
+previously owned pins.
+
+Ownership is durable and tied to the status message and Slack pin creator/time.
+Pre-existing pins (even ones made by the bot elsewhere) are never adopted. A
+manually removed/re-pinned status post is left pinned when the replacement pin's
+identity differs. Slack has no atomic conditional pin removal: do not manually
+change a pin concurrently with terminal cleanup. If an add succeeds but its
+result/ownership cannot be recorded (including a crash), reconciliation
+conservatively leaves that pin unmanaged rather than risk removing a manual pin;
+an operator can remove such a leftover pin. Slack pin identities have second-level
+time resolution, so same-creator re-pins in the same second are indistinguishable.
+
+Pin errors never fail factory work. Logs name missing scopes/access checks; no
+extra Slack error posts are made. Each lifecycle reconciliation retries at most
+three times after the initial failure, honors Slack's Retry-After, then waits at
+least five minutes for a later status update (or a process restart). Each pin API
+request times out after 10 seconds and disables SDK retries. Restart catch-up
+reconciles existing active cards and terminal owned pins, in batches of 20,
+without duplicate cards or re-running stages. A
+deleted card follows the existing replacement path and its replacement is pinned.
+To roll back, revert the change and remove any remaining automation pins manually;
+no run execution data or history needs deleting.
 
 **In Slack.** Each run has its own place in the channel, so nobody has to ask the agent where it is:
 
@@ -634,10 +680,13 @@ The rules are mechanical — there is no judgement call about whether a message
 
 Unless root-message responses are enabled for the channel, it stays quiet in
 normal channel chatter and you only need to tag it to start a conversation.
-Eligible channel posts receive in-channel replies from the channel coordinator.
-Ask it to `spawn_thread` for separate work or `continue_in_thread` to take the
-current discussion beneath your post. Replies inside those threads stay there,
-without another mention. Emoji reactions in that conversation are delivered too.
+With `respondToRootMessages: true`, eligible channel posts receive in-channel
+replies from the channel coordinator. With the setting false or absent, eligible
+posts (including mentions) receive replies in a thread beneath your post instead.
+Plain follow-ups in that active thread need no further mention; unmentioned new
+channel posts remain ineligible. Ask it to `spawn_thread` for separate work or,
+from a coordinator discussion, `continue_in_thread` to continue beneath your post.
+Replies inside those threads stay there, without another mention. Emoji reactions in that conversation are delivered too.
 See [the coordinator/thread model](docs/channel-coordinator.md).
 
 ### Ask the assistant to read a post with a reaction
@@ -836,7 +885,7 @@ thread conversations.** These layers matter here:
 | | Scope | What it holds |
 |---|---|---|
 | Channel main conversation | the channel's shared context | instructions, one-line digests of what recent threads did |
-| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies |
+| Coordinator | a conversation forked from the trunk | eligible channel posts and in-channel replies when root-message responses are enabled |
 | Thread | a native fork or a continued coordinator generation | what was said in that thread, in order |
 | Channel | the isolation boundary | memory, skills, connectors, tools, files, model |
 
@@ -851,8 +900,12 @@ workspace. Continuity across threads comes from memory (`remember` / `recall`)
 and those digests, which is why the agent is told to save things worth knowing
 next week rather than chat trivia.
 
-A new top-level mention goes to the channel coordinator, not an incidental
-thread. `spawn_thread` forks relevant context into separate work under a new
+With root-message responses enabled, a new top-level mention goes to the channel
+coordinator, not an incidental thread. Otherwise, it opens an independent discussion
+beneath that source user post, forked from the shared trunk. The selected route is
+persisted: config reloads do not redirect streaming responses or replays; new incoming
+roots use the updated default. Existing threads stay in their own conversation.
+`spawn_thread` forks relevant context into separate work under a new
 root; `continue_in_thread` retains the running discussion beneath its source
 post and forks an idle coordinator away, without rerunning the work. A person
 choosing Reply on the current coordinator post also takes that discussion into
@@ -1663,8 +1716,9 @@ Set `channels.<channel>.slackProfile: { user: U01234567, team: T01234567 }` to e
 
 Replying and posting are different things, and the agent has both:
 
-- Its **reply** goes to the current conversation: in-channel for the coordinator,
-  or into the existing discussion thread.
+- Its **reply** goes to the current conversation: in-channel for the coordinator
+  when root-message responses are enabled, or into the discussion thread (the
+  default for eligible new channel posts when that setting is false or absent).
 - **`post_message`** publishes a new top-level message to the channel, which
   everyone sees without opening a thread.
 

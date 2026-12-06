@@ -135,6 +135,7 @@ export interface ResolvedChannel {
   respondToRootMessages: boolean;
   /** How much Slack history is read when a conversation starts here. */
   context: ContextConfig;
+  compaction: HarnessConfig["defaults"]["compaction"];
   /** Rolling one-line summaries of recently updated threads. */
   recentConversations: RecentConversationsConfig;
   /** Whether this channel exposes safe, fixed-response Slack buttons to its agent. */
@@ -779,6 +780,7 @@ export function resolveChannel(
     envSources,
     envKeys,
     thinkingLevel: entry?.thinkingLevel ?? defaults.thinkingLevel,
+    compaction: defaults.compaction,
     tools: effectiveTools,
     ...(entry?.preferences ?? defaults.preferences
       ? { preferences: [defaults.preferences, entry?.preferences].filter(Boolean).join("\n\n") }

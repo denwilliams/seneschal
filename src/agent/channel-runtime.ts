@@ -90,6 +90,7 @@ export interface ChannelRuntimesOptions {
    */
   onFactoryRunChange?: (channel: ResolvedChannel, run: FactoryRunData) => void;
   onTaskWorkflowChange?: (channel: ResolvedChannel, workflow: TaskWorkflow) => void;
+  onCompactionChange?: (channel: ResolvedChannel) => void;
   /**
    * Runs once on every freshly opened store, before it is handed to anything. Any progress call starts all
    * ready work in a store, so interrupted work must be re-established (or the store held paused) before
@@ -221,6 +222,8 @@ export class ChannelRuntimes {
     const store = await DurableChannelStore.open({
       storageDir: channelStoreDir(channel),
       channelId: channel.ref.id,
+      compactionBackgroundFraction: channel.compaction?.backgroundFraction,
+      onCompactionChange: () => this.opts.onCompactionChange?.(channel),
       onTaskWorkflowChange: (workflow) => {
         jobs.version++;
         this.opts.onTaskWorkflowChange?.(channel, workflow);

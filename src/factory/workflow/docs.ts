@@ -100,12 +100,17 @@ export type RunGate = {
   at: number;
 };
 
+/** Identity of a pin successfully added by this automation. Never inferred from a pre-existing pin. */
+export type RunPin = { channel: string; ts: string; by: string; at: number };
+
 /**
  * Where the run shows in Slack: the status post (the root of the run's thread) and what has already been said in that thread, so a
  * restart or a repeated change never posts the same thing twice. Written by the Slack presence, never by the task. A document from
  * before this existed has none: `factoryRun()` fills it in.
  */
 export type RunSlack = {
+  /** Absent/null on old runs or when no pin is owned. Independent of ts so replacement can retire the old pin. */
+  pin?: RunPin | null;
   channel: string;
   /** The status post's timestamp: also the thread's key. Empty until it is posted. */
   ts: string;

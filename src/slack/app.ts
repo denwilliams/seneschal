@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import pkg from "@slack/bolt";
 const { App } = pkg;
-import type { WebClient } from "@slack/web-api";
+import { WebClient } from "@slack/web-api";
 import { companionPostClient } from "./companion-client.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
 import type { ModelRuntime, PromptOptions } from "@earendil-works/pi-coding-agent";
@@ -130,6 +130,7 @@ import type { OperatorConfig } from "../config/operator.ts";
 import { appSubagentHost, ensureChannelLabels, factoryRunProblem } from "./factory-wiring.ts";
 import { TaskWorkflowPresence } from "./task-workflow-presence.ts";
 import { FactoryPresence } from "./factory-presence.ts";
+import { CompactionPresence } from "./compaction-presence.ts";
 import { decideFactoryRunClick, FACTORY_CHANGES_VIEW, submitFactoryRunChanges } from "./factory-clicks.ts";
 import { FACTORY_ACTION_PREFIX } from "./factory-render.ts";
 import { appendFactoryAudit, createFactoryRunService, workflowProblem } from "../factory/workflow/service.ts";
@@ -678,6 +679,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   readonly postAs: PostAsService;
   /** Each workflow run's status post and thread in Slack. */
   private readonly factoryPresence: FactoryPresence;
+  private readonly compactionPresence: CompactionPresence;
   private readonly taskWorkflowPresence: TaskWorkflowPresence;
   private readonly consoleMergeApprovals: ConsoleMergeApprovals;
   /** One poll loop per factory channel with issue intake on: new issues get runs, changed issues send updates to theirs. */
@@ -722,7 +724,11 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         // A finished run frees a slot: look for an issue that was queued for one.
         if (isTerminalRun(run.status)) this.intakeLoop?.pollNow(channel.ref.id);
       },
-      gate: async (runtime) => { await this.recoverInterruptedWork(runtime); },
+      onCompactionChange: (channel) => { void this.compactionPresence?.sync(channel.ref.id); },
+      gate: async (runtime) => {
+        if (this.compactionPresence) runtime.disposers.push(this.compactionPresence.watch(runtime.channel.ref.id, runtime.store));
+        await this.recoverInterruptedWork(runtime);
+      },
       onFailed: (channelId) => this.reopenFailedStore(channelId),
     });
     this.registry = new ChannelRegistry(opts.dataDir);
@@ -801,6 +807,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       socketMode: true,
       logLevel: (process.env.SLACK_LOG_LEVEL as any) ?? undefined,
     });
+    this.compactionPresence = new CompactionPresence(this.app.client);
+    const pinClient = new WebClient(opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 });
     this.factoryPresence = new FactoryPresence({
       store: (channelId) => this.runtimes.peek(channelId)?.store,
       slack: {
@@ -820,6 +828,12 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           await this.app.client.chat.update({ channel, ts, text, blocks: blocks as any, link_names: false, parse: "none" });
         },
         permalink: async ({ channel, ts }) => (await this.app.client.chat.getPermalink({ channel, message_ts: ts })).permalink,
+        // Pin failures must be bounded here, not held in the WebClient's automatic rate-limit/retry queue.
+        listPins: async (channel) => (await pinClient.pins.list({ channel })).items
+          ?.filter((item) => item.type === "message" && item.channel === channel && !!item.message?.ts)
+          .map((item) => ({ ts: item.message!.ts!, by: item.created_by ?? "", at: item.created ?? 0 })) ?? [],
+        addPin: async ({ channel, ts }) => { await pinClient.pins.add({ channel, timestamp: ts }); return { by: this.botUserId }; },
+        removePin: async ({ channel, ts }) => { await pinClient.pins.remove({ channel, timestamp: ts }); },
       },
     });
     this.taskWorkflowPresence = new TaskWorkflowPresence({
@@ -2588,9 +2602,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     // dreamer only saw the channels the registry knew about at startup.
     if (channel.dreamsEnabled) this.dreamer.register(channel.ref.id);
 
-    // DMs retain their existing conversation semantics. Eligible channel roots use the coordinator.
-    const threadTs = msg.threadTs ?? (isDm ? msg.ts : "");
-    const threadKey = isDm ? threadTs : await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
+    // Select and persist channel placement before work starts. DMs retain their
+    // existing semantics; a saved route wins over config changes on redelivery.
+    const route = isDm ? { key: msg.threadTs ?? msg.ts, threadTs: msg.threadTs ?? msg.ts }
+      : await withChannelRuntime(this.baseSessionOptions(channel, this.config), async ({ store }) => {
       // A person choosing Reply is also an explicit request to take this discussion into its source thread.
       const source = msg.threadTs ? await store.coordinatorPostOrigin(msg.threadTs) : undefined;
       if (source) try {
@@ -2600,8 +2615,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         // The source finished and another root entered while routing awaited I/O: open an independent reply fork instead.
         if (!(error instanceof Error) || error.message !== "SOURCE_TURN_CHANGED") throw error;
       }
-      return store.incomingThreadKey(msg.ts, msg.threadTs);
+      const key = await store.incomingThreadKey(msg.ts, msg.threadTs, !channel.respondToRootMessages);
+      return { key, threadTs: await store.threadDestination(key) };
     });
+    const { key: threadKey, threadTs } = route;
     // Synthetic reaction prompts already frame their source as quoted data;
     // stripping mentions here would silently edit the post being read.
     const prompt = requestId?.startsWith("slack-reaction:") ? msg.text : promptForIncomingMessage({
@@ -2880,10 +2897,10 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           return { status: "failed", error: error ?? "Channel unavailable." };
         }
         channel = currentChannel;
-        if (!options?.scheduled && (isCoordinatorKey(threadKey) || msg.threadTs) && (options?.requestId?.startsWith("slack:") || options?.requestId?.startsWith("spawn:"))) {
+        if (!options?.scheduled && (isCoordinatorKey(threadKey) || msg.threadTs || (!channel.ref.isDm && threadTs)) && (options?.requestId?.startsWith("slack:") || options?.requestId?.startsWith("spawn:"))) {
           const actualKey = await withChannelRuntime(this.baseSessionOptions(channel, turnConfig), async (runtime) => {
             return runtime.store.recordTurnOrigin(threadKey, { sourceTs: msg.ts, requestId: options!.requestId!, userId: msg.userId,
-              threadTs: msg.threadTs ?? ((msg.channelType === "im" || msg.channelId.startsWith("D")) ? threadTs : "") });
+              threadTs: msg.threadTs ?? threadTs });
           });
           if (actualKey !== threadKey) {
             return this.runAgent(client, channel, actualKey, "", msg, prompt, options);
@@ -3367,8 +3384,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
             if (publishingTools.has(event.toolName) && !event.isError) postedDirectly = true;
             if (showTools) stream.setStatus("thinking…", progress);
             break;
+          // Compaction notices have their own persistent lifecycle, separate from this response.
           case "compaction_start":
-            stream.setStatus("summarising earlier conversation…");
             break;
           default:
             break;
@@ -4000,7 +4017,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     for (const channelId of ids) await this.ensureFactoryLabels(channelId);
   }
 
-  /** Give every factory channel's waiting runs their status post, if they have none (see FactoryPresence.catchUp). Never throws. */
+  /** Reconcile each factory channel's active status posts and terminal owned pins (see FactoryPresence.catchUp). Never throws. */
   private async catchUpFactoryPresence(): Promise<void> {
     try {
       if (!this.factoryPresence) return; // an app built without its constructor, as some tests do

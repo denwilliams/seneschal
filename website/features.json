@@ -7,7 +7,7 @@
       {
         "id": "threads",
         "title": "Channel coordinator & deliberate threads",
-        "description": "Eligible channel posts receive in-channel replies; mentions and opt-in root handling still control new discussions. Reply beneath a tracked assistant answer without another mention to continue its source context, even after a restart; replies during streaming wait for that answer. Spawn separate work or continue beneath the originating user post, within existing channel and user permissions.",
+        "description": "Enable root-message responses for in-channel coordinator replies; otherwise eligible posts (such as mentions) get a thread beneath the user's post, with plain follow-ups welcome there. Unmentioned new posts stay ineligible when the setting is off. Existing threads and in-flight replies keep their route across config changes. Reply beneath a tracked assistant answer without another mention to continue its source context, even after a restart; replies during streaming wait for that answer. Spawn separate work or continue beneath the originating user post, within existing channel and user permissions.",
         "sources": [
           "src/slack/app.ts",
           "src/slack/history.ts",
@@ -69,6 +69,17 @@
           "src/agent/memory.ts",
           "src/agent/knowledge-tools.ts",
           "src/agent/knowledge-base.ts"
+        ]
+      },
+      {
+        "id": "context-compaction",
+        "title": "Earlier context compaction",
+        "description": "Long conversations summarize around half the selected model’s context window, with a global configurable fraction and conservative small-window fallback. Recent context and original transcripts stay available. One Slack notice shows start and completion or failure in the affected conversation; quiet work stays quiet.",
+        "sources": [
+          "src/agent/durable/compaction-policy.ts",
+          "src/agent/durable/channel-store.ts",
+          "src/slack/compaction-presence.ts",
+          "docs/compaction.md"
         ]
       },
       {
@@ -298,9 +309,11 @@
       {
         "id": "factory-controls",
         "title": "Return feedback & recover a run",
-        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Conflict repair stays on the existing branch and needs fresh review.",
+        "description": "Request changes on a factory PR to return it through implementation and review. Authorized operators can answer questions, retry failed stages or abort. Active status posts stay pinned while awaiting human action; terminal runs release only automation-owned pins. Requires pins:read and pins:write bot scopes and Slack app reinstallation. Pre-existing manual pins are preserved. Conflict repair stays on the existing branch and needs fresh review.",
         "sources": [
           "src/slack/factory-clicks.ts",
+          "src/slack/factory-presence.ts",
+          "src/slack/factory-pins.test.ts",
           "src/slack/factory-request-changes.test.ts",
           "factory-skills/factory-implementation/SKILL.md"
         ]

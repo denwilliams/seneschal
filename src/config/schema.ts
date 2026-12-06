@@ -1190,6 +1190,9 @@ export type ChannelConfig = z.infer<typeof ChannelSchema>;
 export const DefaultsSchema = z
   .object({
     slackProfile: z.unknown().refine((value) => value === undefined, { error: "slackProfile is enabled on individual channels, never in defaults" }).optional(),
+    compaction: z.object({
+      backgroundFraction: z.number().gt(0).lt(1).default(0.5),
+    }).prefault({}),
     model: z.string().default("deepseek-v4-pro"),
     thinkingLevel: ThinkingLevelSchema.default("medium"),
     /**

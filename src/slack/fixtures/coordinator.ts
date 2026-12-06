@@ -20,12 +20,13 @@ export async function until(check: () => unknown | Promise<unknown>) {
   throw new Error("Condition not reached");
 }
 export type Post = { channel: string; ts: string; thread_ts?: string; text: string; metadata?: any };
-export async function fixture(t: Pick<TestContext, "after">, schedules = false, existingDir?: string) {
+export async function fixture(t: Pick<TestContext, "after">, schedules = false, existingDir?: string, rootResponses: boolean | "absent" = true) {
   const dataDir = existingDir ?? mkdtempSync(join(tmpdir(), "coordinator-test-"));
   const faux = fauxProvider({ provider: "fixture", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
   const modelRuntime = await ModelRuntime.create({ authPath: join(dataDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
   modelRuntime.registerNativeProvider(faux.provider);
   const config = HarnessConfigSchema.parse({ channels: { general: { model: "fixture/model", tools: ["read"], schedules, dreams: false,
+    ...(rootResponses !== "absent" ? { respondToRootMessages: rootResponses } : {}),
     context: { channelBackfill: 0, threadBackfill: 0, dmBackfill: 0 } } }, ui: { showToolActivity: false } });
   const registry = new ChannelRegistry(dataDir);
   const channel = resolveChannel(config, dataDir, { id: "C1", name: "general", isDm: false }, registry).channel!;
@@ -61,12 +62,15 @@ export async function fixture(t: Pick<TestContext, "after">, schedules = false, 
   });
   harness.wire();
   // Exercise the actual Slack eligibility listeners, including app_mention's separate delivery path.
-  const emit = async (ts: string, text: string, threadTs?: string, user = "U1") => {
-    const message = { channel: "C1", channel_type: "channel", user, ts, text, ...(threadTs ? { thread_ts: threadTs } : {}) };
+  const emit = async (ts: string, text: string, threadTs?: string, user = "U1", dm = false) => {
+    const message = { channel: dm ? "D1" : "C1", channel_type: dm ? "im" : "channel", user, ts, text, ...(threadTs ? { thread_ts: threadTs } : {}) };
     await listeners.message!({ message, client });
-    if (text.includes("<@UBOT>")) await listeners.app_mention!({ event: message, client });
+    if (!dm && text.includes("<@UBOT>")) await listeners.app_mention!({ event: message, client });
   };
-  const store = () => withChannelRuntime(harness.baseSessionOptions(channel, config), (runtime) => Promise.resolve(runtime.store)) as Promise<DurableChannelStore>;
+  const store = () => {
+    const current = resolveChannel(harness.config, dataDir, channel.ref, registry).channel!;
+    return withChannelRuntime(harness.baseSessionOptions(current, harness.config), (runtime) => Promise.resolve(runtime.store)) as Promise<DurableChannelStore>;
+  };
   const send = (ts: string, text: string, threadTs?: string, userId = "U1") => harness.handle(client, { channelId: "C1", channelType: "channel", userId, ts, text, ...(threadTs ? { threadTs } : {}) });
   const restart = async () => { await harness.pool.disposeAll(); await harness.runtimes.closeAll(); harness.pool = new SessionPool(); harness.threadDestinations.clear(); await store(); };
   t.after(async () => { await until(() => harness.turnQueue.size === 0 && harness.threadDispatches.size === 0 && !harness.replyInputs?.size); await harness.pool.disposeAll(); await harness.runtimes.closeAll(); rmSync(dataDir, { recursive: true, force: true }); });

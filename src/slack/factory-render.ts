@@ -167,6 +167,11 @@ export function statusBlocks(run: FactoryRunData, ctx: StatusContext): { text: s
     blocks.push({ type: "section", text: { type: "plain_text", text: clip(run.reason, PLAIN_CHARS), emoji: false } });
   }
   const context: string[] = [];
+  if ((run.status === "waiting" || run.status === "needs_decision") && !pendingDecision(run)) {
+    context.push(run.wait.kind === "info"
+      ? "*Human action needed:* reply in this thread with the requested information, or answer on the issue. Existing contributor/approver checks still apply."
+      : "*Human action needed:* an authorized person must approve, allow more rounds, or choose a recovery action using the controls/instructions below.");
+  }
   const decided = pendingDecision(run);
   if (decided) context.push(decided);
   const gate = gateLine(run);
