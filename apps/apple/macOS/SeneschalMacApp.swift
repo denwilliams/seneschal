@@ -140,7 +140,7 @@ private struct ProjectDetail: View {
 private struct ThreadPanel: View {
     @Environment(AppModel.self) private var app
     let project: TreeChannel
-    @SceneStorage("projectPane") private var paneName = ProjectPane.threads.rawValue
+    @SceneStorage("projectPane") private var paneName = DevelopmentHooks.initialPane ?? ProjectPane.threads.rawValue
 
     private var pane: ProjectPane { ProjectPane(rawValue: paneName) ?? .threads }
 

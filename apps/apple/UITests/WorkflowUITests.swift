@@ -42,7 +42,7 @@ final class WorkflowUITests: XCTestCase {
         app = launch(project: "C0ARCHIVE")
         let unavailable = app.descendants(matching: .any)["workflowAvailability"].firstMatch
         XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(unavailable.label.contains("runtime is not open"))
+        XCTAssertTrue(unavailable.label.contains("runtime is not open"), unavailable.debugDescription)
         XCTAssertFalse(app.staticTexts["emptyWorkflows"].exists)
     }
 
