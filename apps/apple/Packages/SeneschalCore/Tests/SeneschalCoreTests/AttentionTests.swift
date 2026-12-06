@@ -256,6 +256,61 @@ final class DecisionActionTests: XCTestCase {
     }
 }
 
+private func accessPage(_ snapshot: String) -> String {
+    page(mergeRun, guidance: #"{"summary":"s","elsewhere":[],"actions":["approve","decline","abort"],"mergeVerification":{"state":"verified","snapshot":"\#(snapshot)"}}"#)
+}
+
+@MainActor
+final class MergeSnapshotTests: XCTestCase {
+    private func model(_ api: StubAPI, snapshot: String) async -> ProjectAttention {
+        api.workflowsJSON = "{\"runs\":[\(mergeRun)]}"
+        api.setRunPage("run_a", accessPage(snapshot))
+        let model = ProjectAttention(channelId: "C1", api: api)
+        await model.refresh()
+        return model
+    }
+
+    func testADecisionCarriesTheSnapshotThePersonConfirmed() async throws {
+        let api = StubAPI()
+        let model = await model(api, snapshot: "abc1234@1700000460000")
+        let shown = try XCTUnwrap(model.cards.first)
+        XCTAssertEqual(shown.verification?.snapshot, "abc1234@1700000460000")
+        await model.perform(.approve, on: shown)
+        XCTAssertEqual(api.actionCalls, [.init(runId: "run_a", action: .approve, body: ["snapshot": "abc1234@1700000460000"])])
+    }
+
+    func testAConfirmationOfAnOlderCommitOrWaitSendsNothing() async throws {
+        for moved in ["bbbbbbb@1700000460000", "abc1234@1700000520000"] {
+            let api = StubAPI()
+            let model = await model(api, snapshot: "abc1234@1700000460000")
+            // The confirmation is open on this card when the run completes another round.
+            let shown = try XCTUnwrap(model.cards.first)
+            api.setRunPage("run_a", accessPage(moved))
+            await model.refresh()
+            for action in [RunAction.approve, .decline] {
+                await model.perform(action, on: shown)
+                XCTAssertEqual(api.actionCalls, [], "\(action) of what was shown must not become a decision on \(moved)")
+                XCTAssertEqual(model.outcome?.result, .refused)
+                XCTAssertTrue(model.outcome?.message.contains("Nothing was sent") == true)
+            }
+            // Deciding on the card as it is now is a decision on the new snapshot.
+            await model.perform(.approve, on: try XCTUnwrap(model.cards.first))
+            XCTAssertEqual(api.actionCalls, [.init(runId: "run_a", action: .approve, body: ["snapshot": moved])])
+        }
+    }
+
+    func testAStaleSnapshotRefusedByTheHarnessIsReportedInItsWords() async throws {
+        let api = StubAPI()
+        let model = await model(api, snapshot: "abc1234@1700000460000")
+        // The run moves on between the last read and the press: only the harness can know.
+        api.onAction = { _ in throw HarnessError.conflict("This run moved on since you looked: it has a new reviewed commit or a new approval wait. Look at it again before deciding.") }
+        await model.perform(.approve, on: try XCTUnwrap(model.cards.first))
+        XCTAssertEqual(api.actionCalls.count, 1)
+        XCTAssertEqual(model.outcome?.result, .refused)
+        XCTAssertTrue(model.outcome?.message.contains("moved on") == true)
+    }
+}
+
 @MainActor
 final class DismissTests: XCTestCase {
     private let blocked = #"""

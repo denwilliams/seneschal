@@ -26,10 +26,12 @@ export const NOTES_MAX_CHARS = 1000;
 
 const NONE = z.object({}).strict();
 const STAGE = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/);
+/** A merge decision made as a Cloudflare Access approver names the reviewed commit and wait the person was shown. */
+const DECISION = z.object({ snapshot: z.string().min(1).max(200).optional() }).strict();
 export const RUN_ACTIONS = {
   verify_approver: NONE,
-  approve: NONE,
-  decline: NONE,
+  approve: DECISION,
+  decline: DECISION,
   retry: NONE,
   skip: NONE,
   restart_from: z.object({ stage: STAGE }).strict(),
@@ -174,9 +176,17 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   const direct = isDirect(channel);
   const deciding = !!target.runId && (target.action === "approve" || target.action === "decline");
   const slackVerified = deciding ? (await source.actions.mergeApprovals?.status(mergeBrowser(req), channel.id, target.runId!))?.identity : undefined;
-  const accessVerified = deciding && !slackVerified && ctx.accessApprover ? (await source.actions.mergeApprovals?.forAccessUser(ctx.accessApprover, channel.id, target.runId!))?.identity : undefined;
+  const access = deciding && !slackVerified && ctx.accessApprover ? await source.actions.mergeApprovals?.forAccessUser(ctx.accessApprover, channel.id, target.runId!, body.snapshot) : undefined;
+  const accessVerified = access?.identity;
   const identity = slackVerified ?? accessVerified;
-  if ((target.action === "approve" || target.action === "decline") && !identity) return reply(res, 403, { error: "Verify this browser with a Slack approver for this run before approving or declining its merge." });
+  if (deciding && !identity && access?.view.state === "verified") {
+    // The person may approve, but not this: nothing was confirmed, or what they confirmed is no longer what waits.
+    source.actions.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), action: target.action, runId: target.runId, outcome: "refused", reason: access.stale ? "stale approval snapshot" : "no approval snapshot" });
+    return reply(res, 409, { error: access.stale
+      ? "This run moved on since you looked: it has a new reviewed commit or a new approval wait. Look at it again before deciding."
+      : "Say which reviewed commit you are deciding on: read the run again and send its approval snapshot." });
+  }
+  if (deciding && !identity) return reply(res, 403, { error: "Verify this browser with a Slack approver for this run before approving or declining its merge." });
   const service = taskAction || recordId !== undefined ? undefined : source.actions.service(channel.id, remote, identity);
   if (!taskAction && recordId === undefined && !service) return reply(res, 404, { error: "This channel is not a software factory." });
 
@@ -184,7 +194,7 @@ export async function handleConsoleAction(target: ActionTarget, req: IncomingMes
   if (ctx.inflight.has(lock)) return reply(res, 409, { error: "That is already being done." });
   ctx.inflight.add(lock);
   const audit = (outcome: "ok" | "refused" | "error", fields: Record<string, unknown> = {}) =>
-    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), ...(accessVerified ? { approver: accessVerified.userId, approverVia: "cloudflare_access" } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), ...(recordId ? { taskId: recordId } : {}), outcome, ...fields });
+    source.actions?.audit(channel.id, "console_action", { actor: "console", remote, ...(ctx.accessEmail ? { accessEmail: ctx.accessEmail } : {}), ...(accessVerified ? { approver: accessVerified.userId, approverVia: "cloudflare_access", head: accessVerified.head } : {}), action: target.action, ...(target.runId ? { runId: target.runId } : {}), ...(recordId ? { taskId: recordId } : {}), outcome, ...fields });
   try {
     let message: string;
     let runId = target.runId;

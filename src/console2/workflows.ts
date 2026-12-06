@@ -271,7 +271,7 @@ export async function buildWorkflowRun(source: Console2Source, channel: ChannelR
   // A person the operator lets approve through Cloudflare Access needs no Slack challenge, so the run offers the decision itself.
   if (verification && verification.view.state !== "verified" && accessApprover) {
     const access = await source.actions?.mergeApprovals?.forAccessUser(accessApprover, channel.id, runId);
-    if (access?.identity) verification = access;
+    if (access?.view.state === "verified") verification = access;
   }
   return { channelId: channel.id, run: workflowRunView(run, isDirect(channel), source.resolve(channel), { actions: actionsOn(source), mergeVerification: verification?.view }) };
 }

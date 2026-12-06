@@ -32,7 +32,9 @@ export interface CompanionReceipt { requestId: string; status: "accepted" | "dup
 /** A refusal the companion app shows as is. Never carries message text. */
 export class CompanionRefusal extends Error {
   readonly status: 403 | 404 | 409 | 502;
-  constructor(status: 403 | 404 | 409 | 502, message: string) { super(message); this.status = status; }
+  /** Set when Slack may have taken the message: the key must stay spent, because posting it again could duplicate it. */
+  readonly uncertain: boolean;
+  constructor(status: 403 | 404 | 409 | 502, message: string, uncertain = false) { super(message); this.status = status; this.uncertain = uncertain; }
 }
 /** Admits a message from the native companion app. The caller has already verified who is speaking. */
 export interface Console2Companion {

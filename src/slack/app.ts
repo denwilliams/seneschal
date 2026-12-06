@@ -988,12 +988,16 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     }
     if (recorded.state === "accepted") return Promise.resolve(recorded.receipt);
     if (recorded.state === "unknown") {
-      return Promise.reject(new CompanionRefusal(409, "The harness restarted while sending this message, so it may already be in the conversation. Check before sending it again."));
+      return Promise.reject(new CompanionRefusal(409, "An earlier attempt to send this message got no clear answer from Slack, so it may already be in the conversation. Check before sending it again."));
     }
     const run = this.admitCompanion(input, (receipt) => this.companionLedger.accept(id, receipt));
     this.companionSends.set(id, run);
-    // A refusal admitted nothing, so the same key may be tried again.
-    run.catch(() => { this.companionLedger.forget(id); if (this.companionSends.get(id) === run) this.companionSends.delete(id); });
+    // A refusal before Slack was called admitted nothing, so the same key may be tried again. When Slack may have taken
+    // the message the record stays pending: a repeat of the key is then answered "unknown" and never posted again.
+    run.catch((error: unknown) => {
+      if (!(error instanceof CompanionRefusal && error.uncertain)) this.companionLedger.forget(id);
+      if (this.companionSends.get(id) === run) this.companionSends.delete(id);
+    });
     if (this.companionSends.size > 2000) this.companionSends.delete(this.companionSends.keys().next().value!);
     return run;
   }
@@ -1009,6 +1013,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     if (channel.allowUsers && !channel.allowUsers.includes(input.userId)) throw new CompanionRefusal(403, "You are not allowed to speak in that channel.");
     const target = await this.companionTargetFor(channel, input.threadKey);
     let ts: string | undefined;
+    let refusedBySlack = false;
     try {
       const sent = await this.app.client.chat.postMessage({
         channel: channel.ref.id, ...(target.threadTs ? { thread_ts: target.threadTs } : {}),
@@ -1018,9 +1023,13 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       });
       ts = sent.ts as string | undefined;
     } catch (err) {
+      // Only an answer from Slack itself says the message was not posted. A timeout or a dropped connection says nothing.
+      const code = (err as { code?: unknown } | null)?.code;
+      refusedBySlack = code === "slack_webapi_platform_error" || code === "slack_webapi_rate_limited_error";
       logger.warn(`companion message could not be mirrored into ${channel.ref.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (!ts) throw new CompanionRefusal(502, "Slack did not accept the message, so it was not sent.");
+    if (!ts && refusedBySlack) throw new CompanionRefusal(502, "Slack did not accept the message, so it was not sent.");
+    if (!ts) throw new CompanionRefusal(409, "Slack gave no clear answer, so the message may or may not be in the conversation. Check before sending it again.", true);
     const requestId = `slack:${channel.ref.id}:${ts}`;
     const queueKey = `${channel.ref.id}:${target.key}`;
     const disposition = this.turnSteering.has(queueKey) || this.turnQueue.has(queueKey) ? "queued" as const : "started" as const;

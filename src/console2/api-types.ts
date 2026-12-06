@@ -711,7 +711,8 @@ export interface WorkflowGuidance {
   /** What the console can do now. Absent unless the console may act. */
   actions?: WorkflowActionName[];
   /** Merge decisions require run-scoped Slack verification, independent of reviewer approval. */
-  mergeVerification?: { state: "unavailable" | "unverified" | "pending" | "verified"; challenge?: string };
+  /** `snapshot` is set for an approver verified through Cloudflare Access: send it back with approve or decline, so the decision is for the commit and wait that were shown. */
+  mergeVerification?: { state: "unavailable" | "unverified" | "pending" | "verified"; challenge?: string; snapshot?: string };
   /** For `restart_from`: the earlier stages it can go back to. */
   restartFrom?: string[];
 }

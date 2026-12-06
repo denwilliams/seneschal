@@ -12,12 +12,13 @@ import { ChannelRegistry } from "../workspace/registry.ts";
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir?: string; slackHangs?: boolean } = {}) {
+function fixture(options: { allowUsers?: string[]; slackFails?: boolean; dataDir?: string; slackHangs?: boolean; slackLosesAnswer?: boolean } = {}) {
   const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), "slack-companion-")); dirs.push(dataDir);
   const posted: any[] = [];
   const handled: any[] = [];
   const client = { chat: { postMessage: async (input: any) => {
-    if (options.slackFails) throw new Error("channel_not_found");
+    if (options.slackFails) throw Object.assign(new Error("An API error occurred: channel_not_found"), { code: "slack_webapi_platform_error" });
+    if (options.slackLosesAnswer) { posted.push(input); throw Object.assign(new Error("timeout of 10000ms exceeded"), { code: "slack_webapi_request_error" }); }
     if (options.slackHangs) return new Promise(() => {});
     posted.push(input); return { ts: `1793520000.${String(posted.length).padStart(6, "0")}` };
   } } };
@@ -98,6 +99,21 @@ test("a send interrupted by a restart is not posted again, and the app is told i
   await assert.rejects(second.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409, "asking again does not change the answer");
   assert.equal(second.posted.length, 0);
   assert.equal(second.handled.length, 0);
+});
+
+test("a send Slack may have taken is never posted again: the key stays spent, in this process and after a restart", async () => {
+  const f = fixture({ slackLosesAnswer: true });
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409 && error.uncertain && !/ship|timeout/.test(error.message));
+  assert.equal(f.posted.length, 1, "Slack stored the message before the answer was lost");
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409, "the app's automatic retry of the same key");
+  await assert.rejects(f.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  assert.equal(f.posted.length, 1, "one Slack post, however often the key is repeated");
+  assert.equal(f.handled.length, 0);
+  const restarted = fixture({ dataDir: f.dataDir });
+  await assert.rejects(restarted.send(), (error: unknown) => error instanceof CompanionRefusal && error.status === 409);
+  assert.equal(restarted.posted.length, 0);
+  // A different key is a different message, which the person chose to send after checking.
+  assert.equal((await restarted.send({ key: "k-000000000000002" })).status, "accepted");
 });
 
 test("a record that cannot be read or written sends nothing", async () => {

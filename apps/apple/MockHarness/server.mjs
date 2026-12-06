@@ -88,7 +88,7 @@ function runView(run, req) {
   if (run.waiting.kind === "merge") {
     const mine = verification.browser !== undefined && mergeBrowser(req) === verification.browser;
     const state = mine ? verification.state : "unverified";
-    guidance.mergeVerification = { state, ...(state === "pending" ? { challenge: verification.challenge } : {}) };
+    guidance.mergeVerification = { state, ...(state === "pending" ? { challenge: verification.challenge } : {}), ...(state === "verified" ? { snapshot: `mockhead@${run.runId}` } : {}) };
     guidance.actions = [...(state === "verified" ? ["approve", "decline"] : state === "unverified" ? ["verify_approver"] : []), "abort"];
   } else if (run.waiting.kind === "info") guidance.actions = ["answer", "abort"];
   else { guidance.actions = run.recovery.answers.concat("restart_from"); guidance.restartFrom = run.recovery.restartFrom; }
@@ -106,6 +106,7 @@ function act(run, action, body, req) {
   if (!parked(run)) return { status: 409, error: `Run ${run.runId} is ${run.status}; that can no longer be done.` };
   if ((action === "approve" || action === "decline") && !offered.includes(action)) return { status: 403, error: "Verify this browser with a Slack approver for this run before approving or declining its merge." };
   if (!offered.includes(action)) return { status: 409, error: "That does not apply to this run now." };
+  if ((action === "approve" || action === "decline") && body?.snapshot !== undefined && body.snapshot !== `mockhead@${run.runId}`) return { status: 409, error: "This run moved on since you looked: it has a new reviewed commit or a new approval wait. Look at it again before deciding." };
   switch (action) {
     case "verify_approver": {
       verification.state = "pending"; verification.challenge = "amber-otter-42";

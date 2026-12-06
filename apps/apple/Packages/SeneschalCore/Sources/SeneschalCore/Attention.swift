@@ -122,7 +122,9 @@ public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
     public struct MergeVerification: Decodable, Sendable, Hashable {
         public var state: String
         public var challenge: String?
-        public init(state: String, challenge: String? = nil) { self.state = state; self.challenge = challenge }
+        /// The reviewed commit and approval wait the offer is for, when the harness binds the decision to them.
+        public var snapshot: String?
+        public init(state: String, challenge: String? = nil, snapshot: String? = nil) { self.state = state; self.challenge = challenge; self.snapshot = snapshot }
     }
     public struct Guidance: Decodable, Sendable, Hashable {
         public var summary: String
@@ -410,6 +412,9 @@ public final class ProjectAttention {
 
     /// Carry out one action a person confirmed. It is sent once. Whatever comes back, the cards are read again, so
     /// what is on screen is what the harness says now and not what the app expects.
+    ///
+    /// A merge decision is for what the person confirmed: `card` is the card as it was when they asked, and its approval
+    /// snapshot goes to the harness. If the card has since changed to another commit or wait, nothing is sent.
     public func perform(_ action: RunAction, on card: DecisionCard, text: String? = nil, stage: String? = nil) async {
         // Only what the harness offered for this card as last read, and never two at once on one card.
         guard let runId = card.runId, let current = cards.first(where: { $0.id == card.id }), current.actions.contains(action), !acting.contains(card.id) else { return }
@@ -421,6 +426,14 @@ public final class ProjectAttention {
         case .restartFrom:
             guard let stage, current.restartStages.contains(stage) else { return }
             body["stage"] = stage
+        case .approve, .decline:
+            let confirmed = card.verification?.snapshot
+            guard confirmed == current.verification?.snapshot, card.revision == current.revision else {
+                outcome = ActionOutcome(cardId: card.id, threadKey: card.threadKey, action: action, result: .refused,
+                    message: "This run moved on since you looked: it has a new reviewed commit or a new approval wait. Nothing was sent. Look at it again before deciding.")
+                return
+            }
+            if let confirmed { body["snapshot"] = confirmed }
         default: break
         }
         acting.insert(card.id)

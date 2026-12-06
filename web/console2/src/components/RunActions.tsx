@@ -77,7 +77,10 @@ export function GuidancePanel({ channelId, run, showSummary, onChanged }: { chan
   const restartFrom = guidance.restartFrom ?? [];
   const chosenStage = stage || restartFrom[restartFrom.length - 1] || "";
   const simple = (["approve", "decline", "verify_approver", "retry", "skip", "recheck"] as const).filter(has);
-  const go = async (name: WorkflowActionName, body: Record<string, unknown> = {}) => {
+  const go = async (name: WorkflowActionName, given: Record<string, unknown> = {}) => {
+    // An approver verified through Cloudflare Access decides on the commit and wait this page is showing, and says so.
+    const snapshot = guidance.mergeVerification?.snapshot;
+    const body = (name === "approve" || name === "decline") && snapshot ? { ...given, snapshot } : given;
     const done = await act(name, () => api.runAction(channelId, run.runId, name, body));
     if (done) onChanged();
     return done;

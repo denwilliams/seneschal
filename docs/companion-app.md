@@ -58,8 +58,12 @@ only.
   `companion.users` to a Slack user, and the harness treats that user as the approver for the run's
   current wait and reviewed commit. The repository's approver rules and the channel allow-list still
   decide whether that user may approve, the service checks again at the moment of the decision, and
-  the merge gate re-checks the commit. The audit record carries `approver`, `approverVia:
-  "cloudflare_access"` and `accessEmail`. It applies to the web console too, since it is the same
+  the merge gate re-checks the commit. The decision is bound to what the person saw: the run's
+  `mergeVerification.snapshot` names the reviewed commit and the approval wait, approve and decline
+  must send it back as `{"snapshot": "..."}`, and a missing or changed one is refused with `409`
+  (a confirmation left open across a new review round cannot approve the new commit). The app sends
+  the snapshot of the card the person confirmed and sends nothing if the card has changed since.
+  The audit record carries `approver`, `approverVia: "cloudflare_access"`, `head` and `accessEmail`. It applies to the web console too, since it is the same
   route. The trade-off: whoever holds that person's Access session can approve merges.
 - Deploy approval and more review rounds are not console actions, so the app can only stop those runs.
 - Every action is written to the factory audit record as a console action with its remote address
@@ -181,8 +185,12 @@ Things to know:
   a restart. A request still pending after a restart was interrupted, so it is answered `409` and
   never posted again: the person checks the conversation before resending. If the record cannot be
   read or written, nothing is sent. Records are kept for seven days.
-- A Slack post that timed out is treated as not sent, so a retry of it could in rare cases post twice.
-  A message posted to Slack just before a crash is in the channel but its turn did not start.
+- Only an answer from Slack itself counts as "not sent" (`502`, and the key may be used again). A
+  timeout or a dropped connection says nothing about whether Slack stored the message, so the
+  request stays pending: every repeat of that key, including the app's own automatic retry, is
+  answered `409` and never posted again. The person checks the conversation and, if it is not
+  there, sends it as a new message. A message posted to Slack just before a crash is in the channel
+  but its turn did not start.
 - Not yet run against a real Cloudflare Access application or a harness connected to Slack. Covered by
   deterministic tests on both sides and a simulator run against the mock in `--access` mode.
 

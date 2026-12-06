@@ -72,6 +72,8 @@ struct DecisionCardView: View {
     struct PendingAction: Identifiable, Equatable {
         var action: RunAction
         var stage: String?
+        /// The card as it was when the person asked. What they confirm is this, not whatever the card has become since.
+        var card: DecisionCard
         var id: String { action.rawValue + (stage ?? "") }
     }
 
@@ -143,7 +145,7 @@ struct DecisionCardView: View {
         .accessibilityElement(children: .contain)
         .confirmationDialog(confirming.map { title(of: $0) } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .visible, presenting: confirming) { pending in
             Button(pending.action == .restartFrom ? "Go Back to \(pending.stage ?? "")" : pending.action.label, role: pending.action.isDestructive ? .destructive : nil) {
-                Task { await app.attention?.perform(pending.action, on: card, stage: pending.stage) }
+                Task { await app.attention?.perform(pending.action, on: pending.card, stage: pending.stage) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { pending in Text(consequence(of: pending)) }
@@ -177,13 +179,13 @@ private extension DecisionCardView {
                 Button(action.label) { answer = ""; answering = true }.buttonStyle(.borderedProminent)
             case .restartFrom:
                 Menu(action.label) {
-                    ForEach(card.restartStages, id: \.self) { stage in Button(stage) { confirming = PendingAction(action: action, stage: stage) } }
+                    ForEach(card.restartStages, id: \.self) { stage in Button(stage) { confirming = PendingAction(action: action, stage: stage, card: card) } }
                 }
                 .fixedSize()
             case .approve, .retry, .verifyApprover:
-                Button(action.label) { confirming = PendingAction(action: action) }.buttonStyle(.borderedProminent)
+                Button(action.label) { confirming = PendingAction(action: action, card: card) }.buttonStyle(.borderedProminent)
             default:
-                Button(action.label, role: action.isDestructive ? .destructive : nil) { confirming = PendingAction(action: action) }
+                Button(action.label, role: action.isDestructive ? .destructive : nil) { confirming = PendingAction(action: action, card: card) }
             }
         }
     }
@@ -197,7 +199,7 @@ private extension DecisionCardView {
 
     func title(of pending: PendingAction) -> String {
         switch pending.action {
-        case .approve: return card.title + "?"
+        case .approve: return pending.card.title + "?"
         case .restartFrom: return "Go back to \(pending.stage ?? "an earlier stage")?"
         default: return pending.action.label + "?"
         }
@@ -217,7 +219,7 @@ private extension DecisionCardView {
         case .abort: effect = "Stops this run."
         case .answer: effect = "Records your answer on the issue."
         }
-        return [card.work, card.revision, effect].compactMap { $0 }.joined(separator: "\n")
+        return [pending.card.work, pending.card.revision, effect].compactMap { $0 }.joined(separator: "\n")
     }
 
     var answerSheet: some View {
