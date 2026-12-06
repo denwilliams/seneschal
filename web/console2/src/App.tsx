@@ -1,12 +1,13 @@
 import { Eye, GitBranch, Menu, Moon, PanelRight, Search, Sun } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConsoleEvent } from "@api/api-types";
+import type { ConsoleEvent, TranscriptResponse, TreeNode } from "@api/api-types";
 import { ActivityView } from "@/components/ActivityView";
 import { ConfigAdmin } from "@/components/ConfigAdmin";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FactoryView } from "@/components/FactoryView";
 import { TimelineView } from "@/components/TimelineView";
 import { Transcript } from "@/components/Transcript";
+import { RenameThread } from "@/components/RenameThread";
 import { channelTitle, TreeNav } from "@/components/TreeNav";
 import { TreeRail } from "@/components/TreeRail";
 import { StateBadge, StateDot } from "@/components/common";
@@ -46,6 +47,7 @@ export default function App() {
   const [treeToken, setTreeToken] = useState(0);
   const [transcriptToken, setTranscriptToken] = useState(0);
   const [draft, setDraft] = useState<Draft>();
+  const [transcriptMeta, setTranscriptMeta] = useState<TranscriptResponse>();
 
   const { channelId } = route;
   const threadKey = route.threadKey ?? (channelId ? "main" : undefined);
@@ -101,7 +103,10 @@ export default function App() {
 
   const treeChannel = tree.data?.channels.find((entry) => entry.id === channelId);
   const title = treeChannel ? channelTitle(treeChannel) : channelId;
-  const node = treeChannel?.nodes.flatMap(function walk(n): typeof treeChannel.nodes { return [n, ...(n.children ?? []).flatMap(walk)]; }).find((n) => n.id === threadKey);
+  const listedNode = treeChannel?.nodes.flatMap(function walk(n): typeof treeChannel.nodes { return [n, ...(n.children ?? []).flatMap(walk)]; }).find((n) => n.id === threadKey);
+  // Older routes may be outside the bounded navigation tree; their own authorized snapshot still names the header.
+  const ownMeta = transcriptMeta && transcriptMeta.channelId === channelId && transcriptMeta.threadKey === threadKey && transcriptMeta.available && !transcriptMeta.redacted ? transcriptMeta : undefined;
+  const node: TreeNode | undefined = listedNode ?? (ownMeta ? { id: ownMeta.threadKey, kind: ownMeta.kind, label: ownMeta.title?.text ?? ownMeta.threadKey, title: ownMeta.title, canRename: ownMeta.canRename, state: ownMeta.running ? "running" : "idle" } : undefined);
   useEffect(() => { document.title = title ? `${title} · Harness console` : "Harness console"; }, [title]);
 
 
@@ -166,8 +171,8 @@ export default function App() {
             channelId={channelId}
             threadKey={threadKey}
             draft={draft}
-            refreshToken={transcriptToken}
-            onLoaded={() => setDraft((previous) => (previous?.done ? undefined : previous))}
+            refreshToken={transcriptToken + (listedNode ? 0 : treeToken)}
+            onLoaded={response => { setTranscriptMeta(response); setDraft((previous) => (previous?.done ? undefined : previous)); }}
           />
         )}
       </div>
@@ -205,6 +210,7 @@ export default function App() {
               )}
             </BreadcrumbList>
           </Breadcrumb>
+          {channelId && node?.canRename && <RenameThread key={`${channelId}/${node.id}`} channelId={channelId} node={node} onSaved={() => setTreeToken(n => n + 1)} />}
           {channel.data && <span className="hidden md:inline-flex"><StateBadge state={channel.data.state} /></span>}
           <Tooltip>
             <TooltipTrigger asChild>

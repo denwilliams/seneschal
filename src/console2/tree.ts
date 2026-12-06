@@ -1,13 +1,16 @@
-import { listChannels } from "./data.ts";
+import { findChannel, listChannels } from "./data.ts";
 import type { ActivityState, TreeChannel, TreeNode, TreeResponse } from "./api-types.ts";
 import { busyThreads, iso, nodeKind, type Console2Source, worst } from "./source.ts";
 import { recentTimeline, TREE_TTL_MS } from "./timeline-cache.ts";
+import { titleThread } from "../agent/durable/thread-titles.ts";
 
 /** The most conversations listed per channel. Running and blocked ones are always listed. */
 export const MAX_NODES = 150;
 const ROUTES_TTL_MS = 2_000;
 type Routes = Awaited<ReturnType<NonNullable<ReturnType<Console2Source["runtime"]>>["store"]["consoleRoutes"]>>;
 const routesCache = new WeakMap<object, { at: number; routes: Promise<Routes> }>();
+
+export function invalidateTitleRoutes(store: object): void { routesCache.delete(store); }
 
 /** Listing threads takes one snapshot each, so share one listing between everyone polling the same store. */
 function cachedRoutes(store: { consoleRoutes(): Promise<Routes> }, now: number): Promise<Routes> {
@@ -64,6 +67,10 @@ export async function buildTree(source: Console2Source, now = Date.now()): Promi
         }
         const byKey = new Map<string, TreeNode>();
         const sorted = [...routes].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+        // DM labels must never disclose transcript-derived content, even indirectly via global tree events.
+        const channel = findChannel(source, item.id);
+        const titlesVisible = !item.isDm && !!channel && !!source.resolve(channel);
+        if (titlesVisible) runtime.store.scheduleThreadTitles?.(sorted.map(route => route.threadKey));
         // Keep the newest, plus anything that needs attention however old. A run's parent must stay too, to nest it.
         const keep = new Set<string>(sorted.slice(0, MAX_NODES).map((route) => route.threadKey));
         for (const route of sorted) if (nodeState(route.threadKey) !== "idle") keep.add(route.threadKey);
@@ -71,7 +78,9 @@ export async function buildTree(source: Console2Source, now = Date.now()): Promi
         hidden = sorted.filter((route) => !keep.has(route.threadKey)).length;
         for (const route of sorted.filter((entry) => keep.has(entry.threadKey))) {
           byKey.set(route.threadKey, {
-            id: route.threadKey, kind: nodeKind(route.threadKey), label: label(route.threadKey), state: nodeState(route.threadKey),
+            id: route.threadKey, kind: nodeKind(route.threadKey), label: titlesVisible && route.title ? route.title.text : label(route.threadKey), state: nodeState(route.threadKey),
+            ...(titlesVisible && route.title ? { title: route.title } : {}),
+            ...(titlesVisible && source.listsWritable && titleThread(route.threadKey) ? { canRename: true as const } : {}),
             ...(iso(route.lastActivityAt) ? { lastActivity: iso(route.lastActivityAt)! } : {}),
             ...(route.forkedFromEntry > 0 ? { forkedFromEntry: route.forkedFromEntry } : {}),
           });

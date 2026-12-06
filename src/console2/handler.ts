@@ -30,6 +30,8 @@ import { buildExtend, buildTools } from "./tools.ts";
 import { DEFAULT_PAGE, pageEntries, transcriptEntries, unavailable, type ViewLike } from "./transcript.ts";
 import { buildTree } from "./tree.ts";
 import { ActivityQueryError, buildActivity } from "./activity.ts";
+import { handleThreadTitle } from "./titles.ts";
+import { titleThread } from "../agent/durable/thread-titles.ts";
 
 export const CONSOLE2_PREFIX = "/console2";
 export const CONSOLE2_DIST = join(REPO_ROOT, "web", "console2", "dist");
@@ -53,6 +55,7 @@ export type Console2Route =
   | { page: "workflow"; channelId: string; runId: string }
   /** A POST that acts on a run or a channel. Only when the operator turned `webConsole.actions` on. */
   | { page: "action"; target: ActionTarget }
+  | { page: "title"; channelId: string; threadKey: string }
   | { page: "thread"; channelId: string; threadKey: string };
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,100}$/;
@@ -93,6 +96,7 @@ export function console2Route(pathname: string, query = new URLSearchParams()): 
   if (api.length === 3 && (api[2] === "session" || api[2] === "tasks" || api[2] === "tools" || api[2] === "extend" || api[2] === "memory" || api[2] === "state" || api[2] === "lists" || api[2] === "artifacts" || api[2] === "workspace" || api[2] === "database" || api[2] === "timeline" || api[2] === "factory" || api[2] === "workflows")) return { page: api[2], channelId };
   if (api.length === 4 && api[2] === "workflows" && RUN_ID.test(api[3]!)) return { page: "workflow", channelId, runId: api[3]! };
   if (api.length === 4 && api[2] === "threads" && THREAD_KEY.test(api[3]!)) return { page: "thread", channelId, threadKey: api[3]! };
+  if (api.length === 5 && api[2] === "threads" && api[4] === "title" && THREAD_KEY.test(api[3]!)) return { page: "title", channelId, threadKey: api[3]! };
   if (api.length === 5 && api[2] === "threads" && api[4] === "messages" && THREAD_KEY.test(api[3]!)) return { page: "message", channelId, threadKey: api[3]! };
   // Actions: a closed list of names. Approving and merging are not on it, so asking for them is a route that does not exist.
   if (api.length === 6 && api[2] === "workflows" && api[4] === "actions" && RUN_ID.test(api[3]!) && (api[3]!.startsWith("workflow_") ? isTaskAction(api[5]!) : isRunAction(api[5]!))) return { page: "action", target: { channelId, runId: api[3]!, action: api[5] as Extract<ActionTarget, { runId: string }>["action"] } };
@@ -200,6 +204,8 @@ async function transcriptResponse(source: Console2Source, channel: ChannelRecord
   try { running = (await busyThreads(runtime.store)).has(threadKey); } catch { /* unknown counts as idle */ }
   return {
     channelId: channel.id, threadKey, kind: nodeKind(threadKey), available: true, redacted, running,
+    ...(!redacted && source.resolve(channel) && await runtime.store.threadTitle?.(threadKey).then(title => title ? { title } : {})),
+    ...(!redacted && source.resolve(channel) && source.listsWritable && titleThread(threadKey) ? { canRename: true as const } : {}),
     ...(transcript.forkedFromEntry > 0 ? { forkedFromEntry: transcript.forkedFromEntry } : {}), ...page,
   };
 }
@@ -233,6 +239,7 @@ export async function handleConsole2(route: Console2Route, req: IncomingMessage,
 }
 
 async function respond(route: Console2Route, req: IncomingMessage, res: ServerResponse, ctx: Console2Context, query: URLSearchParams): Promise<void> {
+  if (route.page === "title") return handleThreadTitle(route.channelId, route.threadKey, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter() });
   if (route.page === "lists") return handleLists(route.channelId, req, res, { source: ctx.source, originAllowed: ctx.originAllowed, limiter: ctx.actions?.limiter ?? new ActionLimiter() }, query);
   if (route.page === "admin") return handleConfigAdmin(req, res, ctx);
   if (route.page === "secrets") return handleSecretAdmin(req, res, ctx);

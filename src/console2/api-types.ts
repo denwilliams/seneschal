@@ -42,12 +42,17 @@ export type ActivityState = "running" | "blocked" | "waiting" | "idle";
 
 export type NodeKind = "main" | "thread" | "run" | "scheduled" | "dream";
 
+/** Canonical channel-local display metadata, never returned for redacted conversations. */
+export interface ThreadTitle { text: string; source: "auto" | "explicit" | "manual"; revision: number }
+
 export interface TreeNode {
   /** Unique within its channel: the thread key, or `main`. */
   id: string;
   kind: NodeKind;
-  /** Short human label (thread timestamp, role name, "main"). */
+  /** Canonical title when available, otherwise a safe thread/date or special-work label. */
   label: string;
+  title?: ThreadTitle;
+  canRename?: true;
   state: ActivityState;
   lastActivity?: string;
   /** Entry on `main` this node forked from, when it is a fork. */
@@ -209,6 +214,8 @@ export interface TranscriptResponse {
   available: boolean;
   reason?: string;
   redacted: boolean;
+  title?: ThreadTitle;
+  canRename?: true;
   running: boolean;
   forkedFromEntry?: number;
   entries: TranscriptEntry[];

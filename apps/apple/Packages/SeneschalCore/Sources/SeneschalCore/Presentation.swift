@@ -51,7 +51,7 @@ public enum DisplayText {
 
     /// A thread's label in the tree is its key (a timestamp) when nothing better is known.
     public static func threadTitle(_ node: TreeNode) -> String {
-        let label = node.label.trimmingCharacters(in: .whitespaces)
+        let label = (node.title?.text ?? node.label).trimmingCharacters(in: .whitespaces)
         if label.isEmpty || label == node.id, let seconds = Double(node.id) {
             let formatter = DateFormatter()
             formatter.dateStyle = .medium; formatter.timeStyle = .short

@@ -64,6 +64,7 @@ export const api = {
   session: (id: string, thread: string | undefined, signal?: AbortSignal) => getJson<SessionResponse>(`channels/${enc(id)}/session`, { thread }, signal),
   transcript: (id: string, thread: string, before?: number, signal?: AbortSignal) =>
     getJson<TranscriptResponse>(`channels/${enc(id)}/threads/${enc(thread)}`, { before, limit: 60 }, signal),
+  renameThread: (id: string, thread: string, title: string, revision: number) => postAction(`channels/${enc(id)}/threads/${enc(thread)}/title`, { title, revision }),
   tasks: (id: string, signal?: AbortSignal) => getJson<TasksResponse>(`channels/${enc(id)}/tasks`, {}, signal),
   tools: (id: string, thread: string | undefined, signal?: AbortSignal) => getJson<ToolsResponse>(`channels/${enc(id)}/tools`, { thread }, signal),
   extend: (id: string, signal?: AbortSignal) => getJson<ExtendResponse>(`channels/${enc(id)}/extend`, {}, signal),

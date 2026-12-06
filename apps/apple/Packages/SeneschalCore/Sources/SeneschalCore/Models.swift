@@ -17,15 +17,25 @@ public enum NodeKind: String, Codable, Sendable, Hashable {
     }
 }
 
+public struct ThreadTitle: Codable, Sendable, Hashable {
+    public var text: String
+    public var source: String
+    public var revision: Int
+    public init(text: String, source: String, revision: Int) { self.text = text; self.source = source; self.revision = revision }
+}
+
 public struct TreeNode: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var kind: NodeKind
     public var label: String
+    public var title: ThreadTitle?
+    public var canRename: Bool?
     public var state: ActivityState
     public var lastActivity: String?
     public var children: [TreeNode]?
 
-    public init(id: String, kind: NodeKind, label: String, state: ActivityState, lastActivity: String? = nil, children: [TreeNode]? = nil) {
+    public init(id: String, kind: NodeKind, label: String, state: ActivityState, lastActivity: String? = nil, children: [TreeNode]? = nil, title: ThreadTitle? = nil, canRename: Bool? = nil) {
+        self.title = title; self.canRename = canRename
         self.id = id; self.kind = kind; self.label = label; self.state = state; self.lastActivity = lastActivity; self.children = children
     }
 }
@@ -137,6 +147,8 @@ public struct TranscriptEntry: Codable, Sendable, Hashable, Identifiable {
 }
 
 public struct TranscriptResponse: Codable, Sendable {
+    public var title: ThreadTitle?
+    public var canRename: Bool?
     public var channelId: String
     public var threadKey: String
     public var kind: NodeKind
@@ -149,7 +161,8 @@ public struct TranscriptResponse: Codable, Sendable {
     public var nextBefore: Int?
 
     public init(channelId: String, threadKey: String, kind: NodeKind = .main, available: Bool = true, reason: String? = nil, redacted: Bool = false,
-                running: Bool = false, entries: [TranscriptEntry] = [], nextBefore: Int? = nil) {
+                running: Bool = false, entries: [TranscriptEntry] = [], nextBefore: Int? = nil, title: ThreadTitle? = nil, canRename: Bool? = nil) {
+        self.title = title; self.canRename = canRename
         self.channelId = channelId; self.threadKey = threadKey; self.kind = kind; self.available = available; self.reason = reason
         self.redacted = redacted; self.running = running; self.entries = entries; self.nextBefore = nextBefore
     }
