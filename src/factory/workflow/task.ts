@@ -1,3 +1,5 @@
+import { progressRecorder, appendProgress } from "../../workflows/progress.ts";
+import { logger } from "../../util/log.ts";
 import { randomUUID } from "node:crypto";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import { defineTask, type Task } from "@earendil-works/pi-durable";
@@ -534,14 +536,23 @@ export function makeFactoryTask(getDeps: () => FactoryDeps | undefined): Factory
       return { status: "running", checkpoint: { phase: "stage", stage: stage.name, started: true, reask: checkpoint.reask } };
     });
 
+    const recorder = progressRecorder(async (observation) => {
+      if (runtime.signal.aborted) return;
+      await change(runtime, context, runId, (doc, now) => {
+        const attempt = lastAttempt(findStage(doc, stage.name));
+        if (doc.status !== "running" || doc.abortReason || doc.current !== stage.name || attempt?.runKey !== runKey || attempt.status !== "in_progress") return;
+        appendProgress(doc, { stage: stage.name, attempt: findStage(doc, stage.name)!.attempts.length, runKey, agent: role }, observation, now);
+        return undefined;
+      });
+    }, (error) => logger.debug(`factory progress persistence failed: ${error}`));
     let report: SubagentReport | undefined;
     let failure = "";
     try {
       // A run intake started has no Slack user behind it: the roles work as "intake", which no one can be.
-      report = await deps.runStage(runId, { agent: role, task: brief, userId: run.by.userId || run.by.source, runKey, signal: runtime.signal, env: footerEnv({ role: stage.role, stage: stage.name, runId: run.runId }) });
+      report = await deps.runStage(runId, { agent: role, task: brief, userId: run.by.userId || run.by.source, runKey, signal: runtime.signal, onProgress: recorder.progress, onActivity: recorder.activity, env: footerEnv({ role: stage.role, stage: stage.name, runId: run.runId }) });
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
-    }
+    } finally { await recorder.close(); }
     // The store is closing or the run was aborted while the role worked: leave `started` in place, so the next entry reports the
     // interruption instead of recording a result that never was.
     if (runtime.signal.aborted) await awaitWithContext(never<void>(), context);

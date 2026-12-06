@@ -34,6 +34,17 @@ public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
     }
     public struct Risk: Decodable, Sendable, Hashable { public var final: Int?; public var reason: String? }
     public struct MergeRule: Decodable, Sendable, Hashable { public var autoMergeMaxRisk: Int; public var method: String }
+    public struct Progress: Decodable, Sendable, Hashable {
+        public struct Activity: Decodable, Sendable, Hashable { public var stage: String; public var attempt: Int; public var at: String }
+        public struct Entry: Decodable, Sendable, Hashable, Identifiable {
+            public var sequence: Int; public var at: String; public var stage: String; public var attempt: Int
+            public var agent: String?; public var text: String?; public var important: Bool
+            public var id: Int { sequence }
+        }
+        public var firstSequence: Int; public var lastSequence: Int; public var truncated: Bool
+        public var deliveryUncertain: Bool?; public var lastActivity: Activity?; public var entries: [Entry]
+    }
+    public var progress: Progress?
     public struct TaskActivity: Decodable, Sendable, Hashable {
         public var state: String; public var summary: String; public var lastAt: String?; public var diagnostic: String?
     }
@@ -85,7 +96,7 @@ public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case runId, kind, title, repo, issue, issueTitle, issueUrl, workItem, status, current, waiting, pr, by, recovery, guidance, reason, risk
-        case stages, startedAt, endedAt, taskActivity, mergeRule
+        case stages, startedAt, endedAt, taskActivity, mergeRule, progress
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -100,6 +111,7 @@ public struct WorkflowRun: Decodable, Sendable, Hashable, Identifiable {
         guidance = try c.decodeIfPresent(Guidance.self, forKey: .guidance); reason = try c.decodeIfPresent(String.self, forKey: .reason)
         risk = try c.decodeIfPresent(Risk.self, forKey: .risk); stages = try c.decodeIfPresent([Stage].self, forKey: .stages) ?? []
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt); endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
+        progress = try c.decodeIfPresent(Progress.self, forKey: .progress)
         taskActivity = try c.decodeIfPresent(TaskActivity.self, forKey: .taskActivity); mergeRule = try c.decodeIfPresent(MergeRule.self, forKey: .mergeRule)
     }
 
@@ -173,7 +185,7 @@ public final class ProjectWorkflows {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var detailGeneration = 0
 
-    public init(channelId: String, api: HarnessAPI, pollInterval: Duration = .seconds(15)) {
+    public init(channelId: String, api: HarnessAPI, pollInterval: Duration = .seconds(3)) {
         self.channelId = channelId; self.api = api; self.pollInterval = pollInterval
     }
     public var runs: [WorkflowRun] { overview?.runs ?? [] }

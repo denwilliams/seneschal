@@ -36,6 +36,16 @@ final class WorkflowWireTests: XCTestCase {
         XCTAssertTrue(cards.allSatisfy { $0.actions.isEmpty }, "visibility is not approval authority")
     }
 
+    func testProgressSnapshotDecodesWithAttemptAttributionAndRedactedText() throws {
+        let run = try workflowDecode(WorkflowRun.self, #"{"runId":"p","progress":{"firstSequence":9,"lastSequence":10,"truncated":true,"deliveryUncertain":true,"lastActivity":{"stage":"implement","attempt":2,"at":"2026-01-01T00:00:00Z"},"entries":[{"sequence":9,"stage":"implement","attempt":2,"at":"2026-01-01T00:00:00Z","agent":"coder","text":"Tests passed","important":true},{"sequence":10,"stage":"Worker","attempt":2,"at":"2026-01-01T00:00:00Z","important":false}]}}"#)
+        XCTAssertEqual(run.progress?.entries.map(\.id), [9, 10])
+        XCTAssertEqual(run.progress?.lastActivity?.attempt, 2)
+        XCTAssertEqual(run.progress?.entries.first?.text, "Tests passed")
+        XCTAssertNil(run.progress?.entries.last?.text, "DM text remains absent, never inferred")
+        XCTAssertEqual(run.progress?.truncated, true)
+        XCTAssertEqual(run.progress?.deliveryUncertain, true)
+    }
+
     func testUnavailableIsNotEmptyAndOldServersDiscloseUnknownAvailability() throws {
         for (availability, problems) in [("unavailable", "runtime_closed"), ("partial", "task_read_failed")] {
             let page = try workflowDecode(WorkflowsOverview.self, #"{"runs":[],"availability":"\#(availability)","problems":["\#(problems)"]}"#)
@@ -95,6 +105,22 @@ final class WorkflowStateTests: XCTestCase {
         XCTAssertEqual(model.detail?.status, "completed", "failed detail refresh is not an empty successful run")
         XCTAssertTrue(api.actionCalls.isEmpty)
         model.stop()
+    }
+
+    func testProgressReconnectReplacesSnapshotWithoutDuplicateNarrativeOrConversationNode() async throws {
+        let api = StubAPI(); api.workflowsJSON = #"{"runs":[]}"#
+        let first = #"{"run":{"runId":"p","status":"running","progress":{"firstSequence":1,"lastSequence":1,"truncated":false,"entries":[{"sequence":1,"stage":"implement","attempt":1,"at":"2026-01-01T00:00:00Z","text":"Inspecting synthetic components","important":false}]}}}"#
+        api.runPagesJSON["p"] = first
+        let model = model(api); model.select(runId: "p")
+        await waitUntil("live progress before completion") { model.detail?.progress?.lastSequence == 1 }
+        XCTAssertEqual(model.detail?.status, "running")
+        api.runPagesJSON["p"] = nil; await model.refreshDetail()
+        XCTAssertNotNil(model.detailError); XCTAssertEqual(model.detail?.progress?.entries.count, 1)
+        api.runPagesJSON["p"] = first; await model.refreshDetail()
+        XCTAssertNil(model.detailError); XCTAssertEqual(model.detail?.progress?.entries.count, 1)
+        api.runPagesJSON["p"] = first.replacingOccurrences(of: "running", with: "completed")
+        await model.refreshDetail(); XCTAssertEqual(model.detail?.status, "completed")
+        XCTAssertTrue(api.actionCalls.isEmpty); model.stop()
     }
 
     func testDuplicateRowsCollapseAndProjectOrRunMismatchIsAVisibleError() async {

@@ -1,3 +1,4 @@
+import { progressView } from "../workflows/progress.ts";
 import { scopedFactoryStore } from "../factory/workflow/backend.ts";
 import { workflowAttemptActivity } from "../tasks/workflow-controls.ts";
 import { taskWorkflowRunView } from "./task-workflows.ts";
@@ -122,6 +123,7 @@ export function workflowRunView(
   const guidance = guidanceFor(run, recoveryOf(run), { actions: options.actions === true, intake: channel?.factory?.intake?.enabled === true, mergeVerification: options.mergeVerification });
   return {
     ...summary,
+    ...(run.progress ? { progress: progressView(run, direct) } : {}),
     ...(guidance ? { guidance } : {}),
     ...(!direct && run.reason ? { reason: bound(run.reason, REASON_CHARS) } : {}),
     updatesReceived: (run.updates ?? []).slice(-20).map((update): WorkflowUpdateView => ({
@@ -224,7 +226,7 @@ export async function buildWorkflows(source: Console2Source, channel: ChannelRec
     try {
       const tasks = (await runtime.store.listTaskWorkflows()).filter((run) => run.channelId === channel.id);
       runs.push(...tasks.map((run) => {
-        const { updatesReceived: _updates, taskControl: _control, taskActivity: _activity, ...summary } = taskWorkflowRunView(run, direct);
+        const { updatesReceived: _updates, taskControl: _control, taskActivity: _activity, progress: _progress, ...summary } = taskWorkflowRunView(run, direct);
         return { ...summary, stages: summary.stages.map(({ result: _result, attempts: _attempts, ...stage }) => stage) };
       }));
       runs.sort((a, b) => Number(b.status === "waiting" || b.status === "needs_decision") - Number(a.status === "waiting" || a.status === "needs_decision") || Date.parse(b.startedAt) - Date.parse(a.startedAt));

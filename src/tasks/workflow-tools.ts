@@ -1,5 +1,7 @@
 import { trackWorkflowAttempt, workflowAttemptActivity } from "./workflow-controls.ts";
 import { randomUUID } from "node:crypto";
+import { appendProgress, progressRecorder } from "../workflows/progress.ts";
+import { logger } from "../util/log.ts";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ResolvedSubagent } from "../workspace/subagents.ts";
@@ -194,6 +196,17 @@ export function createTaskWorkflowTools(ctx: TaskWorkflowToolsContext): ToolDefi
       if (!step.agent) return result({ workflow, brief });
       // Track before checking persisted authority, closing the stop-before-launch race.
       const live = trackWorkflowAttempt(store(), step.runKey);
+      const recorder = progressRecorder(async (observation) => {
+        if (live.signal.aborted || signal?.aborted) return;
+        await store().changeTaskWorkflow(workflow.id, (current) => {
+          if (!current) throw new Error("Workflow disappeared.");
+          const currentStep = current.steps[workflow.index];
+          if (current.status === "active" && current.index === workflow.index && currentStep?.runKey === step.runKey && currentStep.status === "working" && !currentStep.diagnostic) {
+            appendProgress(current, { stage: step.name, attempt: step.attempt, runKey: step.runKey, agent: step.agent! }, observation, Date.now());
+          }
+          return current;
+        });
+      }, (error) => logger.debug(`task progress persistence failed: ${error}`));
       const diagnose = async (detail: string, interrupted: boolean) => {
         await store().changeTaskWorkflow(workflow.id, (current) => {
           if (!current) throw new Error("Workflow disappeared.");
@@ -209,15 +222,16 @@ export function createTaskWorkflowTools(ctx: TaskWorkflowToolsContext): ToolDefi
         if (!current) throw new Error("Workflow disappeared before launch.");
         authorize(current, { kind: "step", workflowId: workflow.id, index: workflow.index, runKey: step.runKey });
         const report = await runner!.run({ agent: step.agent, task: brief, userId: ctx.currentUserId(),
-          signal: signal ? AbortSignal.any([signal, live.signal]) : live.signal, onActivity: live.activity,
+          signal: signal ? AbortSignal.any([signal, live.signal]) : live.signal, onActivity: () => { live.activity(); recorder.activity(); }, onProgress: recorder.progress,
           runKey: step.runKey, workflow: { workflowId: workflow.id, index: workflow.index, runKey: step.runKey } });
+        await recorder.close();
         await diagnose(report.status + ": " + report.summary, false);
         return result({ report, workflow: await store().taskWorkflow(workflow.id),
           note: "A final report does not submit or approve work. If the attempt did not submit/request return, inspect it before explicitly retrying." });
       } catch (error) {
         await diagnose(error instanceof Error ? error.message : String(error), true);
         throw error;
-      } finally { live.finish(); }
+      } finally { await recorder.close(); live.finish(); }
     },
   });
   const decide = defineTool({

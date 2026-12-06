@@ -224,6 +224,7 @@ export class ChannelRuntimes {
       channelId: channel.ref.id,
       compactionBackgroundFraction: channel.compaction?.backgroundFraction,
       onCompactionChange: () => this.opts.onCompactionChange?.(channel),
+      onWorkflowProgressDeliveryChange: () => { jobs.version++; },
       onTaskWorkflowChange: (workflow) => {
         jobs.version++;
         this.opts.onTaskWorkflowChange?.(channel, workflow);

@@ -40,6 +40,8 @@ export interface SubagentRunRequest {
   env?: Record<string, string>;
   /** Harness-bound step identity; only workflow tools construct this, never model arguments. */
   workflow?: WorkflowParticipant;
+  /** Public commentary observer, independent of an interactive parent turn. */
+  onProgress?: SubagentProgressSink;
   /** Process-local activity evidence; never model-provided. */
   onActivity?: () => void;
 }
@@ -52,7 +54,7 @@ export interface SubagentRunRequest {
 export type SubagentProgress =
   | { kind: "started"; agent: string; runKey: string; task: string }
   /** Something the subagent said between tool calls: commentary on what it is finding or doing, not its final report. */
-  | { kind: "update"; agent: string; runKey: string; text: string }
+  | { kind: "update"; agent: string; runKey: string; text: string; observationId?: string }
   | {
       kind: "finished"; agent: string; runKey: string; status: SubagentStatus | "interrupted";
       durationMs: number; steps: number; next?: string;

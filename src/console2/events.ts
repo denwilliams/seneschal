@@ -95,6 +95,21 @@ export class EventHub {
     timers.push(setInterval(() => write(": keep-alive\n\n"), this.opts.heartbeatMs).unref());
     timers.push(setTimeout(close, this.opts.maxLifetimeMs).unref());
     this.startTimer();
+    if (request.channelId) {
+      let lastRuntime: unknown;
+      let lastVersion = -1;
+      timers.push(setInterval(() => {
+        const source = this.source();
+        const channel = findChannel(source, request.channelId!);
+        if (!channel) { close(); return; }
+        const runtime = source.runtime(channel.id);
+        const version = runtime?.jobs.version ?? -1;
+        if (runtime !== lastRuntime || version !== lastVersion) {
+          lastRuntime = runtime; lastVersion = version;
+          write(frame({ type: "workflows", channelId: channel.id, at: new Date().toISOString() }));
+        }
+      }, this.opts.pollMs).unref());
+    }
 
     if (request.channelId && request.threadKey) {
       const source = this.source();

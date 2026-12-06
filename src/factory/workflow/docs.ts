@@ -128,6 +128,8 @@ export const emptyRunSlack = (): RunSlack => ({ channel: "", ts: "", posts: 0, e
 export const MAX_RUN_SLACK_EVENTS = 200;
 
 export type FactoryRunData = {
+  /** Bounded public worker narrative; independent of Slack and final reports. */
+  progress?: import("../../workflows/progress.ts").ProgressJournal;
   runId: string;
   workflow: string;
   /** Hash of the workflow definition this run started with. A run is pinned to it. */

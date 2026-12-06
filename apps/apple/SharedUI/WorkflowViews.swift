@@ -157,6 +157,25 @@ private struct WorkflowDetail: View {
                          ? "Custom workflow: the parent agent starts and reviews each step. A submitted result is not approval. This browser cannot approve steps or retry workers."
                          : "Software factory: agent stages and merge/deploy gates are distinct. Review approval is not permission to merge or deploy.")
                         .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Worker progress").font(.headline)
+                        Text("Public commentary, not a stage result or approval. Elapsed time alone does not confirm forward progress.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let activity = run.progress?.lastActivity, let at = DisplayText.date(activity.at) {
+                            Text("Last recorded activity: \(activity.stage) · attempt \(activity.attempt) · \(at.formatted())").font(.caption)
+                        } else { Text("Last recorded activity: unknown").font(.caption) }
+                        if run.progress?.truncated == true { Text("Earlier updates expired; up to 100 recent updates retained.").font(.caption) }
+                        if run.progress?.deliveryUncertain == true { Text("Some Slack delivery is uncertain; updates are retained here, not blindly resent.").font(.caption) }
+                        if run.progress?.entries.isEmpty != false { Text("No public progress updates recorded yet.").font(.caption) }
+                        ForEach(run.progress?.entries ?? []) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(entry.stage) · attempt \(entry.attempt)" + (entry.agent.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary)
+                                if let at = DisplayText.date(entry.at) { Text(at.formatted()).font(.caption2).foregroundStyle(.secondary) }
+                                report(entry.text ?? "Commentary withheld for direct messages.")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("workflowProgress")
                     if let activity = run.taskActivity {
                         Label(activity.state.replacingOccurrences(of: "_", with: " "), systemImage: "waveform.path").font(.callout.weight(.medium))
                         report(activity.summary)

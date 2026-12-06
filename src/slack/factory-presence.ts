@@ -1,3 +1,4 @@
+import { deliverWorkflowProgress, type ProgressDeliveryStore } from "./workflow-progress.ts";
 import { describeFactoryRun } from "../agent/factory-run-tools.ts";
 import { hasLeftFirstStage, isTerminalRun, type FactoryRunData, type RunSlack } from "../factory/workflow/docs.ts";
 import type { IntakeNoteData } from "../factory/workflow/intake-docs.ts";
@@ -36,7 +37,7 @@ export interface PresenceSlack {
 }
 
 /** The part of the channel's store the presence uses. The real one is `DurableChannelStore`. */
-export interface PresenceStore {
+export interface PresenceStore extends ProgressDeliveryStore {
   factoryRun(runId: string): Promise<FactoryRunData | undefined>;
   listFactoryRuns(limit?: number): Promise<FactoryRunData[]>;
   setFactoryRunSlack(runId: string, change: { channel?: string; ts?: string; posts?: number; event?: string; pin?: RunSlack["pin"]; decision?: RunSlack["decision"] }): Promise<void>;
@@ -139,7 +140,7 @@ export class FactoryPresence {
     try {
       const store = this.deps.store(channel.ref.id);
       if (!store) return 0;
-      const due = (await store.listFactoryRuns(Number.MAX_SAFE_INTEGER)).filter((run) => (!isTerminalRun(run.status) || !!run.slack.pin) && !this.caughtUp.has(run.runId) && (!!run.slack.pin || this.hasOwnPost(channel, run)));
+      const due = (await store.listFactoryRuns(Number.MAX_SAFE_INTEGER)).filter((run) => (!isTerminalRun(run.status) || !!run.slack.pin || (run.progress?.sequence ?? 0) > (run.progress?.slack?.claimed ?? 0)) && !this.caughtUp.has(run.runId) && (!!run.slack.pin || this.hasOwnPost(channel, run)));
       const batch = due.slice(0, CATCH_UP_MAX);
       batch.forEach((run, index) => {
         this.caughtUp.add(run.runId);
@@ -214,6 +215,7 @@ export class FactoryPresence {
 
   private async draw(state: RunState): Promise<void> {
     const channel = state.channel;
+    if (state.blockedUntil > this.now()) { this.queue(state, state.blockedUntil - this.now()); return; }
     const store = this.deps.store(channel.ref.id);
     if (!store) return;
     let run = await store.factoryRun(state.runId);
@@ -233,6 +235,15 @@ export class FactoryPresence {
     // An edit may have replaced a deleted post. Pin and reply against the current timestamp, not the stale snapshot.
     run = await store.factoryRun(state.runId) ?? run;
     await this.reconcilePin(state, store, run);
+    // Progress is only for intentionally announced runs. Disabled announcements must not leak new narrative.
+    if (!failed && channel.factory?.announce !== false && run.slack.ts && !channel.ref.isDm && state.blockedUntil <= this.now()) {
+      try {
+        const delay = await deliverWorkflowProgress({ store, kind: "factory", id: run.runId, now: this.now(), onMissing: () => { state.lastRendered = ""; },
+          post: (text) => this.deps.slack.post({ channel: channel.ref.id, threadTs: run!.slack.ts, text,
+            blocks: [{ type: "section", text: { type: "plain_text", text } }] }) });
+        if (delay !== undefined) { state.blockedUntil = Math.max(state.blockedUntil, this.now() + delay); this.queue(state, delay); }
+      } catch (error) { logger.debug(`factory progress delivery failed: ${error}`); }
+    }
     failed = !(await this.reply(state, store, run)) || failed;
     // The last state of a run is the one people read afterwards: try again a few times if it did not get drawn.
     if (failed && isTerminalRun(run.status) && state.retries < MAX_RETRIES) {
@@ -406,6 +417,7 @@ export class FactoryPresence {
   private async reply(state: RunState, store: PresenceStore, run: FactoryRunData): Promise<boolean> {
     const channel = state.channel;
     const thread = this.threadOf(channel, run);
+    if (state.blockedUntil > this.now()) return true;
     if (!thread) return channel.factory?.announce === false; // no post and no thread to speak in: nothing to do
     const said = new Set(run.slack.events);
     for (const event of replyEvents(run, { approvers: this.approversOf(channel, run), dm: channel.ref.isDm })) {

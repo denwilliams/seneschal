@@ -1,3 +1,4 @@
+import { WorkflowProgress } from "./WorkflowProgress";
 import { AlertTriangle, Ban, CheckCircle2, Circle, ExternalLink, GitPullRequest, Loader2, MinusCircle, XCircle, type LucideIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import type { IntakeRepoView, IntakeView, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunView, WorkflowStageStatus, WorkflowStageView } from "@api/api-types";
@@ -208,6 +209,7 @@ function RunDetail({ channelId, run, isDm, now, onChanged }: { channelId: string
         started {relativeTime(run.startedAt, now)}{duration ? ` · ${run.endedAt ? "took" : run.kind === "task" ? "elapsed" : "running for"} ${duration}` : ""}{run.kind !== "task" ? ` · ${formatCost(run.costUsd)}` : ""} · by {run.by.source}
         {run.by.threadKey ? ` in thread ${threadLabel(run.by.threadKey, "")}` : ""}
       </p>
+      <WorkflowProgress progress={run.progress} now={now} />
       {run.kind === "task" && <>
         <Notice tone="info"><p>Task workflow. The parent reviews each submission against its gates in the original task conversation; a submission alone is not approval.</p></Notice>
         {run.taskActivity && <section aria-label="Current step activity" className="space-y-1 rounded-md border px-3 py-2 text-xs" data-testid="task-activity" data-state={run.taskActivity.state}>

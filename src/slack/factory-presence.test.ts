@@ -298,3 +298,22 @@ test("a run recorded before the Slack part existed is drawn like any other", asy
   await s.clock.advance(0);
   assert.equal(s.slack.posts().length, 1);
 });
+
+
+test("progress stays in the run thread, survives replacement, and disabled announcements disclose no narrative", async (t) => {
+  const { appendProgress } = await import("../workflows/progress.ts");
+  for (const announce of [true, false]) {
+    const s = await setup(t, { announce });
+    s.presence.notify(s.channel, s.run); await s.clock.advance(0);
+    s.change((run) => appendProgress(run, { stage: "implement", agent: "coder", runKey: "rk", attempt: 1 }, { kind: "commentary", text: "Tests passed on the synthetic patch" }, s.clock.now()));
+    await s.clock.advance(4000);
+    const posts = s.slack.replies().filter((post) => post.text?.includes("Tests passed"));
+    assert.equal(posts.length, announce ? 1 : 0);
+    if (announce) {
+      assert.equal(posts[0]!.threadTs, s.stored().slack.ts);
+      s.slack.onCall = (call) => { if (call.op === "update") { s.slack.onCall = undefined; throw slackError("message_not_found"); } };
+      s.change((run) => { run.costUsd++; }); await s.clock.advance(10_000);
+      assert.equal(s.slack.replies().filter((post) => post.text?.includes("Tests passed")).length, 1);
+    }
+  }
+});

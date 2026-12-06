@@ -134,6 +134,8 @@ export interface ChannelStoreOptions {
   runTasks?: readonly AnyTask[];
   /** Best-effort observer of committed task-workflow changes, including worker submissions. */
   onTaskWorkflowChange?: (workflow: TaskWorkflow) => void;
+  /** Invalidate client snapshots after delivery bookkeeping, without scheduling presence or execution. */
+  onWorkflowProgressDeliveryChange?: () => void;
 }
 
 /** The task-kind prefix of a background run that is neither a job nor a conversation's turn. */
@@ -1296,6 +1298,31 @@ export class DurableChannelStore {
     }, context);
     try { this.opts.onTaskWorkflowChange?.(structuredClone(result)); } catch (error) { logger.debug(`task workflow observer failed: ${error}`); }
     return structuredClone(result);
+  }
+
+  /** Atomic delivery bookkeeping only; no workflow revision, task transition or worker dispatch. */
+  async changeWorkflowProgress(kind: "factory" | "task", id: string, change: (journal: import("../../workflows/progress.ts").ProgressJournal) => void): Promise<void> {
+    let changed = false;
+    const apply = (journal: import("../../workflows/progress.ts").ProgressJournal) => {
+      const before = JSON.stringify(journal.slack);
+      change(journal);
+      changed = before !== JSON.stringify(journal.slack);
+    };
+    await this.harness.commit(async (tx) => {
+      if (kind === "factory") {
+        const run = (await tx.doc(FactoryRunFamily, id, emptyFactoryRun(id))) as unknown as FactoryRunData;
+        if (run.progress) apply(run.progress);
+      } else {
+        const doc = await tx.doc(TaskWorkflowFamily, id, { json: "" });
+        if (!doc.json) return;
+        const workflow = JSON.parse(doc.json) as TaskWorkflow;
+        if (workflow.progress) apply(workflow.progress);
+        doc.json = JSON.stringify(workflow);
+      }
+    }, context);
+    if (changed) {
+      try { this.opts.onWorkflowProgressDeliveryChange?.(); } catch (error) { logger.debug(`progress delivery observer failed: ${error}`); }
+    }
   }
 
   /** Slack metadata never changes the workflow revision or emits an execution-change event. */
