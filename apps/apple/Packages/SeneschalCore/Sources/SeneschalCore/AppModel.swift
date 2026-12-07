@@ -39,7 +39,10 @@ public final class AppModel {
     @ObservationIgnored private let makeAPI: (HarnessEndpoint) -> HarnessAPI
     @ObservationIgnored private let timing: ConversationTiming
     @ObservationIgnored private var api: HarnessAPI?
+    @ObservationIgnored private var privacySession: PrivacySession?
+    @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var conversations: [String: ConversationModel] = [:]
+    @ObservationIgnored private var openThreads: [String: String] = [:]
     @ObservationIgnored private var surfaceModels: [String: ProjectSurfaces] = [:]
     @ObservationIgnored private var workflowModels: [String: ProjectWorkflows] = [:]
     @ObservationIgnored private var attentionModels: [String: ProjectAttention] = [:]
@@ -52,6 +55,7 @@ public final class AppModel {
     public init(settings: SettingsStore = UserDefaultsSettings(), credentials: CredentialStore = InMemoryCredentials(), timing: ConversationTiming = ConversationTiming(), pollInterval: Duration? = .seconds(30),
                 makeAPI: @escaping (HarnessEndpoint) -> HarnessAPI = { HTTPHarnessAPI(endpoint: $0) }) {
         self.settings = settings; self.credentials = credentials; self.makeAPI = makeAPI; self.timing = timing; self.pollInterval = pollInterval
+        settings.clearSensitiveState()
     }
 
     public var savedServerText: String { settings.string(SettingsKey.serverURL) ?? "" }
@@ -76,6 +80,7 @@ public final class AppModel {
             return
         }
         teardown()
+        let generation = connectionGeneration
         phase = .connecting
         let host = Self.credentialKey(url)
         var token = credentials.token(for: host)
@@ -86,7 +91,16 @@ public final class AppModel {
             async let tree = api.tree()
             async let caps = api.capabilities()
             let (loadedTree, loadedCaps) = try await (tree, caps)
-            self.api = api
+            guard generation == connectionGeneration, !Task.isCancelled else { return }
+            let session = PrivacySession { [weak self] channel, error in
+                guard let self, self.connectionGeneration == generation else { return }
+                if error == .unauthorized, let url = self.serverURL { self.requireSignIn(at: url); self.signInError = "Your session ended. Sign in again to carry on."; return }
+                self.clearProjects(channel: channel)
+                self.treeError = error
+                if channel != nil { self.requestTreeRefresh() }
+            }
+            privacySession = session
+            self.api = PrivacyAPI(base: api, session: session)
             serverURL = url
             capabilities = loadedCaps
             settings.set(url.absoluteString, for: SettingsKey.serverURL)
@@ -96,11 +110,12 @@ public final class AppModel {
             phase = .connected
             startPolling()
         } catch HarnessError.unauthorized {
+            guard generation == connectionGeneration else { return }
             // Remember the address, so the sign-in screen comes back after a relaunch too.
             settings.set(url.absoluteString, for: SettingsKey.serverURL)
             requireSignIn(at: url)
-        } catch let error as HarnessError { phase = .failed(error)
-        } catch { phase = .failed(.transport(error.localizedDescription)) }
+        } catch let error as HarnessError { if generation == connectionGeneration { phase = .failed(error) }
+        } catch { if generation == connectionGeneration { phase = .failed(.transport(error.localizedDescription)) } }
     }
 
     // MARK: Sign-in
@@ -140,7 +155,7 @@ public final class AppModel {
         requireSignIn(at: url)
     }
 
-    /// Forget this harness. Unsent drafts stay stored against it.
+    /// Forget this harness, including all in-memory content and unsent drafts.
     public func disconnect() {
         if let url = serverURL ?? signIn?.baseURL { credentials.set(nil, for: Self.credentialKey(url)) }
         signIn = nil; signInError = nil; signedInAs = nil
@@ -153,16 +168,33 @@ public final class AppModel {
     func disconnectForRelaunch() { teardown(); phase = .needsConnection }
 
     private func teardown() {
+        connectionGeneration += 1
+        privacySession?.invalidate(); privacySession = nil
+        clearProjects(channel: nil)
+        settings.clearSensitiveState()
         pollTask?.cancel(); pollTask = nil
         treeTask?.cancel(); treeTask = nil
-        for model in conversations.values { model.stop() }
-        conversations = [:]
+        for model in conversations.values { model.invalidate() }
+        conversations = [:]; openThreads = [:]
         surfaceModels = [:]
         attentionModels = [:]; attentionStamp = nil
         for model in workflowModels.values { model.stop() }
         workflowModels = [:]
+        signedInAs = nil
         api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
         selectedProjectId = nil; openThreadKey = nil
+    }
+
+    private func clearProjects(channel: String?) {
+        let ids = Set(channel.map { [$0] } ?? projects.map(\.id))
+        for id in ids { privacySession?.revoke(id); openThreads[id] = nil }
+        for (key, model) in conversations where channel == nil || ids.contains(model.channelId) { model.invalidate(); conversations[key] = nil }
+        for (key, model) in surfaceModels where channel == nil || ids.contains(key) { model.invalidate(); surfaceModels[key] = nil }
+        for (key, model) in attentionModels where channel == nil || ids.contains(key) { model.invalidate(); attentionModels[key] = nil }
+        for (key, model) in workflowModels where channel == nil || ids.contains(key) { model.invalidate(); workflowModels[key] = nil }
+        projects.removeAll { channel == nil || ids.contains($0.id) }
+        if channel == nil || selectedProjectId == channel { selectedProjectId = nil; openThreadKey = nil; attentionStamp = nil }
+        settings.clearSensitiveState()
     }
 
     private func startPolling() {
@@ -188,23 +220,28 @@ public final class AppModel {
 
     public func refreshTree() async {
         guard let api else { return }
+        let generation = connectionGeneration
         do {
-            apply(try await api.tree())
+            let tree = try await api.tree()
+            guard generation == connectionGeneration, !Task.isCancelled else { return }
+            apply(tree)
             treeError = nil
         } catch HarnessError.unauthorized {
             // The Access session ended while the app was open.
             if let url = serverURL { requireSignIn(at: url); signInError = "Your session ended. Sign in again to carry on." }
-        } catch let error as HarnessError { treeError = error
+        } catch let error as HarnessError { if generation == connectionGeneration { clearProjects(channel: nil); treeError = error }
         } catch {}
     }
 
     private func apply(_ tree: TreeResponse) {
+        let visible = Set(tree.channels.filter(\.linkable).map(\.id))
+        for project in projects where !visible.contains(project.id) { clearProjects(channel: project.id) }
+        privacySession?.restore(visible)
         harnessName = tree.harnessName
         projects = tree.channels.filter(\.linkable)
         if selectedProjectId == nil || !projects.contains(where: { $0.id == selectedProjectId }) {
-            let remembered = settings.string(SettingsKey.selectedProject)
             let fallback = projects.first { $0.live && !$0.isDm } ?? projects.first
-            setSelection(projects.first { $0.id == remembered }?.id ?? fallback?.id, persist: false)
+            setSelection(fallback?.id)
         } else {
             // The front door can move (the harness starts a new main conversation); follow it.
             syncFollowing()
@@ -247,14 +284,13 @@ public final class AppModel {
         await refreshTree()
     }
 
-    public func select(project id: String?) { setSelection(id, persist: true) }
+    public func select(project id: String?) { setSelection(id) }
 
-    private func setSelection(_ id: String?, persist: Bool) {
+    private func setSelection(_ id: String?) {
         guard id != selectedProjectId else { return }
         for model in workflowModels.values { model.stop() }
         selectedProjectId = id
-        if persist { settings.set(id, for: SettingsKey.selectedProject) }
-        openThreadKey = id.flatMap { settings.string(SettingsKey.openThread($0)) }
+        openThreadKey = id.flatMap { openThreads[$0] }
         syncFollowing()
         attentionStamp = nil
         refreshAttentionIfChanged()
@@ -263,7 +299,7 @@ public final class AppModel {
     public func open(thread key: String?) {
         guard let project = selectedProjectId, key != openThreadKey else { return }
         openThreadKey = key
-        settings.set(key, for: SettingsKey.openThread(project))
+        openThreads[project] = key
         syncFollowing()
     }
 
@@ -289,14 +325,11 @@ public final class AppModel {
     /// The model for a conversation. One instance per conversation per connection, so its history and its draft are
     /// never shared with, or sent to, another.
     public func conversation(channelId: String, threadKey: String, isMain: Bool? = nil) -> ConversationModel? {
-        guard let api, let serverURL else { return nil }
+        guard let api, serverURL != nil, projects.contains(where: { $0.id == channelId }) else { return nil }
         let id = "\(channelId)/\(threadKey)"
         if let existing = conversations[id] { return existing }
-        let draftKey = SettingsKey.draft(server: serverURL.absoluteString, channelId: channelId, threadKey: threadKey)
-        let settings = self.settings
         let model = ConversationModel(
-            channelId: channelId, threadKey: threadKey, api: api, timing: timing, initialDraft: settings.string(draftKey) ?? "", isMain: isMain,
-            saveDraft: { text in settings.set(text.isEmpty ? nil : text, for: draftKey) },
+            channelId: channelId, threadKey: threadKey, api: api, timing: timing, isMain: isMain,
             onTreeChanged: { [weak self] in self?.requestTreeRefresh() })
         conversations[id] = model
         return model

@@ -3,10 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 
 test("HTTP admin API: configured file only, guarded JSON writes, loader validation, stale/save/reload/write failures", async () => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const configPath = join(f.source.dataDir, "harness.yaml");
   const original = 'name: \u0024{ADMIN_CONFIG_TEST_NAME}\n';
   process.env.ADMIN_CONFIG_TEST_NAME = "resolved-runtime-credential";
@@ -15,7 +15,7 @@ test("HTTP admin API: configured file only, guarded JSON writes, loader validati
   await f.server.start();
   const port = (f.server.address() as { port: number }).port;
   const url = 'http://127.0.0.1:' + port + '/console2/api/v1/config';
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const post = (body: unknown, extra: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   try {
     const loaded = await fetch(url, { headers: { host: "console.test" } });
@@ -59,7 +59,7 @@ test("HTTP admin API: configured file only, guarded JSON writes, loader validati
       req.on("error", reject); req.end();
     });
     assert.equal(badHost, 421);
-    assert.equal((await fetch(url, { headers: { host: "console.test", origin: "https://evil.test" } })).status, 403);
+    assert.equal((await fetch(url, { headers: { host: "console.test", "cf-access-jwt-assertion": operatorToken, origin: "https://evil.test" } })).status, 403);
     assert.equal((await fetch(url, { method: "OPTIONS", headers })).status, 405);
     const huge = await post({ operation: "validate", text: "x".repeat(2 * 1024 * 1024) });
     assert.equal(huge.status, 413);
@@ -78,7 +78,7 @@ test("HTTP admin API: configured file only, guarded JSON writes, loader validati
 });
 
 test("HTTP validate and save redact YAML-escaped environment references without changing the file", async (t) => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const configPath = join(f.source.dataDir, "harness.yaml");
   const original = "name: original\n";
   const previous = process.env.ADMIN_ESCAPED_CONFIG_TEST_SECRET;
@@ -90,7 +90,7 @@ test("HTTP validate and save redact YAML-escaped environment references without 
   try {
     const port = (f.server.address() as { port: number }).port;
     const url = `http://127.0.0.1:${port}/console2/api/v1/config`;
-    const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+    const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
     const initial = await (await fetch(url, { headers })).json() as { revision: string };
     for (const reference of [String.raw`\x24{ADMIN_ESCAPED_CONFIG_TEST_SECRET}`, String.raw`\u0024{ADMIN_ESCAPED_CONFIG_TEST_SECRET}`, String.raw`\U00000024{ADMIN_ESCAPED_CONFIG_TEST_SECRET}`, String.raw`$\x7bADMIN_ESCAPED_CONFIG_TEST_SECRET}`, String.raw`\x24{\x41DMIN_ESCAPED_CONFIG_TEST_SECRET}`]) {
       for (const operation of ["validate", "save"]) {

@@ -66,6 +66,7 @@ test("workspace and database API refuse traversal, symlink components, other cha
     f.source.channels = () => [...channels, { ...channels[0]!, id: "COTHER" }];
     symlinkSync(otherWorkspace, join(f.workspace, "other-channel"));
     assert.equal((await f.request("workspace", { path: "other-channel" })).status, 404);
+    f.source.channelAccess = { canRead: async id => id === f.channelId || id === "COTHER" };
     const otherListing = await (await f.request("workspace", {}, {}, "GET", "COTHER")).json() as WorkspaceResponse;
     assert.deepEqual(otherListing.entries.map((entry) => entry.name), ["other-channel-only.txt"]);
     for (const path of ["../memory", "/etc", "x/../../y", "x//y", "x/./y", "x\\y", "\0"]) assert.equal((await f.request("workspace", { path })).status, 400, path);
@@ -141,8 +142,8 @@ test("SQLite errors and oversized snapshots are bounded; direct messages remain 
     const { truncateSync } = await import("node:fs");
     truncateSync(join(f.workspace, "broken.db"), 65 * 1024 * 1024);
     assert.match(await (await f.request("database", { path: "broken.db" })).text(), /64 MiB/);
-    assert.equal((await dm.request("workspace")).status, 403);
-    assert.equal((await dm.request("database", { path: "private.db" })).status, 403);
+    assert.equal((await dm.request("workspace")).status, 404);
+    assert.equal((await dm.request("database", { path: "private.db" })).status, 404);
   } finally { await f.close(); await dm.close(); }
 });
 

@@ -70,6 +70,12 @@ dataDir: ./data
 #     enabled: true
 #     issuer: https://your-team.cloudflareaccess.com  # canonical team issuer; no trailing slash
 #     audience: YOUR_ACCESS_APPLICATION_AUD_TAG
+#   # Explicit full configuration/secret administrators. Verified Access email required;
+#   # no private-channel membership bypass. Existing single-operator installs must migrate.
+#   operatorEmails: [operator@example.com]
+#   # Private READS require verified Access + users mapping + human Slack membership, even
+#   # with sending disabled. Requires bot channels:read, groups:read, users:read and reinstall.
+#   # Unknown privacy / expired 60-second evidence fails closed. See docs/private-channel-access.md.
 #   # Let a native companion client send messages. Off by default. Needs cloudflareAccess above.
 #   # Only a listed, verified Access email may send; the message is posted in Slack as the bot with
 #   # attribution to the mapped Slack user and runs as that user.
@@ -81,12 +87,13 @@ dataDir: ./data
 #   artifacts: true      # serve channel artifact files; default false
 #   historyLimit: 100    # completed tasks kept in each /api/status response
 #   # Let the console act on factory runs: retry, skip, restart a stage, abort, answer a question, start a run, poll now.
-#   # Every admitted console user can do this. Turn it on only when the console is on loopback or
+#   # Channel membership applies before actions; keep all existing action restrictions. Enable only on loopback or
 #   # behind your VPN / an authenticating proxy. It can never approve, decline or merge: those stay in Slack. Default false.
 #   actions: false
 #   # One factory MCP server on this same listener at <baseUrl>/mcp. Off by default.
 #   # Writes also require actions: true; merge/deploy approvals remain in Slack.
-#   # Access session validation does NOT apply to /mcp. Set its bearer or otherwise secure that transport.
+#   # Access session validation does NOT apply to /mcp. Only verified PUBLIC factories are exposed;
+#   # no human identity/private membership may be asserted by its bearer. Secure that transport.
 #   # The optional bearer protects ONLY /mcp, not console administration: secure all routes at the proxy.
 #   # See docs/factory-mcp.md for clients, permissions and Cloudflare/ChatGPT follow-up tests.
 #   mcp:

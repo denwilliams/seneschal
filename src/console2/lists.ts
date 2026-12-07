@@ -34,6 +34,7 @@ export async function handleLists(channelId: string, req: IncomingMessage, res: 
     }
     let input: unknown;
     try { input = JSON.parse(body); } catch { return reply(400, { error: "Invalid JSON." }); }
+    if (!findChannel(ctx.source, channelId)) return reply(404, { error: "Not found" });
     return reply(200, store.mutate(input));
   } catch (error) {
     if (error instanceof ListError) return reply(400, { error: error.message });

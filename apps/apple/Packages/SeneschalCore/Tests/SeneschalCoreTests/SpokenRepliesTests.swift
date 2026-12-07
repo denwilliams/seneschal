@@ -292,6 +292,61 @@ final class SpokenRepliesTests: XCTestCase {
         XCTAssertTrue(api.sendAttempts.isEmpty)
     }
 
+    func testRevokedConversationStopsSpeechAndCannotRefreshOrRearm() async {
+        let api = StubAPI(), output = StubSpeechOutput()
+        let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: .immediate)
+        let speech = SpokenRepliesModel(output: output)
+        conversation.spokenReplies = speech
+        arm(speech); complete(speech, id: 1)
+        await conversation.refresh()
+        conversation.composerText = "Synthetic private draft"
+        let epoch = speech.epoch
+        XCTAssertTrue(speech.isSpeaking)
+
+        conversation.invalidate() // tree revocation, sign-out and failed authorized reads share this path
+        XCTAssertFalse(speech.isSpeaking)
+        XCTAssertFalse(speech.enabled)
+        XCTAssertTrue(conversation.state.entries.isEmpty)
+        XCTAssertEqual(conversation.composerText, "")
+        let reads = api.transcriptReads
+        api.entries = [entry(2, .assistant, "Stale private reply")]
+        await conversation.refresh()
+        conversation.start()
+        speech.receive(page(api.entries), epoch: epoch)
+        XCTAssertEqual(api.transcriptReads, reads, "a retained invalidated view cannot read again")
+        XCTAssertFalse(conversation.isFollowing)
+        XCTAssertTrue(conversation.state.entries.isEmpty)
+        XCTAssertEqual(output.texts.count, 1, "revocation cannot resurrect pending output")
+    }
+
+    func testStreamDropClearsPrivateTranscriptAndResetsSpeechBeforeReconnect() async {
+        let api = StubAPI(), output = StubSpeechOutput()
+        api.entries = [entry(1, .assistant, "Historical private reply")]
+        let timing = ConversationTiming(reconnectDelay: { _ in .seconds(60) })
+        var treeChanges = 0
+        let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: timing,
+                                             onTreeChanged: { treeChanges += 1 })
+        let speech = SpokenRepliesModel(output: output)
+        conversation.spokenReplies = speech; speech.setEnabled(true)
+        conversation.start()
+        defer { conversation.stop() }
+        await waitUntil("baseline") { conversation.state.loadedOnce && conversation.connection == .live }
+        complete(speech, id: 2)
+        let epoch = speech.epoch
+        XCTAssertTrue(speech.isSpeaking)
+        api.dropStream(error: HarnessError.transport("offline"))
+        await waitUntil("stream drop") { if case .reconnecting = conversation.connection { return true }; return false }
+        XCTAssertTrue(conversation.state.entries.isEmpty, "offline private history must be discarded")
+        XCTAssertFalse(conversation.state.loadedOnce)
+        XCTAssertEqual(treeChanges, 1, "access must be rechecked on disconnect")
+        XCTAssertGreaterThan(speech.epoch, epoch)
+        XCTAssertFalse(speech.isSpeaking)
+        XCTAssertTrue(speech.enabled, "a transport reset clears playback, not the opt-in")
+        speech.receive(page([entry(3, .assistant, "Late pre-disconnect answer")]), epoch: epoch)
+        complete(speech, id: 3)
+        XCTAssertEqual(output.texts.count, 1, "no output until a new authorized baseline")
+    }
+
     func testMarkdownPreparationKeepsProseNotCodeDestinationsOrPayloads() async {
         let markdown = """
         # A **short** answer

@@ -8,6 +8,8 @@ on:
       - 'scripts/smoke-harness-clis.sh'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
+      - 'scripts/sandbox-clis/**'
+      - 'scripts/smoke-camoufox.mjs'
       - 'scripts/install-go.sh'
       - 'scripts/smoke-go.sh'
       - 'scripts/smoke-python.sh'
@@ -30,6 +32,8 @@ on:
       - 'scripts/smoke-harness-clis.sh'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
+      - 'scripts/sandbox-clis/**'
+      - 'scripts/smoke-camoufox.mjs'
       - 'scripts/install-go.sh'
       - 'scripts/smoke-go.sh'
       - 'scripts/smoke-python.sh'
@@ -73,3 +77,9 @@ jobs:
           docker run --rm -i --network none --user "$user" --entrypoint /bin/sh \
             bundled-cli-smoke -s < scripts/smoke-python.sh
           node dist/cli/smoke-go-image.js bundled-cli-smoke "$user"
+          if [ '${{ matrix.image }}' = sandbox ]; then
+            docker run --rm -i --network none --user sandbox --entrypoint /usr/bin/env \
+              bundled-cli-smoke -i PATH=/usr/local/bin:/usr/bin:/bin \
+              CAMOUFOX_INSTALL_DIR=/opt/camoufox \
+              node --input-type=module < scripts/smoke-camoufox.mjs
+          fi

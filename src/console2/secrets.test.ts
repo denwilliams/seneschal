@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SecretAdmin } from "../config/managed-env.ts";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 import { logger } from "../util/log.ts";
 
 test("HTTP secret admin: names only, guarded writes, no diagnostic leaks and deferred confirmed restart", async (t) => {
   const logs: unknown[] = [];
   for (const level of ["info", "warn", "error", "debug"] as const) t.mock.method(logger, level, (...args: unknown[]) => logs.push(args));
-  const f = fixture();
+  const f = fixture({ operator: true });
   const privateDir = mkdtempSync(join(realpathSync(tmpdir()), "secret-api-"));
   const file = join(privateDir, "env.json");
   t.after(() => rmSync(privateDir, { recursive: true, force: true }));
@@ -21,7 +21,7 @@ test("HTTP secret admin: names only, guarded writes, no diagnostic leaks and def
   await f.server.start();
   t.after(() => f.server.stop());
   const url = `http://127.0.0.1:${(f.server.address() as { port: number }).port}/console2/api/v1/secrets`;
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const post = (body: unknown, extra: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
   const body = { operation: "save", name: "NEW_TOKEN", value: "submitted-secret-sentinel", overwrite: false };
   const noLeak = async (res: Response, status: number) => {

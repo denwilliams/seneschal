@@ -16,7 +16,7 @@ Everything the app reads comes from the existing console API under `/console2/ap
 | History | `GET /channels/:id/threads/:key?before=&limit=` | Newest page first, `nextBefore` is an entry id. Default page 100, maximum 300. Read from the durable store, so it survives relaunch. |
 | Live updates | `GET /events?channel=&thread=` (SSE) | `hello`, `tree`, `thread` (message start, text delta, message end, tool start and end, compaction, retry) and `resync`. |
 
-Server limits the client respects: at most 20 event clients, a 15 second keep-alive, and a 30 minute
+Server limits the client respects: at most 20 event clients, a 15 second keep-alive, and a 60 second
 stream lifetime after which the client reconnects. The app follows only the main conversation and the
 one open thread of the selected project.
 
@@ -81,7 +81,7 @@ only.
   `/tasks` marks such records `dismissable` when actions are on, and the app offers the button only then.
 - Not offered: starting a run, polling intake, and the stop and bump controls of task workflows.
 
-Who may act is whoever can reach the console, as for the web console. Access is the gate.
+Who may act must first pass the shared channel membership boundary, as for the web console, in addition to the existing action and approver restrictions. Passing Access alone is not private-channel authorization.
 
 A tool call card normally carries the tool's name and outcome only. The one exception is a settled,
 successful `spawn_thread` call: its card also carries `thread` (the new thread's key, checked against
@@ -109,7 +109,9 @@ Until the companion route below is turned on, no HTTP route accepts a message: t
 - Host allow-list (loopback, the bind host, the configured base URL host) and an Origin check.
 - Optional Cloudflare Access, verified by the harness on every request (`src/console/cloudflare-access.ts`).
 - The MCP endpoint has its own bearer token, unrelated to the app.
-- The stream redacts direct messages.
+- Shared APIs verify Slack privacy and human membership server-side for every channel, including listings, workflow metadata, writes, streams and artifact downloads. DMs are omitted. See [Private-channel access](private-channel-access.md) for scopes, identity mapping, migration, bounded 60-second evidence and outage behavior.
+- Private reads require verified Access identity and `companion.users` mapping even when sending is disabled. Full configuration/secret administration separately requires `webConsole.operatorEmails`; this never bypasses membership.
+- Native content/drafts are memory-only; denied/offline reads, revocation, sign-out and account changes clear retained sensitive models and subscriptions. Previously exported copies cannot be erased remotely.
 
 The app never renders secret values, allows plain HTTP only for local networking, and runs sandboxed
 with outbound network access only.
@@ -148,7 +150,7 @@ POST /console2/api/v1/channels/:id/threads/:key/messages
 
 What the harness does with an accepted message (`src/slack/app.ts`, `companionSend`):
 
-1. Maps the verified email to the configured Slack user and applies the channel's own `allowUsers`.
+1. Verifies privacy and the mapped human's Slack membership at the shared HTTP boundary, then maps the verified email to that Slack user and applies the channel's own `allowUsers`.
    Direct messages are refused.
 2. Resolves the target. `main` or the current front conversation posts at the channel root; an
    existing agent-created thread gets a reply in that thread. The app cannot create a thread.
@@ -175,6 +177,7 @@ Access token. The app checks the state, stores the token in the Keychain, and se
 
 Things to know:
 
+- Sign-in requires a server-verified Access identity, independently of `companion.enabled`, the send service or the Slack mapping. Read-only mapped members may read their private channels; unmapped viewers may read only verified public channels. The consent page and token handoff grant no new read, send or action authority.
 - The callback is a custom URL scheme, which iOS and macOS do not reserve for one app. The app only
   takes the token inside the sign-in sheet it opened and only with the state it made, so another
   app cannot push a session in. The remaining risk runs the other way: if someone opens the sign-in
@@ -185,7 +188,7 @@ Things to know:
 - The app holds the person's own Access session token for that application, with the same lifetime
   and the same reach as their browser session. It is in the Keychain, never in files or logs. When it
   expires or is revoked the app returns to the sign-in screen.
-- A harness that is not behind Access needs no sign-in and is read only.
+- A harness without server-verified Access identity can show only Slack-verified public channels under its existing deployment restrictions. It has no private-channel or HTTP administration bypass; see the migration guide above.
 
 ### Limits
 

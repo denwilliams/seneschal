@@ -195,7 +195,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(app.mainConversation)
     }
 
-    func testRelaunchRestoresProjectThreadAndDraftsWithoutSendingAnything() async {
+    func testRelaunchRestoresOnlyServerWithoutPrivateDraftsOrOpenViews() async {
         let api = StubAPI()
         let settings = InMemorySettings()
         let first = app(api, settings)
@@ -210,9 +210,10 @@ final class AppModelTests: XCTestCase {
         await second.restore()
         XCTAssertEqual(second.phase, .connected)
         XCTAssertEqual(second.selectedProjectId, "C1")
-        XCTAssertEqual(second.openThreadKey, "1700.1")
-        XCTAssertEqual(second.mainConversation?.composerText, "half a thought for main")
-        XCTAssertEqual(second.threadConversation?.composerText, "a reply for the thread")
+        XCTAssertNil(second.openThreadKey)
+        XCTAssertEqual(second.mainConversation?.composerText, "")
+        XCTAssertNil(second.threadConversation)
+        XCTAssertFalse(settings.values.keys.contains { $0.hasPrefix("draft.") })
         await settle()
         XCTAssertTrue(api.sendAttempts.isEmpty, "restoring must not start agent work")
     }

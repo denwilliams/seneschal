@@ -22,6 +22,9 @@ jobs:
           node-version: '24.22.0' # current LTS, same as the Dockerfiles
           cache: npm
       - run: npm ci
+      - name: Install and test the locked sandbox CLI ZIP mitigation (no lifecycle scripts)
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm test
+        working-directory: scripts/sandbox-clis
       - run: npm run typecheck
       # Same command as `npm test` (which sets a 2-minute limit per test, so a test that hangs fails by name instead of
       # waiting), with the file concurrency capped: the crash-recovery tests spawn and SIGKILL child processes, which time

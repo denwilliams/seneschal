@@ -118,16 +118,16 @@ function page(res: ServerResponse, status: number, title: string, body: string):
  * How the companion app gets the Access session the person already has in their browser. The app opens this page in the
  * system sign-in sheet; Cloudflare Access signs the person in first, as for any console page. The page then asks, and only
  * a click on it (a same-origin POST) hands this request's own Access token to the app's callback. Nothing is minted here:
- * the token is the one Access issued, with its lifetime and policy, and it is given only to a listed person.
+ * the token is the one Access issued, with its lifetime and policy. Verified read-only and public-only viewers may sign in;
+ * each resource still enforces visibility, and sending requires its separate opt-in permission.
  */
 export async function handleCompanionSession(req: IncomingMessage, res: ServerResponse, ctx: Pick<CompanionContext, "source" | "identity" | "originAllowed">, query: URLSearchParams): Promise<void> {
   if (req.method !== "GET" && req.method !== "POST") { res.writeHead(405, { allow: "GET, POST" }); return void res.end("Method not allowed"); }
-  const speaker = companionSpeaker(ctx.source, ctx.identity);
-  if (!("userId" in speaker)) return page(res, speaker.status, "The app cannot be signed in", `<p>${escapeHtml(speaker.reason)}</p>`);
+  if (!ctx.identity) return page(res, 401, "The app cannot be signed in", "<p>Sign in through Cloudflare Access to use the app.</p>");
   const state = query.get("state") ?? "";
   if (!STATE.test(state)) return page(res, 400, "The app cannot be signed in", "<p>This link is incomplete. Start again from the app.</p>");
   if (req.method === "GET") {
-    return page(res, 200, "Sign in the Seneschal app?", `<p>The Seneschal companion app on this device will be able to read this harness and send messages as <!--email_off--><strong>${escapeHtml(ctx.identity?.email ?? "you")}</strong><!--/email_off-->, until your Access session ends.</p>`
+    return page(res, 200, "Sign in the Seneschal app?", `<p>The Seneschal companion app on this device will use your existing harness access as <!--email_off--><strong>${escapeHtml(ctx.identity?.email ?? "you")}</strong><!--/email_off-->, until your Access session ends. Private channels still require verified Slack membership. Sending and actions require separate permission.</p>`
       + `<p>Only continue if you just asked the app to sign in.</p><form method="post"><button style="font: inherit; padding: 0.6rem 1.2rem">Continue</button></form>`);
   }
   // The click must come from this page: a form on another site, or a script, is refused.

@@ -21,7 +21,7 @@ env -i HOME="$home" PATH="$PATH" linear auth login --help >/dev/null
 # without uploading, so it needs neither credentials nor a network, and it proves Node, esbuild and the
 # platform packages all work in this image.
 command -v wrangler
-env -i HOME="$home" PATH="$PATH" WRANGLER_SEND_METRICS=false wrangler --version | grep -Fx '4.151.1'
+env -i HOME="$home" PATH="$PATH" WRANGLER_SEND_METRICS=false wrangler --version | grep -Fx '4.171.0'
 env -i HOME="$home" PATH="$PATH" WRANGLER_SEND_METRICS=false wrangler deploy --help >/dev/null
 env -i HOME="$home" PATH="$PATH" WRANGLER_SEND_METRICS=false wrangler rollback --help >/dev/null
 worker="$home/worker"

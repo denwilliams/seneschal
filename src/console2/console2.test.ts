@@ -326,7 +326,13 @@ test("state: the whole object with its revision, size, writer and change log", a
 
 test("state: a direct message shows revision, size and times, but no value and no key names", async () => {
   const f = fixture({ dm: true });
-  const { get } = await start(f);
+  const { get: httpGet } = await start(f);
+  const { buildState } = await import("./state.ts");
+  const get = async (path: string) => {
+    assert.equal((await httpGet(path)).status, 404, "DM HTTP reads disclose no metadata");
+    const body = await buildState(f.source, f.source.channels()[0]!);
+    return { text: JSON.stringify(body), json: () => body as any };
+  };
   try {
     const res = await get(`/console2/api/v1/channels/${f.channelId}/state`);
     const body = res.json();
@@ -395,7 +401,13 @@ test("tasks: job runs are listed with their phases, where they are, and why they
 
 test("tasks: a direct message shows job names, statuses and exit codes, but no output, reasons or inputs", async () => {
   const f = fixture({ dm: true });
-  const { get } = await start(f);
+  const { get: httpGet } = await start(f);
+  const { buildTasks } = await import("./tasks.ts");
+  const get = async (path: string) => {
+    assert.equal((await httpGet(path)).status, 404, "DM HTTP reads disclose no metadata");
+    const body = await buildTasks(f.source, f.source.channels()[0]!);
+    return { text: JSON.stringify(body), json: () => body as any };
+  };
   try {
     const res = await get(`/console2/api/v1/channels/${f.channelId}/tasks`);
     const { jobs } = res.json();
@@ -551,7 +563,13 @@ test("timeline: rows newest first with the graph's lanes, forks and merges, plus
 
 test("timeline: a direct message shows what happened but none of what was said", async () => {
   const f = fixture({ dm: true });
-  const { get } = await start(f);
+  const { get: httpGet } = await start(f);
+  const { buildTimeline } = await import("./timeline.ts");
+  const get = async (path: string) => {
+    assert.equal((await httpGet(path)).status, 404, "DM HTTP reads disclose no metadata");
+    const body = buildTimeline(f.source, f.source.channels()[0]!, new URLSearchParams());
+    return { text: JSON.stringify(body), json: () => body as any };
+  };
   try {
     const res = await get(`/console2/api/v1/channels/${f.channelId}/timeline`);
     const body = res.json();
@@ -770,7 +788,13 @@ test("workflows: without a factory config there is no merge rule; with none set,
 
 test("workflows: a direct message shows the structure of a run and none of what it was about", async () => {
   const f = fixture({ dm: true, factory: true });
-  const { get } = await start(f);
+  const { get: httpGet } = await start(f);
+  const { buildWorkflows, buildWorkflowRun } = await import("./workflows.ts");
+  const get = async (path: string) => {
+    assert.equal((await httpGet(path)).status, 404, "DM HTTP reads disclose no metadata");
+    const body = path.endsWith("/workflows") ? await buildWorkflows(f.source, f.source.channels()[0]!) : await buildWorkflowRun(f.source, f.source.channels()[0]!, path.split("/").at(-1)!);
+    return { text: JSON.stringify(body), json: () => body as any };
+  };
   try {
     const list = await get(`/console2/api/v1/channels/${f.channelId}/workflows`);
     const one = await get(`/console2/api/v1/channels/${f.channelId}/workflows/frun_wait`);
@@ -904,18 +928,17 @@ test("privacy: nothing a direct message said appears in any API response", async
     ];
     for (const path of paths) {
       const res = await get(path);
-      assert.equal(res.status, 200, path);
+      assert.equal(res.status, path.endsWith("/tree") ? 200 : 404, path);
       assert.ok(!res.text.includes(SECRET), `${path} leaked direct message content`);
     }
-    const transcript = (await get(`/console2/api/v1/channels/${f.channelId}/threads/1700000000.000100`)).json();
-    assert.equal(transcript.redacted, true);
-    assert.ok(transcript.entries.every((e: { redacted?: boolean }) => e.redacted === true));
-    const memory = (await get(`/console2/api/v1/channels/${f.channelId}/memory`)).json();
-    assert.equal(memory.files[0].redacted, true);
-    const tasks = (await get(`/console2/api/v1/channels/${f.channelId}/tasks`)).json();
-    assert.equal(tasks.schedules[0].title, "");
-    assert.equal(tasks.schedules[0].prompt, "");
-    assert.equal(tasks.schedules[0].lastError, "failed", "an error string can carry what was asked");
+    const { buildMemory } = await import("./memory.ts");
+    const memory = buildMemory(f.source, f.source.channels()[0]!);
+    assert.equal(memory.files[0]!.redacted, true);
+    const { buildTasks } = await import("./tasks.ts");
+    const tasks = await buildTasks(f.source, f.source.channels()[0]!);
+    assert.equal(tasks.schedules[0]!.title, "");
+    assert.equal(tasks.schedules[0]!.prompt, "");
+    assert.equal(tasks.schedules[0]!.lastError, "failed", "an error string can carry what was asked");
     assert.ok(tasks.active.every((t: { links?: unknown }) => t.links === undefined), "link labels come from what was asked");
     assert.ok(tasks.approvals.some((a: { kind: string; title: string }) => a.kind === "post" && a.title === "Post"), "a post's title can name its subject");
     assert.ok(tasks.scheduleRuns.every((r: { error?: string }) => r.error === undefined || r.error === "failed"));
@@ -933,8 +956,8 @@ test("non-DM channels show content, but never tool arguments or results", async 
     const tools = (await get(`/console2/api/v1/channels/${f.channelId}/tools`)).text;
     assert.ok(!tools.includes(SECRET), "env values never appear");
     const tasks = (await get(`/console2/api/v1/channels/${f.channelId}/tasks`)).json();
-    assert.equal(tasks.schedules[0].title, `Daily ${SECRET}`);
-    assert.equal(tasks.schedules[0].prompt, `daily ${SECRET}`);
+    assert.equal(tasks.schedules[0]!.title, `Daily ${SECRET}`);
+    assert.equal(tasks.schedules[0]!.prompt, `daily ${SECRET}`);
   } finally { await f.server.stop(); }
 });
 
@@ -1159,21 +1182,13 @@ test("events: hello, thread activity, resync, redaction, cleanup", async () => {
   } finally { await f.server.stop(); }
 });
 
-test("events: a direct message streams activity but never its words", async () => {
+test("events: a direct message is refused before attaching a stream", async () => {
   const f = fixture({ dm: true });
-  const { port } = await start(f);
+  const { get } = await start(f);
   try {
-    const client = readEvents(port, `?channel=${f.channelId}&thread=main`);
-    await client.until((all) => all.some((e) => e.type === "hello"));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await f.stream.emit([
-      { type: "message_start", message: { role: "assistant" } },
-      { type: "message_update", changes: [{ type: "text_delta", delta: SECRET }] },
-      { type: "tool_execution_start", toolName: "bash", toolCallId: "c9" },
-    ]);
-    await client.until((all) => all.some((e) => e.type === "thread" && e.event.kind === "tool_start"));
-    assert.ok(!JSON.stringify(client.events).includes(SECRET));
-    client.close();
+    const res = await get(`/console2/api/v1/events?channel=${f.channelId}&thread=main`);
+    assert.equal(res.status, 404);
+    assert.ok(!res.text.includes(SECRET));
   } finally { await f.server.stop(); }
 });
 
@@ -1256,9 +1271,19 @@ test("workflow progress API retains attribution and redacts DM commentary; SSE i
     const { get } = await start(f);
     try {
       const response = await get(`/console2/api/v1/channels/${f.channelId}/workflows/frun_wait`);
-      assert.equal(response.status, 200);
-      assert.equal(response.json().run.progress.entries[0].attempt, 2);
-      assert.equal(response.text.includes("Synthetic focused tests passed"), !dm);
+      if (dm) {
+        assert.equal(response.status, 404, "shared HTTP monitoring omits DMs entirely");
+        assert.deepEqual(response.json(), { error: "Not found" });
+        assert.equal((await get(`/console2/api/v1/events?channel=${f.channelId}`)).status, 404);
+        // In-process consumers still retain the existing defense-in-depth redaction.
+        const redacted = workflowRunView(run, true, undefined);
+        assert.equal(redacted.progress!.entries[0]!.attempt, 2);
+        assert.ok(!JSON.stringify(redacted).includes("Synthetic focused tests passed"));
+      } else {
+        assert.equal(response.status, 200);
+        assert.equal(response.json().run.progress.entries[0].attempt, 2);
+        assert.ok(response.text.includes("Synthetic focused tests passed"));
+      }
       assert.equal((await get("/console2/api/v1/channels/OTHER/workflows/frun_wait")).status, 404);
     } finally { await f.server.stop(); }
     const source = { ...f.source, runtime: (id: string) => id === f.channelId ? runtime : undefined };

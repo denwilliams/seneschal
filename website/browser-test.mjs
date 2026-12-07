@@ -39,7 +39,17 @@ try {
     assert.equal(new URL(page.url()).hash, '#automation');
     assert.ok(await page.locator('#automation').evaluate(el => { const rect = el.getBoundingClientRect(); return rect.top >= 0 && rect.top < innerHeight; }));
     assert.deepEqual(errors, []);
-    if (process.argv.includes('--screenshots') && name !== 'narrow') {
+    if (process.argv.includes('--screenshots') && process.argv.includes('--privacy-only') && name !== 'narrow') {
+      const folder = resolve(root, '../docs/screenshots/private-channel-access');
+      await mkdir(folder, { recursive: true });
+      for (const anchor of ['live-console', 'access']) {
+        await page.goto(base + `features.html#${anchor}`);
+        await page.locator(`#${anchor}`).scrollIntoViewIfNeeded();
+        const capture = name === 'desktop' ? page.locator(`#${anchor}`) : page;
+        await capture.screenshot({ path: resolve(folder, `${anchor}-${name}.png`) });
+      }
+    }
+    if (process.argv.includes('--screenshots') && !process.argv.includes('--privacy-only') && name !== 'narrow') {
       const folder = resolve(root, '../docs/screenshots/website');
       await mkdir(folder, { recursive: true });
       await page.screenshot({ path: resolve(folder, `features-${name}.png`) });

@@ -345,6 +345,11 @@ public final class ProjectAttention {
         public var label: String { dismissal ? (result == .done ? "Dismissed" : "Dismiss") : action.label }
     }
 
+    @ObservationIgnored private var invalidated = false
+    public func invalidate() {
+        invalidated = true; verificationWatch?.cancel(); verificationWatch = nil
+        cards = []; outcome = nil; error = nil; loadedOnce = false; again = false
+    }
     public func dismissOutcome() { outcome = nil }
 
     /// Carry out one action a person confirmed. It is sent once. Whatever comes back, the cards are read again, so
@@ -387,6 +392,7 @@ public final class ProjectAttention {
                 result.message = failure.userMessage
             }
         } catch { return }
+        guard !invalidated else { return }
         outcome = result
         await refresh()
         if action == .verifyApprover, result.result == .done { watchVerification(cardId: card.id) }
@@ -412,6 +418,7 @@ public final class ProjectAttention {
                 result.message = failure.userMessage
             }
         } catch { return }
+        guard !invalidated else { return }
         outcome = result
         await refresh()
     }
@@ -434,6 +441,7 @@ public final class ProjectAttention {
 
     /// Read again. Calls that arrive while one is running are folded into one more read afterwards.
     public func refresh() async {
+        guard !invalidated else { return }
         if loading { again = true; return }
         loading = true
         defer { loading = false }
@@ -452,6 +460,7 @@ public final class ProjectAttention {
             for run in workflows.runs.filter(\.needsPerson).prefix(Self.detailLimit) {
                 if let page = try? await api.workflowRun(channelId: channelId, runId: run.runId) { details[run.runId] = page.run }
             }
+            guard !invalidated else { return }
             cards = Attention.cards(work: work, workflows: workflows, details: details)
             error = nil
         } catch let failure as HarnessError { error = failure

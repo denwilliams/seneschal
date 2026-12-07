@@ -39,10 +39,10 @@ export function mergeChannelRecords(seen: ChannelRecord[], configuredKeys: strin
 }
 
 /** The `/api/status` body: every channel's state and work, plus global active work and recent terminal history. */
-export function statusSnapshot(source: StatusSource, historyLimit = 100): object {
-  const tasks = source.tasks.all().map(displayTask).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+export function statusSnapshot(source: StatusSource, historyLimit = 100, visible?: (id: string) => boolean): object {
+  const tasks = source.tasks.all().filter(task => !visible || visible(task.channelId)).map(displayTask).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const records = mergeChannelRecords(source.channels(), source.configuredChannels());
-  const channels = [...records.values()].map((channel) => {
+  const channels = [...records.values()].filter(channel => !visible || visible(channel.id)).map((channel) => {
     const history = tasks.filter((task) => task.channelId === channel.id || (channel.name !== undefined && task.channelName === channel.name));
     const active = history.filter((task) => !isTerminal(task.status));
     return { ...channel, state: active.some((task) => task.status === "blocked") ? "blocked" : active.some((task) => task.status === "waiting") ? "waiting" : active.length ? "active" : "idle", active, history: history.slice(0, historyLimit) };

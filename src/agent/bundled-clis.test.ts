@@ -156,7 +156,7 @@ test("CLI smoke clears inherited credentials, uses disposable HOME and refuses r
       '[ -z "${CLOUDFLARE_API_TOKEN:-}" ]', '[ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]', '[ "$HOME" != /should-not-be-used ]',
       '[ "${WRANGLER_SEND_METRICS:-}" = false ]',
       'case "$1" in',
-      "  --version) printf '4.151.1\\n' ;;",
+      "  --version) printf '4.171.0\\n' ;;",
       '  deploy) case " $* " in *" --dry-run "*) while [ "$1" != --outdir ]; do shift; done; mkdir -p "$2"; printf "// bundled\\n" > "$2/index.js" ;; *" --help "*) : ;; *) exit 9 ;; esac ;;',
       "  *) : ;;",
       "esac", "",

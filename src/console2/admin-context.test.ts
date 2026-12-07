@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 
 test("HTTP context inspection and typed patches retain guarded save/reload and stale-revision behavior", async () => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const configPath = join(f.source.dataDir, "harness.yaml");
   const original = "# Synthetic fixture\nchannels: {general: {}}\n";
   writeFileSync(configPath, original);
@@ -14,7 +14,7 @@ test("HTTP context inspection and typed patches retain guarded save/reload and s
   try {
     const port = (f.server.address() as { port: number }).port;
     const url = `http://127.0.0.1:${port}/console2/api/v1/config`;
-    const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+    const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
     const post = (body: unknown, extra = {}) => fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
     const loaded = await (await fetch(url, { headers })).json() as { revision: string };
     const inspect = await post({ operation: "inspect", text: original });

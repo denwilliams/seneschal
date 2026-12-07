@@ -88,7 +88,9 @@ private struct WorkflowRow: View {
             if let issue = run.issue, issue > 0 {
                 Text("\(run.repo) #\(issue)" + (run.pr.map { " · PR #\($0.number)" } ?? "")).font(.caption).foregroundStyle(.secondary)
             }
-            Text(run.runId).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            // Selectable text inside a plain macOS button intercepts row clicks.
+            // The detail view keeps the run ID selectable after opening it.
+            Text(run.runId).font(.caption2.monospaced()).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))

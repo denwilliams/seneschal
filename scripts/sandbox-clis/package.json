@@ -1,0 +1,18 @@
+{
+  "name": "harness-sandbox-clis",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sandbox-only CLIs, locked for reproducible and auditable image builds.",
+  "scripts": {
+    "test": "node --test security.test.mjs"
+  },
+  "dependencies": {
+    "agentmail-cli": "1.10.0",
+    "camoufox-cli": "0.7.6"
+  },
+  "overrides": {
+    "camoufox-js": {
+      "adm-zip": "0.6.1"
+    }
+  }
+}
