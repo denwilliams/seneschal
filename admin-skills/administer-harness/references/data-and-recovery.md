@@ -53,17 +53,37 @@ but only after it is re-established under the rules that apply *now*:
 Interrupted tool calls are reported to the model as interrupted and **never repeated
 automatically**. Interrupted scheduled runs and dreams are dropped (they run again on schedule).
 
-If any check fails the **whole channel is held paused**: nobody can use it, because resuming
-any one conversation would start all of them. A message there answers that the channel is
-paused. The person fixes the cause and types:
+A revoked or unavailable model parks only the affected conversation. Its
+pending requests (including queued follow-ups) and compactions share a single
+hold, even when others in the channel can continue. A speaker, tool, routing or
+unrecognized checkpoint failure at initial recovery can still pause the channel.
 
-- `!recovery` — what is held and why;
-- `!recovery retry` — run the checks again;
-- `!recovery discard` — give up on everything interrupted in that channel (irreversible for
-  that work; back up first if it matters).
+- `!recovery` — list holds, threads, pending request counts and reasons. A
+  conversation model and a pinned generation, compaction or provider poll are
+  reported separately.
+- `!recovery retry <hold>` — re-run checks for that hold. First restore the
+  original model if needed; access alone does not release a recorded model hold.
+  If a checkpoint only recorded a routed alias, the original provider cannot
+  be verified, so abandon that hold rather than re-routing it.
+- `!recovery discard <hold>` — abandon pending work in that one conversation,
+  retaining its history. This does not undo an external effect already started.
+  An allowed original provider may be asked to cancel its own pending response.
+  `all` selects all listed holds, not unrelated live work.
 
-Typical causes: the speaker was removed from `allowUsers`; a connector or tool the turn needed
-no longer exists; a model was removed from the allowlist.
+To change defaults, leave the old model on the allowlist. Idle ordinary threads
+follow the new default on the next turn unless intentionally pinned to an allowed
+model; invalid idle pins fall back. Drain active turns, compactions, and role
+stages before removing the old model. Do not start new work pinned to it while
+waiting. If interrupted work is parked, temporarily restore the model without
+changing the new default, then explicitly retry or discard the affected hold.
+Scheduled, dream and subagent runs still follow their existing abandonment rules.
+
+On Pi Durable 1.8, the host reservation guard is an install-time patch. Use `npm
+ci` with scripts enabled (or `npm run postinstall` after a scriptless install).
+Holds are enforced at conversation granularity, not individual submissions.
+Scheduler bookkeeping can settle completed tasks, but held task phases cannot run;
+explicit discard admits abort handlers only. Existing jobs and factory workflows
+keep their separate durable execution and approval checks.
 
 If a channel's store ever fails at the storage level it retires itself and the next message
 opens a fresh one over the same directory (and runs these checks again).

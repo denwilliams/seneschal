@@ -8,7 +8,7 @@ import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   Harness, createRegistry, defineDoc, defineDocFamily, defineExtension, section,
   type CompactionHooks, type InputEntry, type Conversation, type ConversationId, type HarnessInspection,
-  type AnyTask, type Cursor, type TaskId, type ModelRef, type Submission, type ToolRegistration, type UserInput,
+  type AnyTask, type Cursor, type TaskInspection, type TaskId, type ModelRef, type Submission, type ToolRegistration, type UserInput,
 } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -16,7 +16,7 @@ import { watchEvents, type AgentEventStream } from "./events.ts";
 import { digest } from "./identity.ts";
 import { parsePointer, readPath, stateBytes, type StateJson, type StateObject, type StateOp, type StateRead } from "./state.ts";
 import { AppStateDoc, applyStateUpdate, type StateChange, type StateWriter } from "./state-doc.ts";
-import { modelPolicy } from "./model-policy.ts";
+import { modelPolicy, ModelUnavailableError } from "./model-policy.ts";
 import { compactionSettings, DEFAULT_BACKGROUND_FRACTION, validateBackgroundFraction } from "./compaction-policy.ts";
 import { CompactionAudienceDoc, CompactionAttemptDoc, CompactionNoticeFamily, type CompactionNotice, type CompactionNoticeState } from "./compaction-notices.ts";
 import { emptyDecision, emptyRun, isJobTaskKind, JobDecisionFamily, JobRunFamily, type JobRunData, type JobStarter } from "../../jobs/docs.ts";
@@ -49,6 +49,18 @@ export type BlockedRecovery = {
   threadKey: string;
   reason: string;
   since: number;
+  /** Undefined on old records; a model hold can be isolated without admitting any of its tasks. */
+  isolated?: boolean;
+  kind?: "conversation-model" | "checkpoint-model";
+  requestIds?: string[];
+};
+
+export const recoveryTarget = (item: BlockedRecovery): string => `hold-${digest(`${item.conversationId}:${item.threadKey}`).slice(0, 12)}`;
+
+type TaskAdmission = {
+  open: boolean;
+  held: Set<ConversationId>;
+  aborting: Set<ConversationId>;
 };
 
 const HostDoc = defineDoc<{
@@ -117,6 +129,8 @@ export interface ChannelStoreOptions {
   /** An operator's channel-wide override carried over from before this store existed; applied once. */
   initialModelOverride?: ModelRef;
   allowedModels: readonly string[];
+  /** Production runtime opens fail closed until the host has revalidated interrupted work. */
+  requireRecovery?: boolean;
   /** Default system prompt (a thread may override it with its own profile). */
   instructions?: string;
   /** Extra prompt sections, rendered before each request (late context, skills...). */
@@ -159,9 +173,9 @@ export interface ThreadProfile {
 /** Raised by every operation that could start work while a recovered conversation is unresolved. */
 export class RecoveryBlockedError extends Error {
   readonly blocked: readonly BlockedRecovery[];
-  constructor(blocked: readonly BlockedRecovery[]) {
+  constructor(blocked: readonly BlockedRecovery[], channelPaused = true) {
     super(
-      `This channel is paused: ${blocked.length} interrupted request(s) could not be safely resumed ` +
+      `${channelPaused ? "This channel is paused" : "This conversation is held"}: ${blocked.length} recovery hold(s) ` +
         `(${blocked.map((item) => item.reason).join("; ")}). An operator can inspect them with !recovery.`,
     );
     this.name = "RecoveryBlockedError";
@@ -211,13 +225,17 @@ export class DurableChannelStore {
   private readonly profiles = new Map<string, ThreadProfile>();
   private titleWork?: Promise<void>;
   private closing = false;
+  private recoverySerial: Promise<unknown> = Promise.resolve();
+  private activated = false;
+  private readonly admission: TaskAdmission;
 
   private constructor(
     harness: Harness, storage: Awaited<ReturnType<typeof SqliteStorage.open>>, owner: DatabaseSync, opts: ChannelStoreOptions, tools: readonly ToolRegistration[],
     extension: ReturnType<typeof defineExtension>, policy: ReturnType<typeof modelPolicy>, mainId: ConversationId,
-    database: { close(): Promise<void> },
+    database: { close(): Promise<void> }, admission: TaskAdmission,
   ) {
     this.database = database;
+    this.admission = admission;
     this.harness = harness;
     this.storage = storage;
     this.owner = owner;
@@ -295,12 +313,25 @@ export class DurableChannelStore {
         policy.check(opts.model);
         newWorkspaceId = initializeWorkspaceId(workspace);
       }
-      harness = await Harness.open(storage, {
-        models: policy.models, registry,
+      const admission: TaskAdmission = { open: !opts.requireRecovery, held: new Set(), aborting: new Set() };
+      // Installed by the version-pinned dependency patch. The guard is evaluated by the scheduler before
+      // it reserves any task, including tools, sleeping deferred polls, compactions and abort handlers.
+      const taskAdmission = (task: TaskInspection["record"]) => {
+        const id = task.conversationId;
+        const background = isBackgroundTaskKind(task.kind);
+        if (!background && admission.aborting.has(id)) return task.abortRequested === true;
+        return admission.open && (background || !admission.held.has(id));
+      };
+      const harnessOptions = {
+        models: policy.models, registry, taskAdmission,
         settings: () => ({ extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time",
           compaction: compactionSettings(opts.models, opts.allowedModels, fraction) }),
         // No NodeExecutionEnv: file/shell access is supplied only by host-bound tools.
-      }, context);
+      } satisfies Parameters<typeof Harness.open>[1] & { taskAdmission: typeof taskAdmission };
+      harness = await Harness.open(storage, harnessOptions, context);
+      if (!(harness as Harness & { taskAdmissionEnabled?: boolean }).taskAdmissionEnabled) {
+        throw new Error("Pi Durable task admission patch missing; run npm ci with scripts enabled");
+      }
       const boundOpts = {
         ...opts, model: { ...opts.model }, allowedModels: [...opts.allowedModels], storageDir: actualStore, workspace,
       };
@@ -338,13 +369,25 @@ export class DurableChannelStore {
       });
       // Always rebind the CURRENT loadout and cwd to the trunk; never inherit a stored allowlist.
       // Without an operator override the channel default follows configuration, so editing the config applies.
-      const overridden = (await harness.snapshot(HostDoc, context))?.modelOverride === true;
+      const host = await harness.snapshot(HostDoc, context);
+      let overridden = host?.modelOverride === true;
+      if (overridden) {
+        const persisted = (await main.agent(context)).model;
+        try { policy.check(persisted ?? opts.model); }
+        catch (error) {
+          if (!(error instanceof ModelUnavailableError)) throw error;
+          overridden = false;
+          await harness.commit(async (tx) => { (await tx.doc(HostDoc)).modelOverride = false; }, context);
+        }
+      }
+      for (const hold of host?.blocked ?? []) admission.held.add(hold.conversationId);
+      if (host?.blocked.some((hold) => !hold.isolated)) admission.open = false;
       await main.configure({
         extensions: [extension], tools, cwd: workspaceRef, ...(overridden ? {} : { model: { ...opts.model } }),
         ...(opts.instructions ? { instructions: opts.instructions } : {}),
         ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       }, context);
-      const store = new DurableChannelStore(harness, storage, owner, boundOpts, tools, extension, policy, main.id, database);
+      const store = new DurableChannelStore(harness, storage, owner, boundOpts, tools, extension, policy, main.id, database, admission);
       // No resume here. Opening must never cause tool work: the recovery gate decides.
       return store;
     } catch (error) {
@@ -391,11 +434,12 @@ export class DurableChannelStore {
       const main = await this.main();
       const tail = (await main.entries({}, 1, undefined, context)).items[0];
       if (!tail) throw new Error("Channel main has no entries to fork");
-      this.checkModel((await main.agent(context)).model ?? this.opts.model);
+      const model = (await main.agent(context)).model ?? this.opts.model;
+      this.checkModel(model);
       return main.fork(tail.id, {
         ownership: { kind: "ownerless" },
         agent: {
-          extensions: [this.extension], tools: this.toolsFor(threadKey), cwd: this.agentCwd,
+          model, extensions: [this.extension], tools: this.toolsFor(threadKey), cwd: this.agentCwd,
           ...this.instructionsFor(threadKey),
           ...(this.opts.thinkingLevel ? { thinkingLevel: this.opts.thinkingLevel } : {}),
         },
@@ -696,27 +740,32 @@ export class DurableChannelStore {
    */
   private async rebind(conversation: Conversation, threadKey?: string): Promise<void> {
     const agent = await conversation.agent(context);
-    // A thread follows the channel default until it switches itself (pinned).
-    let pinned = threadKey ? (await this.harness.snapshot(ThreadFamily, threadKey, context))?.pinnedModel === true : true;
-    if (pinned && threadKey && agent.model) {
-      // The allowlist can narrow after a thread pinned itself to a model: fall back to the channel default (and say
-      // so) rather than leaving the thread refused on every message.
-      try { this.checkModel(agent.model); } catch {
-        logger.warn(`thread ${threadKey} was pinned to ${agent.model.provider}/${agent.model.modelId}, which is no longer allowed; following the channel default`);
-        await this.harness.commit(async (tx) => {
-          const thread = await tx.doc(ThreadFamily, threadKey, {
-            conversationId: conversation.id, forkedFromEntry: 0, createdAt: 0, lastActivityAt: 0, resetCount: 0, pinnedModel: false, admittedRequests: 0,
-          });
-          thread.pinnedModel = false;
-        }, context);
-        pinned = false;
+    // A thread's choice applies to new turns only. Never rewrite the model of an
+    // interrupted generation (even an unpinned prepare/tools phase), or a role's model.
+    if (threadKey && !isSubagentRunKey(threadKey) && !(await this.harness.inspect(context)).tasks.some(({ record }) => record.conversationId === conversation.id && !isBackgroundTaskKind(record.kind))) {
+      let pinned = (await this.harness.snapshot(ThreadFamily, threadKey, context))?.pinnedModel === true;
+      if (pinned) {
+        try {
+          if (!agent.model) throw new ModelUnavailableError("Missing model");
+          this.checkModel(agent.model);
+        } catch (error) {
+          if (!(error instanceof ModelUnavailableError)) throw error;
+          logger.warn(`thread ${threadKey} has an unavailable model pin; following the channel default`);
+          await this.harness.commit(async (tx) => {
+            const thread = await tx.doc(ThreadFamily, threadKey, {
+              conversationId: conversation.id, forkedFromEntry: 0, createdAt: 0, lastActivityAt: 0, resetCount: 0, pinnedModel: false, admittedRequests: 0,
+            });
+            thread.pinnedModel = false;
+          }, context);
+          pinned = false;
+        }
       }
-    }
-    if (!pinned) {
-      const wanted = (await (await this.main()).agent(context)).model;
-      if (wanted && (agent.model?.provider !== wanted.provider || agent.model?.modelId !== wanted.modelId)) {
-        this.checkModel(wanted);
-        await conversation.configure({ model: wanted }, context);
+      if (!pinned) {
+        const wanted = (await (await this.main()).agent(context)).model;
+        if (wanted && (agent.model?.provider !== wanted.provider || agent.model?.modelId !== wanted.modelId)) {
+          this.checkModel(wanted);
+          await conversation.configure({ model: wanted }, context);
+        }
       }
     }
     const desired = this.toolsFor(threadKey);
@@ -757,36 +806,73 @@ export class DurableChannelStore {
     this.profiles.delete(threadKey);
   }
 
-  /**
-   * Scheduler activation is explicit. Any progress call starts ALL ready work in the store,
-   * so every conversation with live work, and every pinned checkpoint, is validated first.
-   */
+  /** Serialize the operator's retry/discard decisions and startup recovery. */
+  withRecovery<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.recoverySerial.then(fn);
+    this.recoverySerial = result.catch(() => undefined);
+    return result;
+  }
+
+  get recoveryActivated(): boolean { return this.activated; }
+
   async resume(): Promise<void> {
-    await this.checkLive();
+    await this.checkLive(undefined, true);
+    this.admission.open = true;
+    this.activated = true;
     this.harness.resume();
   }
 
-  /** Public form of the pre-progress check: models of every live conversation, pinned checkpoints, blocked items. */
-  async assertRunnable(): Promise<void> {
-    await this.checkLive();
+  async assertRunnable(): Promise<void> { await this.checkLive(); }
+
+  /** Refuse a held thread before an interactive session can rebind its tools or resolve its old model. */
+  async assertThreadAvailable(threadKey: string): Promise<void> {
+    const id = await this.threadId(threadKey);
+    if (id !== undefined && this.admission.held.has(id)) await this.checkBlocked(id);
   }
 
-  private async checkLive(extra?: Conversation): Promise<void> {
-    // Any progress call starts ALL ready work in the store, so nothing may proceed while a recovered
-    // conversation is unresolved, however unrelated the caller's own thread is.
-    const blocked = await this.blocked();
-    if (blocked.length > 0) throw new RecoveryBlockedError(blocked);
+  private async checkBlocked(id?: ConversationId, starting = false): Promise<void> {
+    const holds = await this.blocked();
+    const channel = holds.filter((item) => !item.isolated);
+    if (channel.length) throw new RecoveryBlockedError(channel);
+    const own = id === undefined ? [] : holds.filter((item) => item.conversationId === id);
+    if (own.length) throw new RecoveryBlockedError(own, false);
+    if (!starting && !this.admission.open) throw new Error("This channel is paused until recovery has been checked (!recovery).");
+  }
+
+  private async checkLive(extra?: Conversation, starting = false): Promise<void> {
+    await this.checkBlocked(extra?.id, starting);
     const inspection = await this.harness.inspect(context);
-    const ids = new Set<ConversationId>(inspection.tasks.filter((task) => !isBackgroundTaskKind(task.record.kind)).map((task) => task.record.conversationId));
+    const tasks = inspection.tasks.filter((task) => !this.admission.held.has(task.record.conversationId) || isBackgroundTaskKind(task.record.kind));
+    const ids = new Set<ConversationId>(tasks.filter((task) => !isBackgroundTaskKind(task.record.kind)).map((task) => task.record.conversationId));
     if (extra) ids.add(extra.id);
-    for (const id of ids) {
-      const conversation = id === extra?.id ? extra : await this.harness.conversation(id, context);
-      const agent = await conversation?.agent(context);
-      if (!agent?.model) throw new Error("Recovered conversation has no model");
-      this.checkModel(agent.model);
+    for (const id of ids) await this.checkConversationModel(id, extra);
+    for (const task of tasks) this.policy.checkCheckpoint(task);
+  }
+
+  private async checkConversationModel(id: ConversationId, extra?: Conversation, recovering = false): Promise<void> {
+    const conversation = id === extra?.id ? extra : await this.harness.conversation(id, context);
+    const agent = await conversation?.agent(context);
+    if (!agent?.model) throw new ModelUnavailableError("Recovered conversation has no model");
+    this.policy.check(agent.model, recovering);
+  }
+
+  /** Report model access separately from unknown/malformed checkpoint formats, which still fail closed. */
+  async recoveryModelProblem(id: ConversationId, tasks: readonly TaskInspection[]): Promise<Pick<BlockedRecovery, "reason" | "kind"> | undefined> {
+    let pinned: string | undefined;
+    for (const task of tasks) {
+      if (task.record.conversationId !== id) continue;
+      try { this.policy.checkCheckpoint(task, true); }
+      catch (error) {
+        if (!(error instanceof ModelUnavailableError)) throw error;
+        pinned ??= `${task.record.kind}: ${error.message}`;
+      }
     }
-    // setModel changes the conversation, not generation/poll/compaction checkpoints.
-    for (const task of inspection.tasks) this.policy.checkCheckpoint(task);
+    if (pinned) return { kind: "checkpoint-model", reason: `Pinned checkpoint (${pinned})` };
+    try { await this.checkConversationModel(id, undefined, true); }
+    catch (error) {
+      if (!(error instanceof ModelUnavailableError)) throw error;
+      return { kind: "conversation-model", reason: `Interrupted conversation model: ${error.message}` };
+    }
   }
 
   async submit(threadKey: string, input: {
@@ -875,6 +961,7 @@ export class DurableChannelStore {
   async setModel(threadKey: string, model: ModelRef): Promise<void> {
     this.checkModel(model);
     const conversation = await this.conversation(threadKey);
+    if (this.admission.held.has(conversation.id)) await this.checkBlocked(conversation.id);
     await conversation.commit(async (tx) => {
       const thread = await tx.doc(ThreadFamily, threadKey, {
         conversationId: conversation.id, forkedFromEntry: 0, createdAt: 0, lastActivityAt: 0, resetCount: 0, pinnedModel: false, admittedRequests: 0,
@@ -910,6 +997,7 @@ export class DurableChannelStore {
   async unpinThread(threadKey: string): Promise<void> {
     const existing = await this.threadId(threadKey);
     if (!existing) return;
+    if (this.admission.held.has(existing)) await this.checkBlocked(existing);
     const conversation = await this.harness.conversation(existing, context);
     await conversation?.commit(async (tx) => {
       const thread = await tx.doc(ThreadFamily, threadKey, {
@@ -931,7 +1019,9 @@ export class DurableChannelStore {
   async resetThread(threadKey: string): Promise<boolean> {
     // A thread whose first fork is still being created does exist: wait for it rather than reporting "nothing to reset".
     await this.forking.get(threadKey)?.catch(() => undefined);
-    if (!(await this.hasThread(threadKey))) return false;
+    const existing = await this.threadId(threadKey);
+    if (!existing) return false;
+    if (this.admission.held.has(existing)) await this.checkBlocked(existing);
     await this.forkThread(threadKey, true);
     return true;
   }
@@ -1926,6 +2016,7 @@ export class DurableChannelStore {
 
   /** Wait for an admitted request to settle (e.g. one resumed after a restart) and return its answer text. */
   async awaitRequest(conversationId: ConversationId, requestId: string): Promise<{ text: string } | { failed: string }> {
+    await this.checkBlocked(conversationId);
     await this.checkLive();
     const receipt = await this.harness.snapshot(RequestDoc, conversationId, requestId, context);
     if (receipt?.steeringIds?.length) {
@@ -1965,32 +2056,45 @@ export class DurableChannelStore {
   }
 
   /** Record what the recovery gate refused to resume. Replaces the list; empty clears it. */
-  async setBlocked(items: readonly BlockedRecovery[]): Promise<void> {
+  async setBlocked(items: readonly BlockedRecovery[], abandoning: readonly ConversationId[] = []): Promise<void> {
+    if (items.some((item) => !item.isolated)) this.admission.open = false;
     await this.harness.commit(async (tx) => { (await tx.doc(HostDoc)).blocked = items.map((item) => ({ ...item })); }, context);
+    this.admission.held = new Set([...items.map((item) => item.conversationId), ...abandoning]);
   }
 
   async blocked(): Promise<BlockedRecovery[]> {
     return [...((await this.harness.snapshot(HostDoc, context))?.blocked ?? [])];
   }
 
-  /**
-   * Abort the in-flight work of these conversations. Aborting asks for progress, so this is only for use
-   * once every other live conversation has been validated (the recovery gate guarantees that).
-   */
+  /** Permit only abort handlers in these scopes. Never start an unvalidated run to discard its work. */
   async abortConversations(ids: readonly ConversationId[]): Promise<void> {
-    for (const id of ids) await (await this.harness.conversation(id, context))?.abort(context);
+    for (const id of ids) {
+      this.admission.aborting.add(id);
+      try {
+        const conversation = await this.harness.conversation(id, context);
+        // The trunk also owns jobs/workflows. Do not cancel those with its conversation work.
+        await conversation?.abort(context, { background: id !== this.mainId });
+        if (id === this.mainId) {
+          for (const { record } of (await this.harness.inspect(context)).tasks) {
+            if (record.conversationId !== id || isBackgroundTaskKind(record.kind)) continue;
+            await this.harness.abortTask(record.id, context);
+            await this.harness.waitForTask(record.id, context);
+          }
+        }
+      } finally { this.admission.aborting.delete(id); }
+    }
   }
 
-  /**
-   * Operator decision: give up on everything interrupted in this channel and clear the block. All or
-   * nothing, because aborting one conversation would start the scheduler for the others.
-   */
-  async discardInterrupted(): Promise<number> {
-    const ids = (await this.liveRoutes()).map((entry) => entry.conversationId);
-    // The block stays until every abort has landed, so nothing new can be admitted in the meantime.
-    await this.abortConversations(ids);
-    await this.setBlocked([]);
-    return ids.length;
+  /** Abandon the selected recovery hold(s), never other live work or conversation history. */
+  async discardInterrupted(target = "all"): Promise<number> {
+    return this.withRecovery(async () => {
+      const holds = await this.blocked();
+      const selected = holds.filter((item) => target === "all" || recoveryTarget(item) === target);
+      if (!selected.length) return 0;
+      await this.abortConversations(selected.map((item) => item.conversationId));
+      await this.setBlocked(holds.filter((item) => !selected.includes(item)));
+      return selected.length;
+    });
   }
 
   /** Conversations with live work, with the Slack thread each belongs to (for the recovery gate). */
@@ -2009,6 +2113,8 @@ export class DurableChannelStore {
 
   async waitForIdle(): Promise<void> {
     await this.checkLive();
+    const holds = await this.blocked();
+    if (holds.length) throw new RecoveryBlockedError(holds, false);
     await this.harness.waitForIdle(context);
   }
 

@@ -8,6 +8,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "postinstall": "node scripts/patch-durable-admission.mjs",
     "build": "tsc -p tsconfig.json",
     "postbuild": "node --experimental-strip-types src/cli/build-console2.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

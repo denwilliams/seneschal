@@ -9,7 +9,9 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { modelPolicy } from "./model-policy.ts";
-import { DurableChannelStore } from "./channel-store.ts";
+import { DurableChannelStore, recoveryTarget } from "./channel-store.ts";
+import { recoverChannel } from "../recovery.ts";
+import type { ChannelRuntime } from "../channel-runtime.ts";
 import { Harness, configure, createRegistry } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 
@@ -250,6 +252,33 @@ test("Durable automatic retry reroutes afresh and blocks a forbidden fallback", 
   await assert.rejects(runtime.wait(await runtime.submit("thread", input)), /unanswered/);
   assert.equal(f.backing.state.callCount, 1);
   assert.equal(f.reasons.length, 2, "the retry resolved a new target rather than reusing the prior authorization");
+});
+
+test("restart recovery does not reroute an interrupted alias even when the replacement is allowed", async (t) => {
+  const f = await fixture(t); f.route("allowed");
+  let began!: () => void;
+  const started = new Promise<void>((resolve) => { began = resolve; });
+  f.backing.setResponses([async (_context, options) => {
+    began();
+    await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+    return fauxAssistantMessage("interrupted", { stopReason: "aborted" });
+  }]);
+  let store = await f.open();
+  await store.submit("thread", input);
+  await started;
+  await f.close(store);
+  f.route("forbidden"); // The second fixture model now has explicit access too.
+  store = await f.open([...f.allowed, "backing/forbidden"]);
+  const runtime = { store, channel: { ref: { id: "C1" } }, disposers: [] } as unknown as ChannelRuntime;
+  const deps = { isEphemeral: () => false, speakerAllowed: () => true, bind: async () => ({ dispose: async () => {} }) };
+  const outcome = await recoverChannel(runtime, deps);
+  assert.equal(outcome.resumed, true);
+  assert.match(outcome.blocked[0]!.reason, /Original provider cannot be verified/);
+  assert.equal((await recoverChannel(runtime, deps, recoveryTarget(outcome.blocked[0]!))).blocked.length, 1);
+  assert.equal(f.backing.state.callCount, 1);
+  f.backing.setResponses([fauxAssistantMessage("fresh work can route")]);
+  assert.equal((await store.wait(await store.submit("another", input))).text, "fresh work can route");
+  assert.equal(f.backing.state.callCount, 2);
 });
 
 test("allowed physical deferred fetch/cancel work; virtual or forbidden handles never reach providers", async (t) => {

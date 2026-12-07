@@ -212,7 +212,7 @@ test("the recovery gate runs once, before the first session can touch a freshly 
 
 test("a failing gate closes the store and fails the open; the next attempt gates again", async (t) => {
   let attempts = 0;
-  const f = await fixture(t, {}, { gate: async () => { if (++attempts === 1) throw new Error("recovery exploded"); } });
+  const f = await fixture(t, {}, { gate: async ({ store }) => { if (++attempts === 1) throw new Error("recovery exploded"); await store.resume(); } });
   await assert.rejects(f.open("100.1"), /recovery exploded/);
   assert.equal(f.runtimes.peek("C1"), undefined, "no half-recovered store is left open");
   f.faux.setResponses([fauxAssistantMessage("fine now")]);
@@ -246,7 +246,7 @@ async function brokenStoreFixture(t: TestContext, overrides: Record<string, unkn
   const calls = { released: 0, cleared: 0 };
   const store = {
     registeredToolNames: () => names, setThreadProfile() {}, clearThreadProfile() { calls.cleared++; },
-    admittedRequests: async () => 0, conversationIdFor: async () => 7, liveRequests: async () => [],
+    admittedRequests: async () => 0, assertThreadAvailable: async () => {}, conversationIdFor: async () => 7, liveRequests: async () => [],
     model: async () => ({ provider: "fixture", modelId: "model" }), ...overrides,
   };
   const runtimes = {

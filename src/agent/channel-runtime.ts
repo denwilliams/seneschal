@@ -235,6 +235,7 @@ export class ChannelRuntimes {
       model: { provider: model.provider, modelId: model.id },
       ...(seeded ? { initialModelOverride: seeded } : {}),
       allowedModels: allowedModelRefs(channel, this.opts.modelRuntime),
+      requireRecovery: !!this.opts.gate,
       instructions: template.instructions,
       sections: template.sections,
       tools: adaptPiTools(template.tools, bindings),

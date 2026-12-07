@@ -2645,7 +2645,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         pool: this.pool,
         runtimes: this.runtimes,
         withRuntime: (fn) => withChannelRuntime(this.baseSessionOptions(channel, this.config), fn),
-        recover: () => withChannelRuntime(this.baseSessionOptions(channel, this.config), (runtime) => this.recoverInterruptedWork(runtime)),
+        recover: (target) => withChannelRuntime(this.baseSessionOptions(channel, this.config), (runtime) => this.recoverInterruptedWork(runtime, target)),
         harnessName: this.config.name,
         botUserId: this.botUserId,
         dataDir: this.opts.dataDir,
@@ -3874,9 +3874,9 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
   /**
    * Re-establish work a restart interrupted, under the CURRENT rules, before the channel's store is used.
-   * Anything that cannot be safely resumed leaves the channel paused and is reported (see `!recovery`).
+   * Model holds affect only their conversation; other initial validation failures can still pause the channel.
    */
-  private async recoverInterruptedWork(runtime: ChannelRuntime): Promise<RecoveryOutcome> {
+  private async recoverInterruptedWork(runtime: ChannelRuntime, retry?: string): Promise<RecoveryOutcome> {
     const { channel } = runtime;
     const base = this.baseSessionOptions(channel, this.config);
     // Finalize routing before the scheduler can emit another token. An uncertain root blocks opening,
@@ -3897,7 +3897,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
         this.threadDestinations.set(`${channel.ref.id}:${threadKey}`, threadTs);
         return bindRecoveredThread(runtime, { ...base, threadKey, threadTs, initialUserId: userId }, conversationId);
       },
-    });
+    }, retry);
     // A subagent run the restart cut off is not resumed: close its branch on the timeline as interrupted.
     closeInterruptedRuns(timelineForChannel(channel), outcome.abandoned.filter(isSubagentRunKey));
     // Answers of resumed turns, and answers committed but never delivered before the crash, go to Slack through

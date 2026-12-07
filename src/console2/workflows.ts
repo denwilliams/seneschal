@@ -258,7 +258,8 @@ export async function buildWorkflowRun(source: Console2Source, channel: ChannelR
       let lastAt: number | undefined;
       let blocked: string | undefined;
       try {
-        const pauses = await runtime.store.blocked();
+        const pauses = (await runtime.store.blocked()).filter((pause) => !pause.isolated
+          || pause.threadKey === task.parentThreadKey || pause.threadKey === step?.runKey);
         if (pauses.length) blocked = pauses.map((pause) => pause.reason).join("; ");
         const transcript = await runtime.store.consoleTranscript(step?.agent ? step.runKey : task.parentThreadKey);
         for (const messages of transcript?.view.contributions ?? []) for (const message of messages) {

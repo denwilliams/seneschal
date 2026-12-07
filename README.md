@@ -1057,7 +1057,7 @@ Bang-commands are answered directly, without invoking the model:
 | `!revoke <cap>` | Take a runtime permission back immediately |
 | `!env` | Names of secrets available here (never values) |
 | `!reset` | Start a fresh conversation in this thread (memory is kept) |
-| `!recovery` | Show work a restart interrupted that could not be safely resumed; `retry` re-runs the checks, `discard` gives up on it |
+| `!recovery` | Show recovery holds; `retry <hold>` rechecks one, `discard <hold>` abandons its pending work |
 | `!doctor` | Check this channel's required binaries and env vars |
 | `!help` | The list above |
 
@@ -2597,15 +2597,32 @@ anything resumes it is re-established under the rules that apply *now*:
   there for the resumed turn;
 - the models in use (and any pinned mid-request) are still allowed.
 
-If any of that fails, **the whole channel is held paused** and nobody can use it,
-because resuming any one conversation would start every other ready one too. The
-reason is recorded. In the channel:
+A removed or unavailable model **holds only the affected conversation**. Its
+pending requests and task checkpoints stay in the store, but the scheduler cannot
+run them. Nothing is automatically moved to a different model or provider. A
+speaker, tool binding, routing or unrecognized checkpoint problem at initial
+recovery can still pause the whole channel rather than start unvalidated work.
 
 ```
-!recovery            what is held, and why
-!recovery retry      run the checks again (after fixing the cause)
-!recovery discard    give up on everything interrupted; nothing from it will run
+!recovery                show each hold, its thread and pending request count, and why it is held
+!recovery retry <hold>   recheck one hold under current rules, on the original model
+!recovery discard <hold> abandon pending work in one held conversation; keep its history
 ```
+
+Use `all` in place of a hold to act on all listed holds, not other live work.
+`discard` does not undo effects that may already have happened. Restoring access to
+an original model alone does not release a persisted model hold: use `retry` once
+access is restored. Scheduled, dream and subagent work that is not held is still
+abandoned on restart, not restarted in a new model or role.
+
+Changing just the default keeps idle threads and their history: the next turn
+follows the new default unless the thread has a still-allowed model pin. An idle
+thread whose pin was removed falls back to the configured channel default. For
+interrupted work, keep the old model allowed until outstanding requests,
+compactions and role stages have drained; change the default separately, stop
+starting new work on the old model, and check `!recovery` and active work before
+removing it. If it has already been removed, restore it temporarily without
+changing the new default and explicitly retry the affected hold, or discard it.
 
 **Slack never gets a duplicate reply.** Each reply carries its request id in
 invisible message metadata, and the harness records "about to send" before
