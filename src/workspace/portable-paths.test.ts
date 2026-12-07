@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, symlinkSync, existsSync, realpathSync } from "node:fs";
+import { copyFileSync, linkSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, symlinkSync, existsSync, realpathSync, readdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { adaptPiTools } from "../agent/durable/pi-tool-adapter.ts";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { ensureChannelDirs, channelPaths } from "./paths.ts";
-import { channelBinding, portableReference, resolvePortable, validateHostBinding } from "./portable-paths.ts";
+import { channelBinding, portableReference, resolvePortable, validateHostBinding, WORKSPACE_ID_FILE } from "./portable-paths.ts";
 import { migrateWorkspacePaths } from "./migrate-paths.ts";
 import { DurableChannelStore } from "../agent/durable/channel-store.ts";
 import { findStaged, stageAttachment } from "../agent/attachments.ts";
@@ -57,8 +57,11 @@ async function legacy(data: string, id: string, workspace?: string) {
     const doc = (await storage.document(record!.id, "current", context))!;
     const value: Record<string, import("@earendil-works/chord/json").JsonValue> = { ...doc.value, workspace: workspace ?? channelPaths(data, id).workspace };
     delete value.pathVersion;
+    delete value.workspaceId;
     assert.equal((await storage.commit([[{ type: "document.change", id: record!.id, content: { kind: "base", version: doc.version, value } }]], () => {}, context)).kind, "stored");
   });
+  const marker = join(channelPaths(data, id).workspace, WORKSPACE_ID_FILE);
+  if (existsSync(marker)) unlinkSync(marker);
 }
 function stableRows(data: string, id: string) {
   const db = new DatabaseSync(join(channelPaths(data, id).root, "durable/conversations.sqlite"), { readOnly: true });
@@ -87,7 +90,7 @@ test("portable references round-trip independently of cwd and reject escapes, sy
   assert.throws(() => channelBinding({ storageDir: paths.root, workspace: paths.workspace }), /escapes|outside/);
   const outside = join(f.root, "outside"); mkdirSync(outside);
   rmSync(paths.workspace, { recursive: true }); symlinkSync(outside, paths.workspace);
-  assert.throws(() => channelBinding(f.options(f.old)), /escapes/);
+  assert.throws(() => channelBinding(f.options(f.old)), /Workspace directory.*no symlink/);
 });
 
 test("several intact channels reopen after removing the old root, from a different shell cwd, without rewriting absolute identities", async t => {
@@ -108,8 +111,10 @@ test("several intact channels reopen after removing the old root, from a differe
       await store.setBlocked([{ conversationId: store.mainConversationId, threadKey: "thread", reason: "operator decision retained", since: 1 }]);
       saved.set(id, { main: store.mainConversationId, thread: (await store.listThreads())[0]!.conversationId, history: JSON.stringify((await store.transcript("thread")).messages) });
     } finally { await store.close(); }
-    assert.equal((await hostAt(f.old, id)).workspace, "workspace");
-    assert.equal((await hostAt(f.old, id)).pathVersion, 2);
+    const host = await hostAt(f.old, id);
+    assert.equal(host.workspace, "workspace");
+    assert.equal(host.pathVersion, 2);
+    assert.equal(host.workspaceId, readFileSync(join(paths.workspace, WORKSPACE_ID_FILE), "utf8").trim());
   }
   renameSync(f.old, f.moved); assert.equal(existsSync(f.old), false);
   const cwd = process.cwd(); process.chdir(f.root);
@@ -136,6 +141,107 @@ test("several intact channels reopen after removing the old root, from a differe
       } finally { await store.close(); }
     }
   } finally { process.chdir(cwd); }
+});
+
+test("a portable DB copied alone cannot bind an unrelated same-ID workspace, initialized or empty", async t => {
+  const f = fixture(t), origin = ensureChannelDirs(f.old, "C1"), target = ensureChannelDirs(f.moved, "C1");
+  const sourceStore = await DurableChannelStore.open(f.options(f.old)); await sourceStore.close();
+  const targetStore = await DurableChannelStore.open(f.options(f.moved)); await targetStore.close();
+  const marker = join(target.workspace, WORKSPACE_ID_FILE);
+  const targetId = readFileSync(marker, "utf8");
+  assert.notEqual(targetId, readFileSync(join(origin.workspace, WORKSPACE_ID_FILE), "utf8"));
+  copyFileSync(join(origin.root, "durable/conversations.sqlite"), join(target.root, "durable/conversations.sqlite"));
+  for (const present of [true, false]) {
+    if (!present) unlinkSync(marker);
+    await assert.rejects(DurableChannelStore.open(f.options(f.moved)), /Workspace identity mismatch/);
+    const [result] = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C1"] });
+    assert.equal(result?.status, "failed");
+    assert.match(result!.error!, /Workspace identity mismatch/);
+    if (present) assert.equal(readFileSync(marker, "utf8"), targetId);
+    else assert.equal(existsSync(marker), false);
+  }
+});
+
+test("migration reuses a workspace marker left before the DB update, then rejects a marker symlink", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+  const marker = join(paths.workspace, WORKSPACE_ID_FILE);
+  const prior = readFileSync(marker, "utf8");
+  await legacy(f.old, "C1");
+  writeFileSync(marker, prior); // Simulate interruption after marker install, before DB commit.
+  assert.equal((await migrateWorkspacePaths({ dataDir: f.old, stopped: true }))[0]?.status, "migrated");
+  assert.equal((await hostAt(f.old, "C1")).workspaceId, prior.trim());
+  assert.equal(readFileSync(marker, "utf8"), prior);
+  const outside = join(f.root, "other-marker");
+  renameSync(marker, outside);
+  symlinkSync(outside, marker);
+  await assert.rejects(DurableChannelStore.open(f.options(f.old)), /no symlinks or hard links.*workspace-id/);
+  assert.equal(readFileSync(outside, "utf8"), prior);
+});
+
+for (const db of ["owner.sqlite", "conversations.sqlite"]) {
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+    test(`runtime and migration refuse a redirected SQLite file: ${db}${suffix}`, async t => {
+      const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+      const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+      const dir = join(paths.root, "durable"), path = join(dir, db + suffix);
+      if (existsSync(path)) unlinkSync(path);
+      const outside = join(f.root, "external-file");
+      writeFileSync(outside, "untouched");
+      symlinkSync(outside, path);
+      await assert.rejects(DurableChannelStore.open(f.options(f.old)), /no symlinks or hard links/);
+      const [result] = await migrateWorkspacePaths({ dataDir: f.old, stopped: true });
+      assert.equal(result?.status, "failed");
+      assert.ok(result!.error?.includes(path));
+      assert.equal(readFileSync(outside, "utf8"), "untouched");
+      assert.equal(existsSync(join(dir, "path-backups")), false);
+    });
+  }
+}
+
+test("runtime and migration reject dangling locks and hard-linked conversation DBs", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+  const dir = join(paths.root, "durable"), lock = join(dir, "owner.sqlite");
+  const outside = join(f.root, "missing-lock");
+  unlinkSync(lock);
+  symlinkSync(outside, lock);
+  await assert.rejects(DurableChannelStore.open(f.options(f.old)), /owner\.sqlite/);
+  assert.match((await migrateWorkspacePaths({ dataDir: f.old, stopped: true }))[0]!.error!, /owner\.sqlite/);
+  assert.equal(existsSync(outside), false);
+  unlinkSync(lock);
+  linkSync(join(dir, "conversations.sqlite"), join(f.root, "other-db-name"));
+  await assert.rejects(DurableChannelStore.open(f.options(f.old)), /single-link.*conversations\.sqlite/);
+  assert.match((await migrateWorkspacePaths({ dataDir: f.old, stopped: true }))[0]!.error!, /single-link.*conversations\.sqlite/);
+  assert.equal(existsSync(lock), false);
+});
+
+test("migration refuses a redirected backup parent before creating any backup files", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+  await legacy(f.old, "C1");
+  const outside = join(f.root, "external-backups"); mkdirSync(outside);
+  symlinkSync(outside, join(paths.root, "durable/path-backups"));
+  const [result] = await migrateWorkspacePaths({ dataDir: f.old, stopped: true });
+  assert.equal(result?.status, "failed"); assert.match(result!.error!, /Migration backup directory.*no symlink/);
+  assert.equal(result?.backup, undefined);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal((await hostAt(f.old, "C1")).workspace, paths.workspace);
+  assert.equal(existsSync(join(paths.workspace, WORKSPACE_ID_FILE)), false);
+});
+
+test("initialization rejects workspace redirects before writing into their targets", t => {
+  const f = fixture(t), paths = channelPaths(f.old, "C1");
+  const outside = join(f.root, "outside"), sibling = join(paths.root, "sibling");
+  mkdirSync(sibling, { recursive: true }); mkdirSync(outside);
+  for (const target of [outside, sibling, join(f.root, "missing")]) {
+    symlinkSync(target, paths.workspace);
+    assert.throws(() => ensureChannelDirs(f.old, "C1"), /Workspace directory.*no symlink/);
+    assert.equal(existsSync(paths.memoryFile), false);
+    if (existsSync(target)) assert.deepEqual(readdirSync(target), []);
+    else assert.equal(existsSync(target), false);
+    unlinkSync(paths.workspace);
+  }
 });
 
 test("legacy migration is locked, backed up, per-channel, restartable and requires explicit moved-channel confirmation", async t => {
@@ -235,14 +341,14 @@ for (const moved of [false, true]) {
     const opts = { dataDir, stopped: true, ...(moved ? { fromDataDir: f.old, fromDataDirAlias: alias, confirmChannels: ["C1"] } : {}) };
     if (moved) {
       renameSync(f.old, f.moved);
-      rmSync(alias);
+      unlinkSync(alias);
       const [unconfirmed] = await migrateWorkspacePaths({ ...opts, confirmChannels: ["C2"] });
       assert.match(unconfirmed!.error!, /confirm-channel C1/);
       const [unknownAlias] = await migrateWorkspacePaths({ ...opts, fromDataDirAlias: undefined });
       assert.equal(unknownAlias?.status, "failed");
       symlinkSync(f.moved, alias);
       await assert.rejects(migrateWorkspacePaths(opts), /alias.*old data root/i);
-      rmSync(alias);
+      unlinkSync(alias);
       assert.equal((await hostAt(dataDir, "C1")).workspace, paths.workspace);
       await legacy(dataDir, "C1", aliasPaths.workspace);
       const [wrongIdentity] = await migrateWorkspacePaths(opts);
@@ -404,7 +510,7 @@ test("the offline migration CLI uses configured roots from another cwd and repor
   const { staged } = await stageAttachment(aliasPaths, { filename: "proof.txt", bytes: Buffer.from("synthetic") });
   writeFileSync(join(aliasPaths.attachments, "index.json"), JSON.stringify([staged]));
   renameSync(f.old, f.moved);
-  rmSync(alias);
+  unlinkSync(alias);
   const config = join(f.root, "harness.yaml");
   writeFileSync(config, `dataDir: ${JSON.stringify(f.moved)}\n`);
   const cli = fileURLToPath(new URL("../cli/migrate-paths.ts", import.meta.url));

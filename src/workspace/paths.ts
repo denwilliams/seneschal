@@ -1,6 +1,6 @@
 import { readdirSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { assertConfiguredChannelRoot } from "./portable-paths.ts";
+import { assertConfiguredChannelRoot, assertLayoutDirectory } from "./portable-paths.ts";
 
 /**
  * On-disk layout. Everything is plain files: markdown for anything a human may
@@ -205,6 +205,8 @@ export function ensureSharedDirs(dataDir: string, documentsDir?: string): Shared
 
 export function ensureChannelDirs(dataDir: string, channelId: string): ChannelPaths {
   const p = channelPaths(dataDir, channelId);
+  // Check the workspace before recursive mkdir can follow it outside the channel.
+  assertLayoutDirectory(p.workspace, "Workspace directory");
   for (const dir of [p.root, p.workspace, p.tmp, p.bin, p.artifacts, p.skills, p.memory, p.sessions, p.agentDir]) {
     mkdirSync(dir, { recursive: true });
   }

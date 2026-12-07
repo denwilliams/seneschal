@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isAbsolute, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -7,7 +7,8 @@ import type { Cursor, StorageWrite } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { channelPaths } from "./paths.ts";
-import { canonicalChannelsRoot, canonicalLocation, channelBinding, validateHostBinding } from "./portable-paths.ts";
+import { assertLayoutDirectory, canonicalChannelsRoot, canonicalLocation, channelBinding, initializeWorkspaceId, regularLayoutFileExists, validateHostBinding } from "./portable-paths.ts";
+import { assertSqliteFiles, durableFiles, lockDurableFiles } from "./durable-files.ts";
 import { attachmentManifestEntries, portableAttachmentManifest } from "../agent/attachments.ts";
 
 export interface PathMigrationOptions {
@@ -51,13 +52,16 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
     try {
       const paths = channelPaths(dataDir, channelId);
       const storeDir = join(paths.root, "durable");
-      const dbPath = join(storeDir, "conversations.sqlite");
       const manifest = join(paths.attachments, "index.json");
-      if (!existsSync(dbPath) && !existsSync(manifest)) continue;
+      assertLayoutDirectory(paths.attachments, "Attachment staging directory");
+      const hasManifest = regularLayoutFileExists(manifest);
+      if (!durableFiles(storeDir).hasDatabase && !hasManifest) continue;
       const binding = channelBinding({ channelRoot: paths.root, workspace: paths.workspace, storageDir: storeDir });
-      mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-      owner = new DatabaseSync(join(storeDir, "owner.sqlite"));
-      owner.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner (id INTEGER)");
+      const backupRoot = join(binding.storageDir, "path-backups");
+      assertLayoutDirectory(backupRoot, "Migration backup directory");
+      const locked = lockDurableFiles(binding.storageDir);
+      owner = locked.owner;
+      const { hasDatabase, dbPath } = locked;
       const oldPaths = fromDataDir ? channelPaths(fromDataDir, channelId) : paths;
       if (canonicalLocation(oldPaths.workspace) !== oldPaths.workspace) throw new Error("Old workspace directory must not redirect through a symlink");
       const moved = oldPaths.root !== paths.root;
@@ -66,24 +70,28 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
       const formerRoots = [oldPaths.root, ...[opts.fromDataDir, opts.fromDataDirAlias].flatMap(root => root ? [join(root, "channels", channelId)] : [])];
       const legacyRoots = [...currentRoots, ...formerRoots];
       let manifestUpdate: string | undefined;
-      if (existsSync(manifest)) {
-        const raw = readFileSync(manifest, "utf8");
-        const entries = JSON.parse(raw) as { pathVersion?: number; originalPath: string; textPath: string }[];
+      const rawManifest = hasManifest ? readFileSync(manifest, "utf8") : undefined;
+      if (rawManifest !== undefined) {
+        const entries = JSON.parse(rawManifest) as { pathVersion?: number; originalPath: string; textPath: string }[];
         const legacy = entries.some(e => e.pathVersion === undefined);
         if (legacy && moved && !confirmed) throw new Error("Legacy attachment relocation requires --confirm-channel " + channelId);
-        const next = portableAttachmentManifest(paths, attachmentManifestEntries(paths, raw, legacyRoots));
-        if (next !== raw) manifestUpdate = next;
+        const next = portableAttachmentManifest(paths, attachmentManifestEntries(paths, rawManifest, legacyRoots));
+        if (next !== rawManifest) manifestUpdate = next;
       }
       // Back up BEFORE even opening upstream storage (which can migrate its schema).
-      backupDir = join(storeDir, "path-backups", randomUUID());
-      mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-      if (existsSync(dbPath)) {
+      assertLayoutDirectory(backupRoot, "Migration backup directory");
+      mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+      backupDir = mkdtempSync(join(backupRoot, "paths-")); // exclusive, mode 0700
+      if (hasDatabase) {
+        const destination = join(backupDir, "conversations.sqlite");
+        if (assertSqliteFiles(destination)) throw new Error("Migration backup destination already exists");
         const source = new DatabaseSync(dbPath, { readOnly: true });
-        try { await backup(source, join(backupDir, "conversations.sqlite")); } finally { source.close(); }
+        try { await backup(source, destination); } finally { source.close(); }
       }
-      if (existsSync(manifest)) writeFileSync(join(backupDir, "attachments-index.json"), readFileSync(manifest), { mode: 0o600 });
+      if (rawManifest !== undefined) writeFileSync(join(backupDir, "attachments-index.json"), rawManifest, { flag: "wx", mode: 0o600 });
       const changes: StorageWrite[] = [];
-      if (existsSync(dbPath)) {
+      if (hasDatabase) {
+        if (!durableFiles(binding.storageDir).hasDatabase) throw new Error("Store disappeared during migration; ensure all file writers are stopped");
         database = await openNodeSqliteDatabase(dbPath);
         await database.exec("PRAGMA synchronous=FULL");
         storage = await SqliteStorage.open(database);
@@ -96,9 +104,8 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
           // An explicit former alias may match references, never the canonical store identity.
           if (value.workspace !== binding.workspace && value.workspace !== oldPaths.workspace) throw new Error("Legacy workspace does not match the configured old channel layout");
           if (value.workspace !== binding.workspace && !confirmed) throw new Error("Legacy relocation cannot be verified: pass --from-data-dir and --confirm-channel " + channelId);
-          changes.push({ type: "document.change", id: record.id, content: { kind: "base", version: host.version, value: { ...value, workspace: binding.workspaceRef, pathVersion: 2 } } });
         } else {
-          validateHostBinding(value as { channelId: string; workspace: string; pathVersion: number }, channelId, binding);
+          validateHostBinding(value, channelId, binding);
         }
         // Agent cwd is only a hint (no Durable env); change current loadouts, not rewind/history/checkpoints.
         const conversations = [];
@@ -117,6 +124,12 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
           }
           changes.push({ type: "document.change", id: agentRecord!.id, content: { kind: "base", version: agent.version, value: { ...agent.value, cwd: binding.workspaceRef } } });
         }
+        if (value.pathVersion === undefined) {
+          // Install the workspace half first. If the DB commit never lands, retry
+          // reuses that marker after repeating the original legacy ownership checks.
+          const workspaceId = initializeWorkspaceId(binding.workspace);
+          changes.push({ type: "document.change", id: record.id, content: { kind: "base", version: host.version, value: { ...value, workspace: binding.workspaceRef, pathVersion: 2, workspaceId } } });
+        }
         if (changes.length) {
           const committed = await storage.commit([changes], () => {}, context);
           if (committed.kind !== "stored") throw new Error("Path metadata transaction refused");
@@ -125,7 +138,7 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
       // Separate atomic file replacement. If interrupted after the DB commit, rerunning finishes this phase.
       if (manifestUpdate !== undefined) {
         const temp = `${manifest}.${randomUUID()}.tmp`;
-        writeFileSync(temp, manifestUpdate, { mode: 0o600 }); renameSync(temp, manifest);
+        writeFileSync(temp, manifestUpdate, { flag: "wx", mode: 0o600 }); renameSync(temp, manifest);
       }
       results.push({ channelId, status: changes.length || manifestUpdate !== undefined ? "migrated" : "unchanged", backup: backupDir });
     } catch (error) {

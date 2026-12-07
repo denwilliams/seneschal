@@ -3,16 +3,22 @@
 The configured **channel root** (`<dataDir>/channels/<channel-id>`) anchors portable
 paths. It is never the shell's working directory. For the standard layout the
 workspace reference is `workspace`, and durable storage remains its sibling
-`durable/`. The channel ID plus this validated layout owns the store; changing
-channel IDs, moving a database alone to an unrelated workspace, and root escapes
-are not supported relocation procedures.
+`durable/`. Store ownership requires the channel ID, validated layout and a
+matching workspace identity independent of the database. Changing channel IDs,
+moving a database alone to an unrelated workspace (even with the same Slack
+ID), and root escapes are not supported relocation procedures.
 
 ## Storage format
 
-- `slack.host` now carries `pathVersion: 2` and a channel-root-relative `workspace`.
-  Its Durable document definition remains version 1: this is an additive,
-  explicitly checked **path-format** version, separate from upstream SQLite
-  schema versions. Unknown path versions fail closed.
+- `slack.host` now carries `pathVersion: 2`, a channel-root-relative `workspace`,
+  and a randomly assigned `workspaceId`. The matching ID is stored independently
+  in `workspace/.seneschal-workspace-id`. Move and back up this hidden file as part
+  of the workspace. It is not a secret or proof against deliberate copying of
+  both halves; it prevents accidental DB-only attachment. Never remove, edit or
+  recreate the marker to make a mismatched database open.
+- The Durable document definition remains version 1: `pathVersion` identifies
+  the path format, not the upstream SQLite schema version. Unknown versions and
+  portable stores without a matching marker fail closed.
 - Newly configured `pi.agent.cwd` values are the same relative hint. Durable has
   **no execution environment** here: these hints are not resolved by Node or
   used as ambient capabilities. Current host-bound tools resolve canonical
@@ -27,10 +33,12 @@ are not supported relocation procedures.
 Canonical roots, workspace/store separation (neither may contain the other),
 resolved containment, channel ownership and exclusive SQLite ownership locks
 remain enforced. Neither `channels/` nor an individual channel directory may
-redirect through a symlink. Workspace and durable storage paths must remain
-inside that channel. A symlink alias for the whole data root is resolved
-canonically. The stopped, trusted operator owns the root
-layout; this is not a mechanism to import an arbitrary store into another channel.
+redirect through a symlink. The workspace and durable storage roots must be
+real sibling directories. The SQLite database, owner lock and their sidecars
+must be regular, single-link files; the migration backup directory must not
+redirect. A symlink alias for the whole data root is resolved canonically. The
+operator owns the private layout; do not change it while processes are using
+it. This is not a mechanism to import an arbitrary store into another channel.
 
 ## Procedure
 
@@ -78,8 +86,12 @@ Use an upgraded checkout with dependencies installed. Paths below are synthetic.
 
    The tool validates the stored channel ID and exact old
    `channels/<id>/workspace` identity independently of the alias. Confirmation
-   cannot authorize an unrelated workspace or a different channel. Channels
-   with no store but a legacy attachment manifest are migrated too.
+   cannot authorize an unrelated workspace or a different channel. Because
+   legacy stores have no independent workspace marker, the stopped operator
+   must supply the intact legacy workspace. The migration publishes the marker
+   before committing the DB binding; an interrupted attempt reuses it after
+   repeating legacy checks. Channels with no store but a legacy attachment
+   manifest are migrated too.
 
    The command constructs **no Harness, model runtime, tools or scheduler**.
    It preserves interrupted work, approval/recovery decisions and routes without
@@ -127,8 +139,10 @@ work and retains decisions for interrupted external job/workflow effects.
 
 ## Troubleshooting and rollback
 
-- **Channel identity mismatch** means wrong ownership, not an invitation to
-  confirm a move. Restore the correct intact layout/configuration.
+- **Channel or workspace identity mismatch** means wrong ownership (or a
+  missing marker), not an invitation to confirm a move. Restore the correct
+  intact layout from a matching stopped backup. The migrator never invents a
+  replacement marker for portable metadata.
 - **Legacy absolute metadata / relocation candidate** means use the stopped
   migration above. It is distinct from a wrong channel or unknown path version.
 - **Database locked** means a live owner/migration still holds the store. Stop it;

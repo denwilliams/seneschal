@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
-import { channelBinding, validateHostBinding } from "../../workspace/portable-paths.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { channelBinding, initializeWorkspaceId, validateHostBinding } from "../../workspace/portable-paths.ts";
+import { lockDurableFiles } from "../../workspace/durable-files.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -53,7 +52,7 @@ export type BlockedRecovery = {
 };
 
 const HostDoc = defineDoc<{
-  channelId: string; workspace: string; pathVersion?: number; mainConversationId: ConversationId | 0; modelOverride: boolean;
+  channelId: string; workspace: string; pathVersion?: number; workspaceId?: string; mainConversationId: ConversationId | 0; modelOverride: boolean;
   blocked: BlockedRecovery[];
 }>({
   kind: "slack.host", version: 1, scope: "session", checkpointWhen: () => false,
@@ -235,15 +234,11 @@ export class DurableChannelStore {
     const fraction = validateBackgroundFraction(opts.compactionBackgroundFraction ?? DEFAULT_BACKGROUND_FRACTION);
     const binding = channelBinding(opts);
     const { workspace, workspaceRef, storageDir: actualStore } = binding;
-    await mkdir(actualStore, { recursive: true, mode: 0o700 });
-    // Upstream storage has no cross-process ownership lock. Hold a distinct SQLite
-    // exclusive transaction: the OS releases it even on SIGKILL, with no stale PID race.
-    const owner = new DatabaseSync(join(actualStore, "owner.sqlite"));
+    const { owner, dbPath } = lockDurableFiles(actualStore);
     let harness: Harness | undefined;
     let storage: Awaited<ReturnType<typeof SqliteStorage.open>> | undefined;
     let database: Awaited<ReturnType<typeof openNodeSqliteDatabase>> | undefined;
     try {
-      owner.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner (id INTEGER)");
       const registry = createRegistry();
       const names = new Set<string>();
       const tools = (opts.tools ?? []).map((tool): ToolRegistration => {
@@ -280,11 +275,26 @@ export class DurableChannelStore {
         ...(opts.jobTask || opts.runTasks?.length ? { tasks: [...(opts.jobTask ? [opts.jobTask as unknown as AnyTask] : []), ...(opts.runTasks ?? [])] } : {}),
       });
       registry.install(extension);
-      database = await openNodeSqliteDatabase(join(actualStore, "conversations.sqlite"));
+      database = await openNodeSqliteDatabase(dbPath);
       // Default upstream NORMAL is process-crash durable, not power-loss durable.
       await database.exec("PRAGMA synchronous=FULL");
       const policy = modelPolicy(opts.models, opts.allowedModels);
       storage = await SqliteStorage.open(database);
+      const record = await storage.findDocument({ kind: "slack.host", scope: { kind: "session" } }, "current", context);
+      let newWorkspaceId: string | undefined;
+      if (record) {
+        const host = await storage.document(record.id, "current", context);
+        if (!host) throw new Error("Missing channel identity; refusing to invent one");
+        validateHostBinding(host.value, opts.channelId, binding);
+      } else {
+        // A crash before the first host commit may leave empty SQLite schema behind.
+        if ((await storage.scanConversations({}, 1, undefined, context)).items.length ||
+            (await storage.scanDocuments({ scope: { kind: "session" }, at: "current" }, 1, undefined, context)).items.length) {
+          throw new Error("Missing channel identity for an existing store; restore the correct stopped backup");
+        }
+        policy.check(opts.model);
+        newWorkspaceId = initializeWorkspaceId(workspace);
+      }
       harness = await Harness.open(storage, {
         models: policy.models, registry,
         settings: () => ({ extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time",
@@ -295,12 +305,12 @@ export class DurableChannelStore {
         ...opts, model: { ...opts.model }, allowedModels: [...opts.allowedModels], storageDir: actualStore, workspace,
       };
       policy.check(opts.model);
-      await harness.commit(async (tx) => {
+      if (newWorkspaceId) await harness.commit(async (tx) => {
         const host = await tx.doc(HostDoc);
-        validateHostBinding(host, opts.channelId, binding);
         host.channelId = opts.channelId;
         host.workspace = workspaceRef;
         host.pathVersion = 2;
+        host.workspaceId = newWorkspaceId;
       }, context);
       if (opts.initialModelOverride) {
         policy.check(opts.initialModelOverride);
