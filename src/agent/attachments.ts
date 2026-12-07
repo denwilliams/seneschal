@@ -59,15 +59,18 @@ function manifestPath(paths: ChannelPaths): string {
 }
 
 /** On disk v2 paths are relative to ChannelPaths.root; the public tool API stays absolute. */
-export function attachmentManifestEntries(paths: ChannelPaths, raw: string, legacyRoot = paths.root): StagedAttachment[] {
+export function attachmentManifestEntries(paths: ChannelPaths, raw: string, legacyRoots: readonly string[] = [paths.root]): StagedAttachment[] {
   const entries = JSON.parse(raw) as (StagedAttachment & { pathVersion?: number })[];
   if (!Array.isArray(entries)) throw new Error("Invalid attachment manifest");
   return entries.map(entry => {
     if (entry.pathVersion !== undefined && entry.pathVersion !== 2) throw new Error("Unsupported attachment path version");
     const path = (value: string, prefix: string) => {
-      const ref = entry.pathVersion === 2 ? value : relative(legacyRoot, value);
+      const inStagingDir = (ref: string) => ref.startsWith(`${prefix}/`) && !ref.slice(prefix.length + 1).includes("/");
       if (entry.pathVersion !== 2 && !isAbsolute(value)) throw new Error("Invalid legacy attachment path");
-      if (!ref.startsWith(`${prefix}/`) || ref.slice(prefix.length + 1).includes("/")) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
+      // Match an exact old staging location, not where a stale old path happens to resolve today.
+      const ref = entry.pathVersion === 2 ? value : legacyRoots.map(root => relative(root, value))
+        .find((ref, i) => inStagingDir(ref) && join(legacyRoots[i]!, ref) === value);
+      if (!ref || !inStagingDir(ref)) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
       const resolved = resolvePortable(paths.root, ref);
       if (portableReference(paths.root, resolved) !== ref) throw new Error("Attachment path redirects through a symlink; inspect the staging directory");
       return resolved;

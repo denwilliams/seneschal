@@ -26,9 +26,10 @@ are not supported relocation procedures.
 
 Canonical roots, workspace/store separation (neither may contain the other),
 resolved containment, channel ownership and exclusive SQLite ownership locks
-remain enforced. Channel workspace/durable symlinks cannot redirect into another
-channel or outside the configured channel root. A symlink alias for the whole
-data root is resolved canonically. The stopped, trusted operator owns the root
+remain enforced. Neither `channels/` nor an individual channel directory may
+redirect through a symlink. Workspace and durable storage paths must remain
+inside that channel. A symlink alias for the whole data root is resolved
+canonically. The stopped, trusted operator owns the root
 layout; this is not a mechanism to import an arbitrary store into another channel.
 
 ## Procedure
@@ -67,11 +68,18 @@ Use an upgraded checkout with dependencies installed. Paths below are synthetic.
      --confirm-channel C1 --confirm-channel C2
    ```
 
-   The old root need not exist. The tool validates the stored channel ID and
-   exact old `channels/<id>/workspace` layout; confirmation cannot authorize an
-   unrelated path or different channel. Use the actual old canonical root if
-   the previous configured path was a symlink. Channels with no store but a
-   legacy attachment manifest are migrated too.
+   The old root need not exist. If the previous configured `dataDir` was a
+   symlink alias, pass the old canonical root as `--from-data-dir` and add
+   `--from-data-dir-alias /old/configured-alias` so legacy cwd and attachment
+   references can match both spellings. The alias need not exist either; if it
+   still exists, it must resolve to the old canonical root. Remove a dangling
+   alias before passing its former path. For in-place migration, the current
+   configured `dataDir` and its canonical spelling are recognized automatically.
+
+   The tool validates the stored channel ID and exact old
+   `channels/<id>/workspace` identity independently of the alias. Confirmation
+   cannot authorize an unrelated workspace or a different channel. Channels
+   with no store but a legacy attachment manifest are migrated too.
 
    The command constructs **no Harness, model runtime, tools or scheduler**.
    It preserves interrupted work, approval/recovery decisions and routes without

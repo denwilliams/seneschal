@@ -15,6 +15,20 @@ export function canonicalLocation(path: string): string {
   return realpathSync(path);
 }
 
+/** Trust only the operator-configured data root as an alias, not its channel layout. */
+export function canonicalChannelsRoot(dataDir: string): string {
+  if (!isAbsolute(dataDir)) throw new Error("Path roots must be absolute, not relative to process cwd");
+  const root = join(canonicalLocation(resolve(dataDir)), "channels");
+  if (canonicalLocation(root) !== root) throw new Error("Channels directory must not redirect through a symlink");
+  return root;
+}
+
+export function assertConfiguredChannelRoot(dataDir: string, channelId: string): void {
+  if (!channelId || channelId === "." || channelId === ".." || /[\\/\0]/.test(channelId)) throw new Error("Invalid channel directory name");
+  const root = join(canonicalChannelsRoot(dataDir), channelId);
+  if (canonicalLocation(root) !== root) throw new Error("Channel directory must not redirect through a symlink");
+}
+
 export function below(root: string, path: string): boolean {
   const ref = relative(root, path);
   return !!ref && ref !== ".." && !ref.startsWith("../") && !isAbsolute(ref);

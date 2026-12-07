@@ -1,5 +1,6 @@
 import { stdin } from "node:process";
 import { join } from "node:path";
+import { channelPaths } from "../workspace/paths.ts";
 import { loadConfig, REPO_ROOT } from "../config/load.ts";
 import { readSecretFile, listSecretKeys, removeSecretValue, setSecretValue, writeSecretFile } from "../config/secretfile.ts";
 import { resolveEnvPath } from "../config/envfile.ts";
@@ -47,7 +48,7 @@ function channelEnvPath(input: string, config: ReturnType<typeof loadConfig>["co
   if (entry?.envFile) return resolveEnvPath(entry.envFile, REPO_ROOT);
 
   const id = registry.resolveId(input) ?? (looksLikeSlackId(bare) ? bare : undefined);
-  if (id) return join(dataDir, "channels", id, "env");
+  if (id) return join(channelPaths(dataDir, id).root, "env");
 
   throw new Error(
     `Channel ${input} has no explicit envFile and has not been seen yet, so its ID-backed env file is unknown. ` +

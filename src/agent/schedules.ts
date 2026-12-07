@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import { channelPaths } from "../workspace/paths.ts";
+import { canonicalChannelsRoot } from "../workspace/portable-paths.ts";
 
 /**
  * Scheduled work, stored per channel.
@@ -366,10 +367,12 @@ export class ScheduleStore {
 
   /** Every channel that has schedules, for startup registration. */
   channelsWithSchedules(): string[] {
-    const root = join(this.dataDir, "channels");
-    if (!existsSync(root)) return [];
     try {
-      return readdirSync(root).filter((id) => existsSync(this.fileFor(id)));
+      const root = canonicalChannelsRoot(this.dataDir);
+      return readdirSync(root).filter(id => {
+        try { return existsSync(this.fileFor(id)); }
+        catch { return false; } // An invalid channel must not prevent other schedules from loading.
+      });
     } catch {
       return [];
     }

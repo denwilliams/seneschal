@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, symlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, symlinkSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -20,12 +20,15 @@ import { migrateWorkspacePaths } from "./migrate-paths.ts";
 import { DurableChannelStore } from "../agent/durable/channel-store.ts";
 import { findStaged, stageAttachment } from "../agent/attachments.ts";
 import { checkPath } from "../agent/jail.ts";
+import { ScheduleStore } from "../agent/schedules.ts";
 import { buildCreateArgs, containerCwd, dockerWorkspaceMountSource } from "../agent/sandbox.ts";
-import { SandboxSchema } from "../config/schema.ts";
+import { HarnessConfigSchema, SandboxSchema } from "../config/schema.ts";
+import { ChannelRegistry } from "./registry.ts";
+import { resolveChannel } from "./resolve.ts";
 import { sandboxFingerprint } from "../agent/sandbox-lifecycle.ts";
 
 function fixture(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "portable-paths-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "portable-paths-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const old = join(root, "old"), moved = join(root, "moved");
   const faux = fauxProvider({ provider: "fixture", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
@@ -199,6 +202,110 @@ test("attachments persist channel-relative references and an interrupted manifes
   assert.throws(() => findStaged(next, join(next.attachmentText, "proof.txt")), /outside|Invalid/);
 });
 
+for (const moved of [false, true]) {
+  test(`legacy canonical identity with configured-alias cwd and attachments migrates ${moved ? "after moving and removing the alias" : "in place"}`, async t => {
+    const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+    const alias = join(f.root, "data-alias");
+    symlinkSync(f.old, alias);
+    const aliasPaths = channelPaths(alias, "C1");
+    const registry = new ChannelRegistry(alias);
+    registry.record({ id: "C1", name: "fixture", isDm: false });
+    const store = await DurableChannelStore.open(f.options(alias));
+    f.faux.setResponses([fauxAssistantMessage("retained answer")]);
+    try {
+      await store.wait(await store.submit("thread", { requestId: "alias-turn", content: "question", userId: "U1" }));
+    } finally { await store.close(); }
+    await legacy(f.old, "C1", paths.workspace);
+    await storageAt(f.old, "C1", async storage => {
+      const conversations = await storage.scanConversations({}, 100, undefined, context);
+      assert.equal(conversations.items.length, 2);
+      for (const [i, conversation] of conversations.items.entries()) {
+        const record = (await storage.findDocument({ kind: "pi.agent", scope: { kind: "conversation", conversationId: conversation.id } }, "current", context))!;
+        const doc = (await storage.document(record.id, "current", context))!;
+        const cwd = i === 0 ? paths.workspace : aliasPaths.workspace;
+        assert.equal((await storage.commit([[{ type: "document.change", id: record.id, content: { kind: "base", version: doc.version, value: { ...doc.value, cwd } } }]], () => {}, context)).kind, "stored");
+      }
+    });
+    const { staged } = await stageAttachment(aliasPaths, { filename: "proof.txt", bytes: Buffer.from("synthetic proof") });
+    assert.ok(staged.textPath.startsWith(alias));
+    const legacyEntry = { ...staged, originalPath: join(paths.attachments, "proof.txt") };
+    writeFileSync(join(paths.attachments, "index.json"), JSON.stringify([legacyEntry]));
+
+    const dataDir = moved ? f.moved : alias;
+    const opts = { dataDir, stopped: true, ...(moved ? { fromDataDir: f.old, fromDataDirAlias: alias, confirmChannels: ["C1"] } : {}) };
+    if (moved) {
+      renameSync(f.old, f.moved);
+      rmSync(alias);
+      const [unconfirmed] = await migrateWorkspacePaths({ ...opts, confirmChannels: ["C2"] });
+      assert.match(unconfirmed!.error!, /confirm-channel C1/);
+      const [unknownAlias] = await migrateWorkspacePaths({ ...opts, fromDataDirAlias: undefined });
+      assert.equal(unknownAlias?.status, "failed");
+      symlinkSync(f.moved, alias);
+      await assert.rejects(migrateWorkspacePaths(opts), /alias.*old data root/i);
+      rmSync(alias);
+      assert.equal((await hostAt(dataDir, "C1")).workspace, paths.workspace);
+      await legacy(dataDir, "C1", aliasPaths.workspace);
+      const [wrongIdentity] = await migrateWorkspacePaths(opts);
+      assert.match(wrongIdentity!.error!, /does not match.*old channel layout/);
+      await legacy(dataDir, "C1", paths.workspace);
+    }
+    const legacyManifest = join(dataDir, "channels", "C1", "attachments", "index.json");
+    writeFileSync(legacyManifest, JSON.stringify([{ ...legacyEntry, textPath: join(alias, "channels", "C2", "workspace", "attachments", "proof.txt") }]));
+    const [wrongChannel] = await migrateWorkspacePaths(opts);
+    assert.match(wrongChannel!.error!, /outside its staging directory/);
+    writeFileSync(legacyManifest, JSON.stringify([legacyEntry]));
+    const results = await migrateWorkspacePaths(opts);
+    assert.deepEqual(results.map(r => r.channelId), ["C1"], JSON.stringify(results));
+    assert.equal(results[0]!.status, "migrated", results[0]!.error);
+    const next = channelPaths(dataDir, "C1");
+    const attachment = findStaged(next, join(next.attachmentText, "proof.txt"));
+    assert.ok(attachment);
+    const manifest = JSON.parse(readFileSync(join(next.attachments, "index.json"), "utf8"));
+    assert.equal(manifest[0].textPath, "workspace/attachments/proof.txt");
+    assert.equal(manifest[0].originalPath, "attachments/proof.txt");
+    assert.equal(readFileSync(attachment.originalPath, "utf8"), "synthetic proof");
+    assert.equal((await hostAt(dataDir, "C1")).workspace, "workspace");
+    await storageAt(dataDir, "C1", async storage => {
+      for (const conversation of (await storage.scanConversations({}, 100, undefined, context)).items) {
+        const record = (await storage.findDocument({ kind: "pi.agent", scope: { kind: "conversation", conversationId: conversation.id } }, "current", context))!;
+        assert.equal((await storage.document(record.id, "current", context))!.value.cwd, "workspace");
+      }
+    });
+    const reopened = await DurableChannelStore.open(f.options(dataDir));
+    try { assert.match(JSON.stringify((await reopened.transcript("thread")).messages), /retained answer/); }
+    finally { await reopened.close(); }
+    assert.equal((await migrateWorkspacePaths(opts))[0]?.status, "unchanged");
+  });
+}
+
+test("runtime and migration refuse channel-root redirects before channel I/O but allow a whole-data alias", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C2");
+  const alias = join(f.root, "data-alias");
+  symlinkSync(f.old, alias);
+  const config = HarnessConfigSchema.parse({});
+  const registry = new ChannelRegistry(alias);
+  const channel = resolveChannel(config, alias, { id: "C2", isDm: false }, registry).channel!;
+  const store = await DurableChannelStore.open({ ...f.options(alias, "C2"), channelRoot: channel.paths.root, workspace: channel.paths.workspace });
+  await store.close();
+  const outside = join(f.root, "outside"); mkdirSync(outside);
+  symlinkSync(paths.root, join(f.old, "channels", "C1"));
+  symlinkSync(outside, join(f.old, "channels", "C3"));
+  for (const id of ["C1", "C3"]) {
+    assert.throws(() => resolveChannel(config, alias, { id, isDm: false }, registry), /Channel directory.*redirect/);
+  }
+  assert.equal(existsSync(join(outside, "workspace")), false);
+  assert.equal(existsSync(join(outside, "memory")), false);
+  writeFileSync(join(paths.root, "schedules.json"), "[]");
+  assert.deepEqual(new ScheduleStore(alias).channelsWithSchedules(), ["C2"]);
+  const results = await migrateWorkspacePaths({ dataDir: alias, stopped: true });
+  assert.deepEqual(results.map(({ channelId, status }) => [channelId, status]), [["C1", "failed"], ["C2", "unchanged"], ["C3", "failed"]]);
+  assert.match(results[0]!.error!, /Channel directory.*redirect/);
+  const redirectedParent = join(f.root, "bad-parent"); mkdirSync(redirectedParent);
+  symlinkSync(join(f.old, "channels"), join(redirectedParent, "channels"));
+  assert.throws(() => new ChannelRegistry(redirectedParent), /Channels directory.*redirect/);
+  await assert.rejects(migrateWorkspacePaths({ dataDir: redirectedParent, stopped: true }), /Channels directory.*redirect/);
+});
+
 test("legacy live work and factory/checkpoint references are preserved without execution or text rewriting", async t => {
   const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
   const dir = join(paths.root, "durable"); mkdirSync(dir);
@@ -291,7 +398,13 @@ test("the offline migration CLI uses configured roots from another cwd and repor
   ensureChannelDirs(f.old, "C1");
   const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
   await legacy(f.old, "C1");
+  const alias = join(f.root, "former-configured-alias");
+  symlinkSync(f.old, alias);
+  const aliasPaths = channelPaths(alias, "C1");
+  const { staged } = await stageAttachment(aliasPaths, { filename: "proof.txt", bytes: Buffer.from("synthetic") });
+  writeFileSync(join(aliasPaths.attachments, "index.json"), JSON.stringify([staged]));
   renameSync(f.old, f.moved);
+  rmSync(alias);
   const config = join(f.root, "harness.yaml");
   writeFileSync(config, `dataDir: ${JSON.stringify(f.moved)}\n`);
   const cli = fileURLToPath(new URL("../cli/migrate-paths.ts", import.meta.url));
@@ -301,7 +414,7 @@ test("the offline migration CLI uses configured roots from another cwd and repor
   assert.notEqual(run().status, 0, "requires explicit stopped assertion");
   let output = run("--stopped", "--from-data-dir", f.old);
   assert.equal(output.status, 1); assert.equal(JSON.parse(output.stdout.trim()).status, "failed");
-  output = run("--stopped", "--from-data-dir", f.old, "--confirm-channel", "C1");
+  output = run("--stopped", "--from-data-dir", f.old, "--from-data-dir-alias", alias, "--confirm-channel", "C1");
   assert.equal(output.status, 0, output.stderr); assert.equal(JSON.parse(output.stdout.trim()).status, "migrated");
   assert.equal((await hostAt(f.moved, "C1")).workspace, "workspace");
 });
