@@ -9,9 +9,11 @@ nor background projects inherit this setting.
 New completed replies are spoken after the harness reports that the turn has finished. The text
 remains unchanged and readable. History, older pages, refreshes, reconnect catch-up, partial
 messages and workflow/tool activity do not authorize output. A full live message start/end plus
-a new durable reply is required; after a connection gap, missing speech is preferable to replaying
-private history. The existing transcript API bounds message text to 16,000 characters; output has
-the same limit. Markdown headings/emphasis/list markers and link destinations are not narrated;
+a new durable reply is required. The app briefly rechecks for turn completion if the transcript is
+still catching up. If it cannot confirm completion within five seconds of the live message ending,
+the reply stays text-only; a later refresh will not speak it. After a connection gap, missing speech
+is preferable to replaying private history. The transcript API caps both written and spoken reply
+text at 16,000 characters. Markdown headings/emphasis/list markers and link destinations are not narrated;
 fenced/indented code, images and raw JSON payloads are skipped. Inline names remain readable.
 
 ## Stop and dictate

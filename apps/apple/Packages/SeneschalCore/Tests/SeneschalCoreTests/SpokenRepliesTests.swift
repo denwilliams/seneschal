@@ -292,6 +292,104 @@ final class SpokenRepliesTests: XCTestCase {
         XCTAssertTrue(api.sendAttempts.isEmpty)
     }
 
+    func testRechecksStaleRunningTranscriptAndSpeaksExactlyOnceWithoutTreeEvent() async {
+        let api = StubAPI(), output = StubSpeechOutput()
+        api.entries = [entry(1, .assistant, "Historical answer")]
+        var treeChanges = 0
+        let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: .immediate,
+                                             onTreeChanged: { treeChanges += 1 })
+        let speech = SpokenRepliesModel(output: output)
+        conversation.spokenReplies = speech; speech.setEnabled(true)
+        conversation.start()
+        defer { conversation.stop() }
+        await waitUntil("baseline") { conversation.state.loadedOnce && conversation.connection == .live }
+
+        api.emit(.init(kind: .messageStart)); api.emit(.init(kind: .textDelta, delta: "partial"))
+        await waitUntil("draft") { conversation.state.draft != nil }
+        api.entries.append(entry(2, .assistant, "Complete final reply"))
+        api.running = true // stale busy snapshot on the read triggered by messageEnd
+        api.emit(.init(kind: .messageEnd))
+        await waitUntil("cached running transcript with durable reply") {
+            conversation.state.running && conversation.state.entries.last?.entryId == 2
+        }
+        XCTAssertTrue(output.texts.isEmpty)
+        let reads = api.transcriptReads
+        api.running = false // cache expires; there is no tree event or manual refresh
+        await waitUntil("speech from automatic idle recheck", timeout: 6) { output.texts == ["Complete final reply"] }
+        XCTAssertFalse(conversation.state.running)
+        XCTAssertGreaterThan(api.transcriptReads, reads)
+        XCTAssertEqual(treeChanges, 0)
+        await conversation.refresh()
+        XCTAssertEqual(output.texts, ["Complete final reply"], "an additional refresh must not replay the reply")
+    }
+
+    func testIdleRecheckExpiresAndLateRefreshCannotSpeak() async {
+        let api = StubAPI(), output = StubSpeechOutput()
+        var timing = ConversationTiming.immediate
+        timing.speechRecheckInterval = .milliseconds(40)
+        timing.speechCompletionWindow = .milliseconds(450)
+        let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: timing)
+        let speech = SpokenRepliesModel(output: output)
+        conversation.spokenReplies = speech; speech.setEnabled(true)
+        conversation.start()
+        defer { conversation.stop() }
+        await waitUntil("baseline") { conversation.state.loadedOnce }
+
+        api.running = true
+        api.entries = [entry(1, .assistant, "Obsolete answer")]
+        api.emit(.init(kind: .messageStart)); api.emit(.init(kind: .messageEnd))
+        await waitUntil("automatic check while still running") { api.transcriptReads >= 3 }
+        XCTAssertNotNil(speech.completionID)
+        await waitUntil("pending reply expiry") { speech.completionID == nil }
+        let readsAtExpiry = api.transcriptReads
+        await settle()
+        XCTAssertEqual(api.transcriptReads, readsAtExpiry, "expiry ends automatic reads")
+        api.running = false
+        await conversation.refresh()
+        XCTAssertFalse(conversation.state.running)
+        XCTAssertEqual(conversation.state.entries.last?.text, "Obsolete answer")
+        XCTAssertTrue(output.texts.isEmpty, "unrelated refresh after expiry cannot play the reply")
+
+        api.emit(.init(kind: .messageStart)); api.emit(.init(kind: .textDelta, delta: "new"))
+        await waitUntil("next draft") { conversation.state.draft?.text == "new" }
+        api.entries.append(entry(2, .assistant, "Next answer"))
+        api.emit(.init(kind: .messageEnd))
+        await waitUntil("next reply") { output.texts == ["Next answer"] }
+    }
+
+    func testPendingCompletionCannotSwitchDurableReplyOrAcceptAnOldRead() async {
+        let output = StubSpeechOutput(), speech = SpokenRepliesModel(output: output)
+        arm(speech)
+        speech.observe(.init(kind: .messageStart)); speech.observe(.init(kind: .messageEnd))
+        let obsoleteRead = speech.completionID
+        speech.receive(page([entry(1, .assistant, "Waiting for idle")], running: true), epoch: speech.epoch)
+        speech.receive(page([entry(2, .assistant, "Unrelated answer")]), epoch: speech.epoch)
+        XCTAssertNil(speech.completionID)
+        XCTAssertTrue(output.texts.isEmpty, "a newer durable reply cannot replace the one waiting for idle")
+
+        speech.observe(.init(kind: .messageStart)); speech.observe(.init(kind: .messageEnd))
+        let next = page([entry(3, .assistant, "Next answer")])
+        speech.receive(next, epoch: speech.epoch, completionID: obsoleteRead)
+        XCTAssertTrue(output.texts.isEmpty, "an in-flight read for the old completion cannot authorize the new one")
+        speech.receive(next, epoch: speech.epoch)
+        XCTAssertEqual(output.texts, ["Next answer"])
+    }
+
+    func testStopDiscardsCompletedReplyWaitingForIdle() async {
+        let output = StubSpeechOutput(), speech = SpokenRepliesModel(output: output)
+        arm(speech); complete(speech, id: 1)
+        speech.observe(.init(kind: .messageStart)); speech.observe(.init(kind: .messageEnd))
+        let waiting = entry(2, .assistant, "Pending while earlier speech plays")
+        speech.receive(page([waiting], running: true), epoch: speech.epoch)
+        speech.stop()
+        speech.receive(page([waiting]), epoch: speech.epoch)
+        XCTAssertEqual(output.texts, ["A new answer."])
+        XCTAssertTrue(speech.enabled)
+        XCTAssertFalse(speech.isSpeaking)
+        complete(speech, id: 3, text: "Next answer")
+        XCTAssertEqual(output.texts, ["A new answer.", "Next answer"])
+    }
+
     func testRevokedConversationStopsSpeechAndCannotRefreshOrRearm() async {
         let api = StubAPI(), output = StubSpeechOutput()
         let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: .immediate)
@@ -322,7 +420,8 @@ final class SpokenRepliesTests: XCTestCase {
     func testStreamDropClearsPrivateTranscriptAndResetsSpeechBeforeReconnect() async {
         let api = StubAPI(), output = StubSpeechOutput()
         api.entries = [entry(1, .assistant, "Historical private reply")]
-        let timing = ConversationTiming(reconnectDelay: { _ in .seconds(60) })
+        var timing = ConversationTiming(reconnectDelay: { _ in .seconds(60) })
+        timing.speechRecheckInterval = .milliseconds(40)
         var treeChanges = 0
         let conversation = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: timing,
                                              onTreeChanged: { treeChanges += 1 })
@@ -334,6 +433,10 @@ final class SpokenRepliesTests: XCTestCase {
         complete(speech, id: 2)
         let epoch = speech.epoch
         XCTAssertTrue(speech.isSpeaking)
+        api.entries.append(entry(3, .assistant, "Pending private reply"))
+        api.running = true
+        api.emit(.init(kind: .messageStart)); api.emit(.init(kind: .messageEnd))
+        await waitUntil("pending reply") { speech.completionID != nil && conversation.state.running }
         api.dropStream(error: HarnessError.transport("offline"))
         await waitUntil("stream drop") { if case .reconnecting = conversation.connection { return true }; return false }
         XCTAssertTrue(conversation.state.entries.isEmpty, "offline private history must be discarded")
@@ -342,6 +445,10 @@ final class SpokenRepliesTests: XCTestCase {
         XCTAssertGreaterThan(speech.epoch, epoch)
         XCTAssertFalse(speech.isSpeaking)
         XCTAssertTrue(speech.enabled, "a transport reset clears playback, not the opt-in")
+        XCTAssertNil(speech.completionID, "a transport reset also discards the pending idle recheck")
+        let readsAfterDrop = api.transcriptReads
+        await settle()
+        XCTAssertEqual(api.transcriptReads, readsAfterDrop)
         speech.receive(page([entry(3, .assistant, "Late pre-disconnect answer")]), epoch: epoch)
         complete(speech, id: 3)
         XCTAssertEqual(output.texts.count, 1, "no output until a new authorized baseline")

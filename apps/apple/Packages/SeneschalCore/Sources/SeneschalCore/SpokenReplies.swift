@@ -35,8 +35,8 @@ public final class SpokenRepliesModel {
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var newest = Position(id: 0, sequence: -1)
     @ObservationIgnored private var baseline: Position?
-    @ObservationIgnored private var completed = false
-    @ObservationIgnored private var completionSuppressed = false
+    @ObservationIgnored private var completion: PendingCompletion?
+    @ObservationIgnored private var completionCheck: Task<Void, Never>?
     @ObservationIgnored private var delivered = Position(id: 0, sequence: -1)
     @ObservationIgnored private var playback = 0
 
@@ -60,6 +60,11 @@ public final class SpokenRepliesModel {
 
     /// Both Escape and the visible stop button use this. It does NOT disable future spoken replies or agent work.
     public func stop() {
+        if completion != nil { clearCompletion() }
+        stopPlayback()
+    }
+
+    private func stopPlayback() {
         playback += 1
         output.stop()
         isSpeaking = false
@@ -67,16 +72,17 @@ public final class SpokenRepliesModel {
 
     /// Recording discards pending completion authorization too, even if history has not arrived yet.
     func beginDictation() {
-        if completed { completionSuppressed = true }
-        stop()
+        completion?.suppressed = true
+        stopPlayback()
     }
 
     public func dismissError() { error = nil }
 
     public func resetConnection() {
         epoch += 1
-        ready = false; baseline = nil; completed = false; completionSuppressed = false
-        stop()
+        ready = false
+        clearCompletion()
+        stopPlayback()
     }
 
     public func observe(_ event: ThreadLiveEvent) {
@@ -84,41 +90,77 @@ public final class SpokenRepliesModel {
         switch event.kind {
         case .messageStart:
             // A duplicate start must not move the baseline after history catches up.
-            if baseline == nil || completed {
-                baseline = newest; completed = false; completionSuppressed = false
+            if baseline == nil || completion != nil {
+                clearCompletion()
+                baseline = newest
             }
         case .messageEnd:
             if baseline != nil {
-                completed = true
-                // Live completion can precede authoritative history or turn-idle by an arbitrary delay.
-                // Latch this decision now; ending dictation must never resurrect the reply.
-                completionSuppressed = completionSuppressed || dictation?.isBusy == true
+                if completion == nil { completion = PendingCompletion() }
+                // Ending dictation must never resurrect a reply that completed during recording.
+                if dictation?.isBusy == true { completion?.suppressed = true }
             }
         case .toolStart, .retry, .compaction:
             // Tool/progress prose isn't a final reply. A later assistant start can arm the final answer.
-            baseline = nil; completed = false; completionSuppressed = false
+            clearCompletion()
         default: break
         }
     }
 
-    /// Pass the epoch captured BEFORE the read. An old in-flight read cannot re-arm output after a reconnect.
+    var completionID: UUID? { completion?.id }
+
+    /// Run only for an observed live completion. Tree polling can miss the busy interval altogether.
+    func recheckCompletion(every interval: Duration, within window: Duration, refresh: @escaping @MainActor (UUID) -> Void) {
+        guard let completion, completion.deadline == nil else { return }
+        let clock = ContinuousClock()
+        let deadline = clock.now + window
+        self.completion?.deadline = deadline
+        completionCheck = Task { [weak self, id = completion.id] in
+            while !Task.isCancelled {
+                try? await clock.sleep(until: min(clock.now + interval, deadline))
+                guard !Task.isCancelled, let self, self.completionID == id else { return }
+                guard clock.now < deadline else { self.clearCompletion(); return }
+                refresh(id)
+            }
+        }
+    }
+
+    private func clearCompletion() {
+        baseline = nil
+        completion = nil
+        completionCheck?.cancel(); completionCheck = nil
+    }
+
     public func receive(_ page: TranscriptResponse, epoch: Int) {
+        receive(page, epoch: epoch, completionID: completionID)
+    }
+
+    /// Capture both identifiers before the read: an old response must not authorize a different reply or connection.
+    func receive(_ page: TranscriptResponse, epoch: Int, completionID: UUID?) {
         guard enabled, epoch == self.epoch else { return }
         guard page.available, !page.redacted else { resetConnection(); return }
         for entry in page.entries { newest = max(newest, Position(entry)) }
         guard ready else { ready = true; delivered = max(delivered, newest); return }
-        if completed, dictation?.isBusy == true { completionSuppressed = true }
-        guard completed, let baseline, !page.running,
-              let reply = page.entries.last(where: { $0.role == .assistant }),
-              Position(reply) > baseline, Position(reply) > delivered else { return }
-        let suppressed = completionSuppressed
-        self.baseline = nil; completed = false; completionSuppressed = false
-        delivered = max(delivered, Position(reply))
+        guard let completion, completion.id == completionID, let baseline else { return }
+        if let deadline = completion.deadline, ContinuousClock.now >= deadline { clearCompletion(); return }
+        if dictation?.isBusy == true { self.completion?.suppressed = true }
+        guard let reply = page.entries.last(where: { $0.role == .assistant }) else { return }
+        let position = Position(reply)
+        guard position > baseline, position > delivered else { return }
+        // Once a durable candidate is seen, waiting for idle may not substitute a different reply for it.
+        if let expected = completion.position, position != expected {
+            if position > expected { clearCompletion() }
+            return
+        }
+        if page.running { self.completion?.position = position; return }
+        let suppressed = self.completion?.suppressed == true
+        clearCompletion()
+        delivered = position
         guard !suppressed, reply.redacted != true, reply.inherited != true, reply.toolCalls?.isEmpty != false,
               let text = reply.text, dictation?.isBusy != true, canSpeak() else { return }
         let prose = SpeechText.prepare(text)
         guard !prose.isEmpty else { return }
-        stop()
+        stopPlayback()
         error = nil
         isSpeaking = true
         let run = playback
@@ -132,6 +174,13 @@ public final class SpokenRepliesModel {
             output.stop(); isSpeaking = false
             self.error = (error as? SpeechOutputError) ?? .failed
         }
+    }
+
+    private struct PendingCompletion {
+        let id = UUID()
+        var deadline: ContinuousClock.Instant?
+        var position: Position?
+        var suppressed = false
     }
 
     /// Durable entry keys can include multiple messages (`42.1`); lexical ordering would misorder `.10` and `.2`.

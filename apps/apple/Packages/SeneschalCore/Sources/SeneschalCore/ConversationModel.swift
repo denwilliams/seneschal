@@ -14,6 +14,9 @@ public struct ConversationTiming: Sendable {
     public var reconnectDelay: @Sendable (Int) -> Duration
     public var uncertainRetryDelay: @Sendable (Int) -> Duration
     public var maxUncertainRetries: Int
+    // The server shares its busy snapshot for 1 second. Start after that TTL and stop after five seconds.
+    var speechRecheckInterval: Duration = .milliseconds(1_100)
+    var speechCompletionWindow: Duration = .seconds(5)
 
     public init(reconnectDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(15, 1 << min($0, 4))) },
                 uncertainRetryDelay: @escaping @Sendable (Int) -> Duration = { .seconds(min(8, 1 << min($0, 3))) },
@@ -38,7 +41,9 @@ public final class ConversationModel {
     public private(set) var loadError: HarnessError?
     public private(set) var isLoadingOlder = false
     /// Attached only by an explicitly opted-in foreground client; absent on iOS and background conversations.
-    public var spokenReplies: SpokenRepliesModel?
+    public var spokenReplies: SpokenRepliesModel? {
+        didSet { if oldValue !== spokenReplies { oldValue?.setEnabled(false) } }
+    }
     /// What is typed and not sent. Memory-only per conversation, discarded with authorization/session loss.
     public var composerText: String {
         didSet { if composerText != oldValue { saveDraft(composerText) } }
@@ -77,7 +82,7 @@ public final class ConversationModel {
 
     public func stop() {
         streamTask?.cancel(); streamTask = nil
-        refreshTask?.cancel(); refreshTask = nil
+        refreshTask?.cancel(); refreshTask = nil; refreshQueued = false
         connection = .idle
         spokenReplies?.setEnabled(false)
         // The preview is only meaningful while the stream is attached.
@@ -128,6 +133,12 @@ public final class ConversationModel {
             guard let live = event.event else { return }
             spokenReplies?.observe(live)
             state.apply(live)
+            if live.kind == .messageEnd, let speech = spokenReplies {
+                speech.recheckCompletion(every: timing.speechRecheckInterval, within: timing.speechCompletionWindow) { [weak self] completionID in
+                    guard let self, self.refreshTask == nil else { return }
+                    self.requestRefresh(forSpeech: completionID)
+                }
+            }
             if live.kind == .messageEnd || live.kind == .toolEnd { requestRefresh() }
         case .resync:
             spokenReplies?.resetConnection()
@@ -144,11 +155,17 @@ public final class ConversationModel {
     // MARK: History
 
     /// Ask for the newest page. Requests made while one is in flight collapse into a single follow-up read.
-    public func requestRefresh() {
+    public func requestRefresh() { requestRefresh(forSpeech: nil) }
+
+    private func requestRefresh(forSpeech completionID: UUID?) {
         if refreshTask != nil { refreshQueued = true; return }
         refreshTask = Task { [weak self] in
-            await self?.refresh()
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
+            // A scheduled recheck may become obsolete before its task actually begins.
+            if completionID == nil || (self.connection == .live && self.spokenReplies?.completionID == completionID) {
+                await self.refresh()
+            }
+            guard !Task.isCancelled else { return }
             self.refreshTask = nil
             if self.refreshQueued { self.refreshQueued = false; self.requestRefresh() }
         }
@@ -158,11 +175,14 @@ public final class ConversationModel {
         guard !invalidated else { return }
         let speech = spokenReplies
         let speechEpoch = speech?.epoch
+        let speechCompletion = speech?.completionID
         do {
             let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
             if Task.isCancelled || invalidated { return }
             state.applyNewest(page)
-            if let speech, let speechEpoch, spokenReplies === speech { speech.receive(page, epoch: speechEpoch) }
+            if let speech, let speechEpoch, spokenReplies === speech {
+                speech.receive(page, epoch: speechEpoch, completionID: speechCompletion)
+            }
             loadError = nil
         } catch let error as HarnessError { loadError = error
         } catch is CancellationError {
