@@ -20,12 +20,12 @@ case "$(uname -m)" in
   aarch64|arm64) arch=arm64 ;;
   *) echo 'Unsupported Go smoke architecture' >&2; exit 1 ;;
 esac
-run_go version | grep -Fx "go version go1.27.2 linux/$arch"
+run_go version | grep -Fx "go version go1.27.4 linux/$arch"
 cd "$work"
 cat > go.mod <<'MOD'
 module harness.example/smoke
 
-go 1.27.2
+go 1.27.4
 MOD
 cat > main.go <<'GO'
 package main

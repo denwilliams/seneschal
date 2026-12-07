@@ -1,7 +1,7 @@
 # Bundled Go toolchain
 
 `Dockerfile.harness` (host-mode bash / explicitly allowed `exec`) and
-`Dockerfile.sandbox` (default Docker-mode bash) ship **Go 1.27.2** for Linux
+`Dockerfile.sandbox` (default Docker-mode bash) ship **Go 1.27.4** for Linux
 **amd64 and arm64**. The complete official distribution lives in `/usr/local/go`;
 `/usr/local/go/bin` is on the image's PATH, so `go` and `gofmt` work as the
 non-root `node` / `sandbox` users without shell-profile setup. Image-owned
@@ -13,8 +13,8 @@ unchanged; custom channel images must supply their own development tooling.
 
 ## Version and integrity
 
-We selected the latest stable Go release listed in the
-[official download metadata](https://go.dev/dl/?mode=json), checked **2026-10-11**.
+Go 1.27.4 was the latest supported patch on the Go 1.27 line in the
+[official download metadata](https://go.dev/dl/?mode=json) on **2026-12-07 UTC**.
 Like the bundled service CLIs, the shared `scripts/install-go.sh` pins a version
 and per-architecture SHA-256 digests, verifies before extraction, and rejects
 unsupported architectures before download. It selects the **target image's**
@@ -23,14 +23,24 @@ Downloads use versioned HTTPS URLs, not `latest` or a vendor installer script.
 
 | Archive | SHA-256 |
 | --- | --- |
-| `go1.27.2.linux-amd64.tar.gz` | `ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5` |
-| `go1.27.2.linux-arm64.tar.gz` | `94f3e30b8e374bc285e7dadc11e0865726b9bc6e85b841ccceaabc0214c6b7c8` |
+| `go1.27.4.linux-amd64.tar.gz` | `7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840` |
+| `go1.27.4.linux-arm64.tar.gz` | `3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92` |
 
 The full toolchain, standard-library sources, and license remain in runtime;
 download archives and installer utilities stay in a disposable build stage.
 Following [upstream installation guidance](https://go.dev/doc/install), the
 installer refuses to overlay an existing Go tree. These are upstream integrity
 pins, not independently verified signatures or a reproducible-build claim.
+
+For [#57](https://github.com/denwilliams/seneschal/issues/57), on 2026-12-07 UTC we
+checked the [official Go vulnerability database](https://vuln.go.dev/) OSV records
+GO-2026-6848 through GO-2026-6858. All list the `toolchain` package with the
+1.27 affected interval `[1.27.0-0, 1.27.4)`: Go 1.27.2 is in that interval and
+Go 1.27.4 is outside it. The ten records other than GO-2026-6855 have no GOOS
+or GOARCH restriction on their affected packages, so the range check applies to
+both Linux amd64 and arm64. GO-2026-6855 is Darwin-only and does not apply to
+either Linux image. This check covers the named advisories and their declared
+platforms, not exploitability in a particular runtime or the rest of the image.
 
 To upgrade, change the version and **both** digests in `install-go.sh`, verify
 against upstream metadata and downloaded archives, update this document and
@@ -86,7 +96,8 @@ It uses a disposable HOME with fresh caches, clears inherited environment/config
 sets `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOSUMDB=off`, and tests pure Go with
 `CGO_ENABLED=0`. No forced GOROOT masks errors in runtime copying/discovery.
 The existing `.github/workflows/bundled-clis.yml` runs both service CLI and Go
-smokes on native amd64/arm64 runners for both images (four jobs). Each job
+smokes for both images on native amd64 runners on pull requests and on native
+amd64 and arm64 runners on `main`. Each job
 also calls `smoke-go-image`: it uses the actual `buildCreateArgs`/`buildExecArgs`
 and `buildRunArgs` implementations to execute both reused and throwaway
 non-root, network-none login-shell paths. It checks the untouched image
@@ -107,6 +118,25 @@ sh scripts/install-go.sh "$(dpkg --print-architecture)" /tmp/go-check
 PATH=/tmp/go-check/bin:$PATH GOTOOLCHAIN=local sh scripts/smoke-go.sh
 ```
 
-That verifies downloads/native execution, not final image wiring. Installation
-only takes effect in **rebuilt images and new/recreated containers**; it does not
-modify existing sandboxes or the running harness.
+That verifies downloads/native execution, not final image wiring.
+
+## Rollout (operator only)
+
+After review and merge, rebuild and smoke both images from the approved commit
+on the deployment architecture(s). Record the prior image IDs/digests before
+retagging. For the local Compose setup, use the existing deployment's Compose
+files and the configured sandbox image reference if different from the default:
+
+```sh
+docker compose build harness
+docker build -f Dockerfile.sandbox -t seneschal-sandbox:latest .
+```
+
+When rollout is approved, recreate the harness service with the same Compose
+files, mounts and configuration. For reused Docker sandboxes, drain active work,
+push or save anything needed from container-local `/repos`, then remove the old
+containers so the next command creates a sandbox from the rebuilt image.
+Restarting containers or retagging an image alone does not replace their
+filesystem. Verify `go version` in newly created containers. To roll back if
+needed, restore the previous image references and recreate the affected
+containers again; the prior Go version still has the advisory exposure.
