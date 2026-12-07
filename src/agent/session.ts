@@ -157,6 +157,8 @@ export interface CreateThreadSessionOptions {
   /** Harness schedules.timezone, also used by get_current_time even when scheduling is disabled. */
   defaultTimezone?: string;
   initialUserId?: string;
+  /** Retained Slack input can wait for its own thread's recovered work instead of being refused. */
+  waitForRecoveredTurn?: boolean;
   /** Enables post_message. Omit to withhold channel posting in this channel. */
   poster?: ChannelPoster;
   /** Enables post_to_channel when this channel has `share.postTo` targets. Omit to withhold it. */
@@ -1028,11 +1030,17 @@ export async function createThreadSession(opts: CreateThreadSessionOptions): Pro
     // New means no request was ever admitted here (not merely "no fork yet"): a crash between creating the fork and
     // submitting must not skip the one-time history read on the retry.
     isNewConversation = (await store.admittedRequests(threadKey)) === 0;
-    conversationId = await store.conversationIdFor(threadKey);
+    const id = await store.conversationIdFor(threadKey);
+    conversationId = id;
     // A turn resumed after a restart is still running here with ITS speaker and tools; a live session binding over it
     // would let that turn's remaining tool calls run as someone else.
-    if (bindings.isRecovered(conversationId) && (await store.liveRequests(conversationId)).length > 0) {
-      throw new Error("A request in this thread that was interrupted by a restart is still being resumed. Please try again in a moment.");
+    while (bindings.isRecovered(conversationId)) {
+      const requests = await store.liveRequests(conversationId);
+      if (requests.length === 0) break;
+      if (!opts.waitForRecoveredTurn) {
+        throw new Error("A request in this thread that was interrupted by a restart is still being resumed. Please try again in a moment.");
+      }
+      await Promise.all(requests.map(({ requestId }) => store.awaitRequest(id, requestId)));
     }
     // A live session must not replace a held or recovering thread's tool profile.
     store.setThreadProfile(threadKey, { tools: names.filter((name) => registered.has(name)), instructions: threadInstructions(opts) });

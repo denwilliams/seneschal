@@ -2,7 +2,7 @@ import { ensureThreadRoot, spawnedRequestId } from "./thread-conversations.ts";
 import { isCoordinatorKey, type ThreadTransition } from "../agent/durable/thread-routing-docs.ts";
 import type { ThreadToolInput } from "../agent/thread-tools.ts";
 import { TurnSteering, steeringText } from "../agent/steering.ts";
-import { isSubagentRunKey } from "../agent/durable/channel-store.ts";
+import { isSubagentRunKey, RecoveryBlockedError } from "../agent/durable/channel-store.ts";
 import { approvalCapabilities } from "../workspace/subagents.ts";
 import { ConsoleMergeApprovals, CONSOLE_MERGE_VERIFY_ACTION } from "../factory/workflow/console-approvals.ts";
 import { canApprove, resolveMergeRules } from "../factory/workflow/merge.ts";
@@ -582,6 +582,14 @@ export interface DelegatedRunResult {
 }
 
 type AgentRunResult = DelegatedRunResult;
+type AgentRunOptions = {
+  scheduled?: Pick<ScheduledTask, "timezone">;
+  scheduledThread?: boolean;
+  taskTracker?: TaskRunTracker;
+  requestId?: string;
+  steering?: TurnSteering;
+  retainedReply?: boolean;
+};
 
 /** Convert the agent's explicit outcome into the scheduler's durable outcome. */
 export function shouldResumeWaitingTask(
@@ -2546,6 +2554,41 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
   private replyInputs?: Map<string, Promise<void>>;
 
+  /** Live Slack delivery and recovery share the same durable payload and in-process ownership. */
+  private async runRetainedReply(client: WebClient, channel: ResolvedChannel, id: string, msg: IncomingMessage, replay = false): Promise<void> {
+    const inputs = this.replyInputs ??= new Map();
+    // A retry may release the hold while its previous attempt is still unwinding. Recheck
+    // the saved receipt after that attempt, rather than joining it and losing the retry.
+    if (replay) await inputs.get(id)?.catch(() => undefined);
+    const active = inputs.get(id);
+    if (active) return active;
+    const { steeringTarget, ...input } = msg;
+    const run = (async () => {
+      const config = this.config;
+      const current = resolveChannel(config, this.opts.dataDir, channel.ref, this.registry).channel;
+      if (!current) return;
+      const retained = await withChannelRuntime(this.baseSessionOptions(current, config), ({ store }) =>
+        store.retainReplyInput(id, JSON.stringify(input)));
+      if (retained.done) return;
+      try {
+        await this.handle(client, { ...JSON.parse(retained.messageJson), arrivalRecorded: true, steeringTarget: replay ? undefined : steeringTarget }, id, true);
+      } catch (error) {
+        if (!(error instanceof RecoveryBlockedError)) throw error;
+        // A hold does not consume the input. Leave the original speaker and payload intact,
+        // and keep the warning separate from the reply's delivery receipt.
+        if (!replay) await client.chat.postMessage({ channel: msg.channelId, thread_ts: msg.threadTs, text: `:warning: ${error.message}` });
+        return;
+      }
+      // A no-longer-authorized speaker is rejected by handle too; retire that input rather
+      // than unexpectedly dispatching it if permissions are restored after another restart.
+      const latest = this.config;
+      const destination = latest === config ? current : resolveChannel(latest, this.opts.dataDir, channel.ref, this.registry).channel;
+      if (destination) await withChannelRuntime(this.baseSessionOptions(destination, latest), ({ store }) => store.completeReplyInput(id));
+    })().finally(() => inputs.delete(id));
+    inputs.set(id, run);
+    return run;
+  }
+
   private async handle(client: WebClient, msg: IncomingMessage, requestId?: string, admittedReply = false): Promise<void> {
     // Capture arrival BEFORE asynchronous channel/history/workflow lookups. A slow lookup
     // must not turn pre-response input into an apparent reaction after completion.
@@ -2583,23 +2626,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
     // Persist the input BEFORE waiting on a streaming source. Recovery re-enters here under
     // current policies; stable Slack request IDs and the delivery ledger make replay harmless.
-    const replyPost = !isDm && msg.threadTs && await this.isReplyPost(client, msg.channelId, msg.userId, msg.threadTs);
-    if (replyPost && !admittedReply) {
-      const id = requestId ?? `slack:${channel.ref.id}:${msg.ts}`;
-      const { steeringTarget: _owner, ...input } = msg;
-      const retained = await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) =>
-        store.retainReplyInput(id, JSON.stringify(input)));
-      if (retained.done) return;
-      this.replyInputs ??= new Map();
-      const active = this.replyInputs.get(id);
-      if (active) return active;
-      const run = (async () => {
-        await this.handle(client, { ...JSON.parse(retained.messageJson), steeringTarget: msg.steeringTarget }, id, true);
-        await withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(id));
-      })();
-      this.replyInputs.set(id, run);
-      try { await run; } finally { this.replyInputs.delete(id); }
-      return;
+    if (!admittedReply && !isDm && msg.threadTs && await this.isReplyPost(client, msg.channelId, msg.userId, msg.threadTs)) {
+      return this.runRetainedReply(client, channel, requestId ?? `slack:${channel.ref.id}:${msg.ts}`, msg);
     }
 
     // A channel first spoken to today should still consolidate tonight; the
@@ -2703,7 +2731,8 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     // A message in a workflow run's status thread is told which run it is and where the run stands.
     const runContext = msg.threadTs && channel.factory ? await this.factoryPresence.contextForThread(channel, msg.threadTs) : undefined;
     // Reactions carry their own event identity, not the source message's ID.
-    await this.runAgent(client, channel, threadKey, threadTs, msg, runContext ? `${runContext}\n\n${prompt}` : prompt, { requestId: requestId ?? `slack:${channel.ref.id}:${msg.ts}` });
+    await this.runAgent(client, channel, threadKey, threadTs, msg, runContext ? `${runContext}\n\n${prompt}` : prompt,
+      { requestId: requestId ?? `slack:${channel.ref.id}:${msg.ts}`, retainedReply: admittedReply });
   }
 
   private scheduleRecentConversationSummary(channel: ResolvedChannel, threadKey: string): void {
@@ -2824,7 +2853,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     threadTs: string,
     msg: IncomingMessage,
     prompt: string,
-    options?: { scheduled?: Pick<ScheduledTask, "timezone">; scheduledThread?: boolean; taskTracker?: TaskRunTracker; requestId?: string; steering?: TurnSteering },
+    options?: AgentRunOptions,
   ): Promise<AgentRunResult> {
     const queueKey = `${channel.ref.id}:${threadKey}`;
     // Only real incoming Slack messages steer; internal jobs/delegations still enter via FIFO.
@@ -3228,7 +3257,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     threadTs: string,
     msg: IncomingMessage,
     prompt: string,
-    options?: { scheduled?: Pick<ScheduledTask, "timezone">; scheduledThread?: boolean; taskTracker?: TaskRunTracker; requestId?: string; steering?: TurnSteering },
+    options?: AgentRunOptions,
     turnConfig: HarnessConfig = this.config,
   ): Promise<AgentRunResult> {
     // Normal conversational replies do not create records. Scheduled runs and
@@ -3301,6 +3330,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           threadTs,
           ...(options?.scheduled ? { threadConversations: undefined, template: this.baseSessionOptions(channel, turnConfig) } : {}),
           initialUserId: msg.userId,
+          ...(options?.retainedReply ? { waitForRecoveredTurn: true } : {}),
         });
         isNewConversation = thread.isNewConversation;
         newSessionTimings = thread.timings;
@@ -3522,6 +3552,11 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
+      if (options?.retainedReply && err instanceof RecoveryBlockedError) {
+        await stream.discard({ recordDelivery: false });
+        task.finish("failed", detail);
+        throw err;
+      }
       if (shouldRenderNoResponseForAgentError(err, activeModelRef)) {
         logger.warn(`agent run exhausted codex usage in ${channel.ref.id}: ${detail}`);
         // This is still a final Slack render. Keep a channel_not_found (or
@@ -3918,10 +3953,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       if (replies.length) setTimeout(() => {
         // Do not acquire a runtime inside its own opening gate. Each reply waits only for its
         // source; one busy discussion must not block recovery of independent threads.
-        for (const reply of replies) void this.handle(client, JSON.parse(reply.messageJson), reply.requestId)
-          // A no-longer-authorized speaker is rejected by handle too; retire that input rather
-          // than unexpectedly dispatching it if permissions are restored after another restart.
-          .then(() => withChannelRuntime(this.baseSessionOptions(channel, this.config), ({ store }) => store.completeReplyInput(reply.requestId)))
+        for (const reply of replies) void this.runRetainedReply(client, channel, reply.requestId, JSON.parse(reply.messageJson), true)
           .catch((err) => logger.warn(`reply recovery failed for ${reply.requestId}`, err));
       }, 0).unref();
       // Do not acquire the runtime while its recovery gate is still opening.

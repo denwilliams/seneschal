@@ -2615,6 +2615,11 @@ an original model alone does not release a persisted model hold: use `retry` onc
 access is restored. Scheduled, dream and subagent work that is not held is still
 abandoned on restart, not restarted in a new model or role.
 
+Slack replies saved before submission stay queued while their conversation is held.
+After retry, a saved reply waits for the interrupted turn and then runs as its
+original speaker, if still allowed, without needing Slack to resend it. Discard
+abandons interrupted turns, not these separate, unsubmitted Slack replies.
+
 Changing just the default keeps idle threads and their history: the next turn
 follows the new default unless the thread has a still-allowed model pin. An idle
 thread whose pin was removed falls back to the configured channel default. For

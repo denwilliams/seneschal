@@ -6,9 +6,10 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { withChannelRuntime } from "../agent/session.ts";
+import { recoveryTarget } from "../agent/durable/channel-store.ts";
 import { ensureThreadRoot, spawnedRequestId } from "./thread-conversations.ts";
 import { fixture, gate, until, type Post } from "./fixtures/coordinator.ts";
 
@@ -435,6 +436,108 @@ test("SIGKILL after streaming reply admission recovers the reply without Slack r
   await f.emit("150.2", "Durable waiting reply", saved.answerTs, "U2");
   assert.equal(f.faux.state.callCount, 2);
   assert.equal((await (await f.store()).listThreads()).length, 2);
+});
+
+
+test("restart retains a Slack reply to a held thread and an authorized retry runs it once", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t), started = gate(), recovering = gate(), finish = gate();
+  t.after(() => finish.resolve());
+  const alternate = fauxProvider({ provider: "alternate", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
+  f.harness.opts.modelRuntime.registerNativeProvider(alternate.provider);
+  const config = f.harness.config.channels.general;
+  config.allowUsers = ["U1", "U2"];
+  f.faux.setResponses([fauxAssistantMessage("Initial answer"), fauxAssistantMessage("First reply answer")]);
+  await f.send("155.1", "Initial question");
+  const root = f.messages.find((m) => m.text === "Initial answer")!.ts;
+  await f.send("155.2", "First reply", root);
+  const store = await f.store();
+  f.faux.setResponses([async (_context, options) => {
+    started.resolve();
+    await new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+    return fauxAssistantMessage("Interrupted", { stopReason: "aborted" });
+  }]);
+  await store.submit(root, { requestId: "interrupted-turn", content: "Active reply", userId: "U1" });
+  await started.promise;
+  const requestId = "slack:C1:155.3";
+  const savedJson = JSON.stringify({ channelId: "C1", channelType: "channel", userId: "U2", ts: "155.3", threadTs: root,
+    text: "Saved before submission" });
+  await store.retainReplyInput(requestId, savedJson);
+  const handle = f.harness.handle.bind(f.harness);
+  let attempted = gate();
+  let replaying = 0;
+  f.harness.handle = async (...args: unknown[]) => {
+    if (args[2] !== requestId) return handle(...args);
+    replaying++;
+    attempted.resolve();
+    try { return await handle(...args); } finally { replaying--; }
+  };
+
+  config.model = "alternate/model";
+  config.models = ["alternate/model"];
+  await f.restart();
+  let reopened = await f.store();
+  const [hold] = await reopened.blocked();
+  assert.equal(hold?.threadKey, root);
+  assert.equal(hold.isolated, true);
+  await attempted.promise;
+  await until(() => replaying === 0 && !f.harness.replyInputs?.size);
+  assert.equal(await reopened.requestOutcome(root, requestId), undefined);
+  assert.equal(await reopened.deliveryState(requestId), undefined, "the hold notice is not an answer receipt");
+  assert.deepEqual(await reopened.pendingReplyInputs(), [{ requestId, messageJson: savedJson, done: false }]);
+  assert.equal(f.faux.state.callCount, 3);
+  assert.equal(alternate.state.callCount, 0);
+
+  config.models = ["alternate/model", "fixture/model"];
+  attempted = gate();
+  await f.restart();
+  reopened = await f.store();
+  // Restoring model access and reopening does not release the hold.
+  await attempted.promise;
+  await until(() => replaying === 0 && !f.harness.replyInputs?.size);
+  assert.deepEqual(await reopened.pendingReplyInputs(), [{ requestId, messageJson: savedJson, done: false }]);
+  const retry = `!recovery retry ${recoveryTarget(hold)}`;
+  await f.send("156.1", retry, undefined, "UDENIED");
+  assert.equal((await reopened.blocked()).length, 1);
+
+  const awaitRequest = reopened.awaitRequest.bind(reopened);
+  let interruptedWaiters = 0;
+  reopened.awaitRequest = (conversationId, id) => {
+    if (id === "interrupted-turn") interruptedWaiters++;
+    return awaitRequest(conversationId, id);
+  };
+  f.faux.setResponses([async (context) => {
+    assert.doesNotMatch(JSON.stringify(context.messages), /Saved before submission/);
+    recovering.resolve();
+    await finish.promise;
+    return fauxAssistantMessage("Resumed old answer");
+  }]);
+  let savedCalls = 0;
+  alternate.setResponses([async (context) => {
+    const text = JSON.stringify(context.messages);
+    assert.match(text, /Resumed old answer/);
+    assert.match(text, /<@U2> says:.*Saved before submission/);
+    savedCalls++;
+    return fauxAssistantMessage("Recovered saved reply");
+  }]);
+  attempted = gate();
+  await f.send("156.2", retry);
+  await Promise.all([recovering.promise, attempted.promise]);
+  // Both the old turn's delivery and the new reply are waiting for the recovered turn.
+  await until(() => interruptedWaiters >= 2);
+  assert.equal((await reopened.blocked()).length, 0);
+  assert.equal(await reopened.requestOutcome(root, requestId), undefined);
+  assert.equal((await reopened.pendingReplyInputs()).length, 1);
+  finish.resolve();
+  await until(() => f.messages.some((m) => m.text === "Recovered saved reply"));
+  await until(async () => (await reopened.pendingReplyInputs()).length === 0);
+  assert.equal((await reopened.requestOutcome(root, requestId))?.status, "answered");
+  assert.equal(f.messages.find((m) => m.text === "Recovered saved reply")?.thread_ts, root);
+  await f.restart();
+  assert.deepEqual(await (await f.store()).pendingReplyInputs(), []);
+  assert.equal(savedCalls, 1);
+  assert.equal(f.faux.state.callCount, 4, "old model ran only the interrupted turn");
+  assert.equal(alternate.state.callCount, 1, "new default ran the saved reply once, without Slack redelivery");
+  assert.equal(f.messages.filter((m) => m.text === "Recovered saved reply").length, 1);
 });
 
 
