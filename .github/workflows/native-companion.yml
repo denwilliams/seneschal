@@ -4,13 +4,20 @@ on:
     paths:
       - 'apps/apple/**'
       - '.github/workflows/native-companion.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/apple/**'
+      - '.github/workflows/native-companion.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: native-companion-${{ github.ref }}
+  group: native-companion-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   mac:
+    if: github.event_name == 'pull_request'
     name: Native builds, tests and synthetic workflow captures
     runs-on: macos-15
     timeout-minutes: 35
@@ -66,3 +73,64 @@ jobs:
             apps/apple/build/workflow-attachments
             docs/screenshots/native-workflows/*.png
           if-no-files-found: warn
+
+  mac-download:
+    # PRs validate the Release product without a production service or signing secret.
+    # Only main gets the documented download; same-repo PRs get a clearly marked,
+    # short-lived inspection artifact so reviewers can check the actual archive.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    name: Build and validate the Mac Release download
+    runs-on: macos-15 # Standard Apple silicon runner
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the project generator
+        run: brew install xcodegen
+      - name: Shared Swift tests (Release)
+        run: swift test -c release
+        working-directory: apps/apple/Packages/SeneschalCore
+      - name: Build the ad-hoc-signed Mac app
+        run: |
+          xcodegen generate
+          # Do not inject Xcode's local debugger entitlement; keep the app's own entitlements.
+          xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac \
+            -configuration Release -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build-download -clonedSourcePackagesDirPath "$RUNNER_TEMP/mac-source-packages" \
+            ARCHS=arm64 CODE_SIGN_IDENTITY=- \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--options runtime" build
+        working-directory: apps/apple
+      - name: Package, verify and smoke-test the archived Mac app
+        run: |
+          bash scripts/package-mac-download.sh build-download/Build/Products/Release/Seneschal.app \
+            "$RUNNER_TEMP/mac-source-packages/checkouts/FluidAudio" "$RUNNER_TEMP/mac-download"
+        working-directory: apps/apple
+      - name: Upload the Mac testing download
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Seneschal-macOS-arm64-Release-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mac-download/Seneschal-macOS-arm64.zip
+            ${{ runner.temp }}/mac-download/SHA256SUMS.txt
+            ${{ runner.temp }}/mac-download/build-info.txt
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+      - name: Upload the untrusted PR archive for inspection only
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: UNSUPPORTED-PR-${{ github.event.pull_request.number }}-Seneschal-macOS-arm64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mac-download/Seneschal-macOS-arm64.zip
+            ${{ runner.temp }}/mac-download/SHA256SUMS.txt
+            ${{ runner.temp }}/mac-download/build-info.txt
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+          if-no-files-found: error

@@ -11,7 +11,7 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    # Local builds only. Nothing here is signed for distribution.
+    # Ad hoc for local and CI testing; no Developer ID or provisioning.
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "-"
     DEVELOPMENT_TEAM: ""
@@ -22,7 +22,9 @@ packages:
   # On-device speech recognition (Parakeet through Core ML). Apple silicon only.
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    from: "0.18.5"
+    # v0.18.5. Before upgrading, review the notices and resource exclusion in
+    # scripts/package-mac-download.sh.
+    revision: "84f3724aa6fd7b53cb90360270acdf0276665fb4"
 targets:
   SeneschalMac:
     type: application

@@ -12,6 +12,56 @@ MockHarness/server.mjs   deterministic synthetic harness for development and scr
 project.yml              xcodegen spec (the .xcodeproj is generated, not committed)
 ```
 
+## Download the Mac testing build
+
+The [Native companion workflow](https://github.com/denwilliams/seneschal/actions/workflows/native-companion.yml)
+produces a Release build for **Apple silicon (`arm64`), macOS 14.0 or later**. It
+runs on pushes to `main` that change `apps/apple/` or the native workflow. To run
+it on demand (requires repository write access), choose **Actions → Native
+companion → Run workflow**, select `main`, then click **Run workflow**. It uses
+the standard GitHub-hosted `macos-15` Apple silicon image with Xcode 16.4;
+`build-info.txt` records the actual toolchain used. The minimum version is checked
+against the binary; the CI launch test runs on the runner OS, not on macOS 14.
+
+1. Open the successful `main` run in GitHub Actions and, while signed in, download
+   `Seneschal-macOS-arm64-Release-<commit SHA>` under **Artifacts**. Downloads
+   are retained for 14 days. Do not use `UNSUPPORTED-PR-*` inspection artifacts or
+   `native-workflows` test results as app downloads.
+2. Extract the outer Actions archive. Review `build-info.txt` for the commit,
+   configuration, architecture, minimum macOS, resolved FluidAudio revision and
+   launch-check result. In that directory, run `shasum -a 256 -c SHA256SUMS.txt`
+   and check that it reports `OK`.
+   The checksum checks integrity; it does not authenticate the publisher. Use the
+   run for the expected commit in this repository.
+3. Double-click the inner `Seneschal-macOS-arm64.zip` in Finder (or use
+   `ditto -x -k Seneschal-macOS-arm64.zip .`), then copy the entire `Seneschal.app`
+   to Applications. `codesign --verify --deep --strict --verbose=2 /Applications/Seneschal.app`
+   checks the app signature and sealed bundle; it does not establish Gatekeeper trust.
+4. Open the app and enter the web console URL for your harness. If prompted, sign
+   in through Cloudflare Access as you would for the web console. There is no
+   bundled harness address or credential. See [Signing in](#signing-in) for sending
+   requirements. The first use of dictation still downloads the on-device model;
+   see [Voice input](#voice-input). The app bundles license notices but omits
+   FluidAudio's unused LuxTTS dictionary; neither dictation nor macOS spoken
+   replies use it.
+
+This build is **ad-hoc-signed and not Apple-notarized**. Ad-hoc signing seals the
+bundle but does not identify a developer. Developer ID signing uses an
+Apple-issued certificate to identify the publisher; notarization is a separate
+Apple service that checks a submitted build. Neither is used here.
+
+A browser download can be quarantined and blocked by Gatekeeper. If macOS says
+it cannot verify the developer or check the app for malicious software, first
+verify you have the expected Actions run and that the checksum and signature
+above pass. If you choose to trust this specific copy, attempt to open it once,
+then follow Apple's [per-app override instructions](https://support.apple.com/en-us/102445):
+**System Settings → Privacy & Security → Open Anyway**, then confirm the prompt
+if offered. This exception may be blocked by device policy. Do not override a
+malware or damaged-app alert, disable Gatekeeper, or strip quarantine. A verified
+copy does not need local re-signing. If verification fails, download it again or
+build it yourself from the reviewed source; re-signing a failed download would
+not establish its integrity or origin.
+
 ## Build and test
 
 Needs Xcode and `xcodegen` (`brew install xcodegen`).
@@ -32,7 +82,7 @@ xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac -derivedDataPath bu
 xcodebuild -project Seneschal.xcodeproj -scheme SeneschalPhone -destination 'generic/platform=iOS Simulator' -derivedDataPath build build
 ```
 
-Builds are signed ad hoc for local use. No signing identity or provisioning is configured.
+Local builds are signed ad hoc. No Developer ID certificate or provisioning is configured.
 
 ## Run against a harness
 
