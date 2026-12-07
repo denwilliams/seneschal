@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { Document, isAlias, isMap, isNode, isScalar, parse as parseYaml, parseDocument, visit } from "yaml";
 import { parseConfigText } from "./load.ts";
-import { ContextSchema, RecentConversationsSchema } from "./schema.ts";
+import { ContextSchema, DefaultsSchema, RecentConversationsSchema } from "./schema.ts";
 import { assertWritable, audit, backUp, replaceAtomically, serialised, type ReloadResult } from "./edit.ts";
 import { expectedTree, normalizeTree, patchText, type TextEdit } from "./edit-text.ts";
 
@@ -123,6 +123,28 @@ function rootMessageValue(v: unknown, doc: Document, path: string[]) {
     ...(present ? { value } : {}) };
 }
 
+const compactionDefault = DefaultsSchema.parse({}).compaction.backgroundFraction;
+const validCompactionFraction = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0 && value < 1;
+/** Block mappings only: a flow edit would reserialize siblings and their references/comments. */
+function compactionValue(raw: Record<string, unknown>, doc: Document) {
+  const path = ["defaults", "compaction", "backgroundFraction"];
+  const present = hasPath(raw, path);
+  const value = record(raw.defaults) && record(raw.defaults.compaction) ? raw.defaults.compaction.backgroundFraction : undefined;
+  let basic = true;
+  for (let depth = 0; depth <= path.length; depth++) {
+    const node = nodeAtStringPath(doc, path.slice(0, depth));
+    if (isAlias(node) || isNode(node) && (node.anchor || node.tag)) basic = false;
+    if (depth < path.length && node !== undefined && node !== null
+      && !(isScalar(node) && node.value === null && node.source === "") && !(isMap(node) && !node.flow)) basic = false;
+    if (isMap(node) && depth < path.length) {
+      const key = node.items.find((pair) => isScalar(pair.key) && String(pair.key.value) === path[depth])?.key;
+      if (isNode(key) && (key.anchor || key.tag)) basic = false;
+    }
+  }
+  return { basic: basic && (!present || typeof value === "number" && Number.isFinite(value)), present,
+    ...(present ? { value } : {}), defaultFraction: compactionDefault };
+}
+
 /** Inspection does not require a valid schema, so an operator can fix invalid settings in either mode. */
 export function inspectOperatorConfig(text: string) {
   const raw: unknown = parseYaml(text) ?? {};
@@ -159,7 +181,7 @@ export function inspectOperatorConfig(text: string) {
     })(),
     contextDefaults,
     recentConversationDefaults: recentDefaults,
-    defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]) },
+    defaults: { ...values(raw.defaults), context: contextValues(raw.defaults, doc, ["defaults", "context"]), compaction: compactionValue(raw, doc) },
     channels: Object.entries(record(raw.channels) ? raw.channels : {}).map(([key, value]) => ({ key, ...values(value),
       respondToRootMessages: rootMessageValue(value, doc, ["channels", key, "respondToRootMessages"]),
       context: contextValues(value, doc, ["channels", key, "context"]) })),
@@ -212,6 +234,12 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
         if (!form.schedules.basic) throw new OperatorConfigError(422, "schedules.timezone uses a reference, alias, or unsupported YAML shape. Edit schedules explicitly in Raw YAML (use a block mapping with a literal timezone for Basic settings).");
         if (!edit.remove && !validTimezone(edit.value)) throw new OperatorConfigError(422, "schedules.timezone requires a non-empty timezone accepted by the runtime, such as UTC or Australia/Sydney.");
       }
+      const compactionField = p.length === 3 && p[0] === "defaults" && p[1] === "compaction" && p[2] === "backgroundFraction";
+      if (compactionField) {
+        if (edit.remove && !hasPath(parseYaml(patched), p)) continue;
+        if (!form.defaults.compaction.basic) throw new OperatorConfigError(422, "defaults.compaction.backgroundFraction uses a reference, alias, anchor or unsupported YAML shape. Edit it explicitly in Raw YAML; use block mappings with a literal number for Basic settings.");
+        if (!edit.remove && !validCompactionFraction(edit.value)) throw new OperatorConfigError(422, "defaults.compaction.backgroundFraction requires a finite numeric fraction strictly between 0 and 1 (for example 0.5); remove the override to restore the built-in default.");
+      }
       const scalar = edit.remove || typeof edit.value === "string";
       const recentPath = p.length === 3 && p[0] === "defaults" && p[1] === "recentConversations"
         || p.length === 4 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && p[2] === "recentConversations";
@@ -240,7 +268,7 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
           throw new OperatorConfigError(422, "This channel, value, reference or YAML alias cannot be edited safely in Basic settings. Edit it explicitly in Raw YAML; the draft is unchanged.");
         }
       }
-      const allowed = timezonePath || rootMessageField || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
+      const allowed = timezonePath || compactionField || rootMessageField || contextField || recentPath && recentFields.includes(p.at(-1)!) && (edit.remove || validRecentValue(p.at(-1)!, edit.value))
         || scalar && (p.length === 2 && p[0] === "defaults" && ["model", "thinkingLevel", "preferences"].includes(p[1]!)
         || p.length === 3 && p[0] === "channels" && form.channels.some((c) => c.key === p[1]) && fields.some((field) => field === p[2]))
         || entry && !!connector && edit.remove
@@ -253,6 +281,7 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
       if (edit.remove && !hasPath(parseYaml(patched), p)) continue;
       try { next = patchText(patched, [edit]); }
       catch (error) {
+        if (compactionField) throw new OperatorConfigError(422, "Cannot safely patch defaults.compaction.backgroundFraction; edit it in Raw YAML. The draft is unchanged.");
         if (timezonePath) throw new OperatorConfigError(422, "Cannot safely patch schedules.timezone; edit it in Raw YAML. " + (error instanceof Error ? error.message : "Unsupported YAML shape."));
         throw error;
       }

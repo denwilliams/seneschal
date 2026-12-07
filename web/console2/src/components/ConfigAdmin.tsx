@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ConnectorSettings, type ConnectorForm } from "./ConnectorSettings";
 import { RecentConversationSettings, type RecentForm } from "./RecentConversationSettings";
 import { ContextSettings, type ContextForm } from "./ContextSettings";
+import { CompactionSettings, compactionNumber, type CompactionForm } from "./CompactionSettings";
 import { RootMessageSettings, type RootMessageForm } from "./RootMessageSettings";
 import { SecretAdmin } from "./SecretAdmin";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { apiUrl, ApiError } from "@/lib/api";
 const YamlEditor = lazy(() => import("@/components/YamlEditor").then((module) => ({ default: module.YamlEditor })));
 
 type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm; context: ContextForm };
-interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields; channels: (Fields & { key: string; respondToRootMessages: RootMessageForm })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
+interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string }; defaults: Fields & { compaction: CompactionForm }; channels: (Fields & { key: string; respondToRootMessages: RootMessageForm })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
 interface Edit { path: string[]; value?: unknown; remove?: boolean; yaml?: string; create?: boolean }
 interface Snapshot { text: string; revision: string }
 interface Saved { saved: boolean; applied: boolean; revision: string; warnings: string[] }
@@ -84,6 +85,11 @@ export function ConfigAdmin({ active }: { active: boolean }) {
     const pending = [...edits, ...(connectorYaml === undefined ? [] : [{ path: ["connectors", connector], yaml: connectorYaml }]), ...extra];
     if (!pending.length) return text;
     const typed = pending.map((edit) => {
+      if (edit.path.join(".") === "defaults.compaction.backgroundFraction" && !edit.remove) {
+        const value = compactionNumber(edit.value);
+        if (value === undefined) throw new Error("Compaction background fraction must be a finite number strictly between 0 and 1, such as 0.5. Uncheck the override to restore the default.");
+        return { ...edit, value };
+      }
       if (edit.path.at(-2) === "context" && !edit.remove) {
         if (!(typeof edit.value === "number" || typeof edit.value === "string" && /^\d+$/.test(edit.value)) || !Number.isSafeInteger(Number(edit.value)) || Number(edit.value) < 0) {
           throw new Error("context." + edit.path.at(-1) + " must be a nonnegative integer (0 disables backfill). Clear or uncheck the override to inherit.");
@@ -133,6 +139,13 @@ export function ConfigAdmin({ active }: { active: boolean }) {
       : path[0] === "schedules" ? { ...previous, schedules: { ...previous.schedules, timezone: value, present: value !== undefined } }
       : { ...previous, channels: previous.channels.map((c) => c.key === path[1] ? { ...c, [path[2]!]: value } : c) }));
   }
+  function changeCompaction(value?: string) {
+    setMessage(""); setError("");
+    const path = ["defaults", "compaction", "backgroundFraction"];
+    setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
+    setForm((previous) => previous && { ...previous, defaults: { ...previous.defaults, compaction: { ...previous.defaults.compaction,
+      present: value !== undefined, value } } });
+  }
   function changeRootMessages(value?: boolean) {
     setMessage(""); setError("");
     const path = ["channels", channel, "respondToRootMessages"];
@@ -144,7 +157,7 @@ export function ConfigAdmin({ active }: { active: boolean }) {
     setMessage(""); setError("");
     const path = [...scope, "recentConversations", key];
     setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
-    const update = (fields: Fields): Fields => ({ ...fields, recentConversations: { ...fields.recentConversations,
+    const update = <T extends Fields,>(fields: T): T => ({ ...fields, recentConversations: { ...fields.recentConversations,
       values: { ...fields.recentConversations.values, [key]: value }, unsupported: fields.recentConversations.unsupported.filter((k) => k !== key) } });
     setForm((previous) => previous && (scope[0] === "defaults" ? { ...previous, defaults: update(previous.defaults) }
       : { ...previous, channels: previous.channels.map((c) => c.key === scope[1] ? { ...c, ...update(c) } : c) }));
@@ -155,7 +168,7 @@ export function ConfigAdmin({ active }: { active: boolean }) {
     if (value === "") value = undefined;
     const path = [...scope, "context", key];
     setEdits((previous) => [...previous.filter((e) => JSON.stringify(e.path) !== JSON.stringify(path)), { path, ...(value === undefined ? { remove: true } : { value }) }]);
-    const update = (fields: Fields): Fields => ({ ...fields, context: { ...fields.context, values: { ...fields.context.values, [key]: value } } });
+    const update = <T extends Fields,>(fields: T): T => ({ ...fields, context: { ...fields.context, values: { ...fields.context.values, [key]: value } } });
     setForm((previous) => previous && (scope[0] === "defaults" ? { ...previous, defaults: update(previous.defaults) }
       : { ...previous, channels: previous.channels.map((c) => c.key === scope[1] ? { ...c, ...update(c) } : c) }));
   }
@@ -225,6 +238,7 @@ export function ConfigAdmin({ active }: { active: boolean }) {
             <Field label="Default thinking level" value={form.defaults.thinkingLevel} fallback="medium" choices={thinking} onChange={(v) => change(["defaults", "thinkingLevel"], v)} />
           </div>
           <Field label="Default preferences" value={form.defaults.preferences} multiline onChange={(v) => change(["defaults", "preferences"], v)} />
+          <CompactionSettings data={form.defaults.compaction} change={changeCompaction} />
           <ContextSettings label="Default" data={form.defaults.context} builtins={form.contextDefaults}
             change={(key, value) => changeContext(["defaults"], key, value)} />
           <RecentConversationSettings label="Default" data={form.defaults.recentConversations} builtins={form.recentConversationDefaults}
