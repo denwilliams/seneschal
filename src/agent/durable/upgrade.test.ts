@@ -9,11 +9,12 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { DurableChannelStore } from "./channel-store.ts";
 import { makeJobTask } from "../../jobs/task.ts";
+import { migrateWorkspacePaths } from "../../workspace/migrate-paths.ts";
 
 test("a real 1.3 SQLite store migrates, preserves state and receipts, and never replays its interrupted unsafe tool", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "durable-upgrade-"));
-  const workspace = join(root, "workspace"), storageDir = join(root, "store");
-  await mkdir(workspace); await mkdir(storageDir);
+  const workspace = join(root, "channels/C1/workspace"), storageDir = join(root, "channels/C1/durable");
+  await mkdir(workspace, { recursive: true }); await mkdir(storageDir);
   const path = join(storageDir, "conversations.sqlite");
   const old = new DatabaseSync(path);
   const sql = await readFile(new URL("./fixtures/pi-durable-1.3.0.sql", import.meta.url), "utf8");
@@ -31,6 +32,7 @@ test("a real 1.3 SQLite store migrates, preserves state and receipts, and never 
   };
   let store: DurableChannelStore | undefined;
   t.after(async () => { await store?.close(); await rm(root, { recursive: true, force: true }); });
+  assert.equal((await migrateWorkspacePaths({ dataDir: root, stopped: true }))[0]?.status, "migrated");
   store = await DurableChannelStore.open(options);
   const migrated = new DatabaseSync(path, { readOnly: true });
   assert.equal(migrated.prepare("SELECT version FROM durable_schema").get()!.version, 3);
@@ -54,8 +56,8 @@ test("a real 1.3 SQLite store migrates, preserves state and receipts, and never 
 
 test("a real 1.5 SQLite snapshot preserves forks, queued work and background recovery through 1.8 and reopen", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "durable-upgrade-1.5-"));
-  const workspace = join(root, "workspace"), storageDir = join(root, "store");
-  await mkdir(workspace); await mkdir(storageDir);
+  const workspace = join(root, "channels/C1/workspace"), storageDir = join(root, "channels/C1/durable");
+  await mkdir(workspace, { recursive: true }); await mkdir(storageDir);
   const path = join(storageDir, "conversations.sqlite");
   const old = new DatabaseSync(path);
   old.exec((await readFile(new URL("./fixtures/pi-durable-1.5.0.sql", import.meta.url), "utf8")).replaceAll("__WORKSPACE__", workspace));
@@ -77,6 +79,7 @@ test("a real 1.5 SQLite snapshot preserves forks, queued work and background rec
   };
   let store: DurableChannelStore | undefined;
   t.after(async () => { await store?.close(); await rm(root, { recursive: true, force: true }); });
+  assert.equal((await migrateWorkspacePaths({ dataDir: root, stopped: true }))[0]?.status, "migrated");
   store = await DurableChannelStore.open(options);
   assert.equal((await store.inspect()).scheduling, "paused");
   assert.equal(faux.state.callCount, 0); assert.equal(effects, 0);

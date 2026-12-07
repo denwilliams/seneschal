@@ -221,6 +221,7 @@ export class ChannelRuntimes {
     };
     const store = await DurableChannelStore.open({
       storageDir: channelStoreDir(channel),
+      channelRoot: channel.paths.root,
       channelId: channel.ref.id,
       compactionBackgroundFraction: channel.compaction?.backgroundFraction,
       onCompactionChange: () => this.opts.onCompactionChange?.(channel),

@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { assertLayoutDirectory, portableReference, regularLayoutFileExists, resolvePortable } from "../workspace/portable-paths.ts";
 import type { ChannelPaths } from "../workspace/paths.ts";
 import { MAX_ATTACHMENT_BYTES } from "./attachment-limits.ts";
 import { extractText, type Extraction } from "./extract.ts";
@@ -53,26 +55,74 @@ export interface StagedAttachment {
 const MANIFEST = "index.json";
 const KEEP_STAGED = 40;
 
-function manifestPath(paths: ChannelPaths): string {
+export function attachmentManifestPath(paths: ChannelPaths): string {
   return join(paths.attachments, MANIFEST);
 }
 
-function stagedAttachments(paths: ChannelPaths): StagedAttachment[] {
-  try {
-    const parsed = JSON.parse(readFileSync(manifestPath(paths), "utf-8")) as StagedAttachment[];
-    if (Array.isArray(parsed)) return parsed;
-  } catch {
-    // No manifest means nothing has been attached here yet.
-  }
-  return [];
+function isReservedOriginalName(name: string): boolean {
+  const lower = name.toLowerCase();
+  // Include case variants for case-insensitive volumes, and both the old fixed
+  // temporary name and per-replacement names.
+  return lower === MANIFEST || (lower.startsWith(`${MANIFEST}.`) && lower.endsWith(".tmp"));
 }
 
-function writeManifest(paths: ChannelPaths, entries: StagedAttachment[]): void {
-  mkdirSync(paths.attachments, { recursive: true });
-  const file = manifestPath(paths);
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(entries, null, 2));
-  renameSync(tmp, file);
+type AttachmentManifestEntry = StagedAttachment & { pathVersion?: number };
+
+type StagingDirectory = "workspace/attachments" | "attachments";
+
+function inStagingDir(ref: string, prefix: StagingDirectory): boolean {
+  return ref.startsWith(`${prefix}/`) && !ref.slice(prefix.length + 1).includes("/");
+}
+
+/** The same check applies to a manifest entry and to a path we are about to stage. */
+function resolveAttachmentReference(paths: ChannelPaths, ref: string, prefix: StagingDirectory): string {
+  if (!inStagingDir(ref, prefix)) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
+  if (prefix === "attachments" && ref.slice(prefix.length + 1).toLowerCase() === MANIFEST) throw new Error("Attachment points to a reserved manifest path");
+  const resolved = resolvePortable(paths.root, ref);
+  if (portableReference(paths.root, resolved) !== ref) throw new Error("Attachment path redirects through a symlink; inspect the staging directory");
+  return resolved;
+}
+
+/** On disk v2 paths are relative to ChannelPaths.root; the public tool API stays absolute. */
+export function attachmentManifestEntries(paths: ChannelPaths, raw: string, legacyRoots: readonly string[] = [paths.root]): AttachmentManifestEntry[] {
+  let entries: unknown;
+  try { entries = JSON.parse(raw); }
+  catch (error) { throw new Error("Invalid attachment manifest: expected JSON", { cause: error }); }
+  if (!Array.isArray(entries)) throw new Error("Invalid attachment manifest: expected an array");
+  return (entries as AttachmentManifestEntry[]).map(entry => {
+    if (!entry || typeof entry.textPath !== "string" || typeof entry.originalPath !== "string") throw new Error("Invalid attachment manifest entry");
+    if (entry.pathVersion !== undefined && entry.pathVersion !== 2) throw new Error("Unsupported attachment path version");
+    const path = (value: string, prefix: StagingDirectory) => {
+      if (entry.pathVersion !== 2 && !isAbsolute(value)) throw new Error("Invalid legacy attachment path");
+      // Match an exact old staging location, not where a stale old path happens to resolve today.
+      const ref = entry.pathVersion === 2 ? value : legacyRoots.map(root => relative(root, value))
+        .find((ref, i) => inStagingDir(ref, prefix) && join(legacyRoots[i]!, ref) === value);
+      return resolveAttachmentReference(paths, ref ?? "", prefix);
+    };
+    return { ...entry, textPath: path(entry.textPath, "workspace/attachments"), originalPath: path(entry.originalPath, "attachments") };
+  });
+}
+
+function stagedAttachments(paths: ChannelPaths): StagedAttachment[] {
+  assertLayoutDirectory(paths.attachments, "Attachment staging directory");
+  const file = attachmentManifestPath(paths);
+  if (!regularLayoutFileExists(file)) return [];
+  return attachmentManifestEntries(paths, readFileSync(file, "utf-8"));
+}
+
+export function portableAttachmentManifest(paths: ChannelPaths, entries: StagedAttachment[]): string {
+  return JSON.stringify(entries.map(entry => ({ ...entry, pathVersion: 2,
+    textPath: portableReference(paths.root, entry.textPath), originalPath: portableReference(paths.root, entry.originalPath),
+  })), null, 2);
+}
+
+/** Runtime and the offline migrator use the same exclusive temporary-file scheme. */
+export function replaceAttachmentManifest(paths: ChannelPaths, contents: string): void {
+  const file = attachmentManifestPath(paths);
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, contents, { flag: "wx", mode: 0o600 });
+  try { renameSync(tmp, file); }
+  catch (error) { rmSync(tmp, { force: true }); throw error; }
 }
 
 /**
@@ -142,12 +192,13 @@ export async function stageAttachment(
     ...(input.mimeType ? { mimeType: input.mimeType } : {}),
   });
 
-  mkdirSync(paths.attachments, { recursive: true });
-  mkdirSync(paths.attachmentText, { recursive: true });
+  // Validate the layout and any existing manifest after the last await.
+  assertLayoutDirectory(paths.workspace, "Workspace directory");
+  assertLayoutDirectory(paths.attachmentText, "Attachment text staging directory");
+  const entries = stagedAttachments(paths);
 
   const name = safeName(input.filename);
-  const originalPath = unusedPath(paths.attachments, name);
-  writeFileSync(originalPath, input.bytes);
+  const originalPath = unusedPath(paths.attachments, isReservedOriginalName(name) ? `attachment-${name}` : name);
 
   // `report.pdf.txt` keeps the original format visible, which is worth the
   // double extension — but `notes.txt.txt` is just silly.
@@ -155,7 +206,11 @@ export async function stageAttachment(
     paths.attachmentText,
     name.toLowerCase().endsWith(".txt") ? name : `${name}.txt`,
   );
-  writeFileSync(textPath, `${extraction.text}\n`);
+
+  // Check the intended references before creating either payload. Deriving
+  // these from canonical paths first would hide a redirected staging path.
+  resolveAttachmentReference(paths, relative(paths.root, originalPath), "attachments");
+  resolveAttachmentReference(paths, relative(paths.root, textPath), "workspace/attachments");
 
   const staged: StagedAttachment = {
     textPath,
@@ -172,7 +227,11 @@ export async function stageAttachment(
     stagedAt: now.toISOString(),
   };
 
-  writeManifest(paths, prune(paths, [...stagedAttachments(paths), staged]));
+  mkdirSync(paths.attachments, { recursive: true });
+  mkdirSync(paths.attachmentText, { recursive: true });
+  writeFileSync(originalPath, input.bytes, { flag: "wx" });
+  writeFileSync(textPath, `${extraction.text}\n`, { flag: "wx" });
+  replaceAttachmentManifest(paths, portableAttachmentManifest(paths, prune([...entries, staged])));
   return { staged, extraction };
 }
 
@@ -184,7 +243,7 @@ export async function stageAttachment(
  * make it worse. Filing a document copies it into the library, so what is
  * dropped here is what nobody thought was worth keeping.
  */
-function prune(paths: ChannelPaths, entries: StagedAttachment[]): StagedAttachment[] {
+function prune(entries: StagedAttachment[]): StagedAttachment[] {
   if (entries.length <= KEEP_STAGED) return entries;
   const drop = entries.slice(0, entries.length - KEEP_STAGED);
   for (const old of drop) {

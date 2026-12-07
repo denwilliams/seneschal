@@ -2722,6 +2722,18 @@ schedule work: nobody is watching at 3am, so those would be actions with no one
 to see them. Its reply goes to the journal, and `announce: true` is the one
 route back into the channel.
 
+## Moving the data directory
+
+New channel stores persist workspace and attachment paths relative to each configured
+channel root, not the installation's absolute path or shell cwd. To move an intact
+stopped data root, follow [the relocation procedure](docs/relocation.md): stop all
+writers/containers, back up, move, update configuration and verify. Existing absolute
+metadata requires the offline path migration described there (with commands for
+both a source checkout and Docker Compose);
+already-moved legacy channels also require the old root and explicit channel
+confirmation. It preserves history and pending decisions without dispatching work.
+External paths and historical tool arguments are not automatically rewritten.
+
 ## Data backups
 
 Upgrading from Pi Durable 1.3 to 1.5 requires a stopped-store backup: SQLite migrates automatically and cannot be

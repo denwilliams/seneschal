@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { canonicalChannelsRoot } from "./portable-paths.ts";
 
 /**
  * Maps Slack channel names to IDs so config written by humans ("ops") can point
@@ -24,7 +25,7 @@ export class ChannelRegistry {
   private readonly file: string;
 
   constructor(dataDir: string) {
-    this.file = join(dataDir, "channels", "index.json");
+    this.file = join(canonicalChannelsRoot(dataDir), "index.json");
     this.load();
   }
 

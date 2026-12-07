@@ -49,7 +49,15 @@ try {
         await capture.screenshot({ path: resolve(folder, `${anchor}-${name}.png`) });
       }
     }
-    if (process.argv.includes('--screenshots') && !process.argv.includes('--privacy-only') && name !== 'narrow') {
+    if (process.argv.includes('--screenshots') && process.argv.includes('--relocation-only') && name !== 'narrow') {
+      const folder = resolve(root, '../docs/screenshots/relocation');
+      await mkdir(folder, { recursive: true });
+      await page.goto(base + 'features.html#self-host');
+      await page.locator('#self-host').scrollIntoViewIfNeeded();
+      const capture = name === 'desktop' ? page.locator('#self-host') : page;
+      await capture.screenshot({ path: resolve(folder, `website-${name}.png`) });
+    }
+    if (process.argv.includes('--screenshots') && !process.argv.includes('--privacy-only') && !process.argv.includes('--relocation-only') && name !== 'narrow') {
       const folder = resolve(root, '../docs/screenshots/website');
       await mkdir(folder, { recursive: true });
       await page.screenshot({ path: resolve(folder, `features-${name}.png`) });

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
-import { join, resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { channelBinding, initializeWorkspaceId, validateHostBinding } from "../../workspace/portable-paths.ts";
+import { lockDurableFiles } from "../../workspace/durable-files.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -52,7 +52,7 @@ export type BlockedRecovery = {
 };
 
 const HostDoc = defineDoc<{
-  channelId: string; workspace: string; mainConversationId: ConversationId | 0; modelOverride: boolean;
+  channelId: string; workspace: string; pathVersion?: number; workspaceId?: string; mainConversationId: ConversationId | 0; modelOverride: boolean;
   blocked: BlockedRecovery[];
 }>({
   kind: "slack.host", version: 1, scope: "session", checkpointWhen: () => false,
@@ -108,6 +108,8 @@ export interface ChannelStoreOptions {
   storageDir: string;
   channelId: string;
   workspace: string;
+  /** Configured channel root (workspace/ and durable/ siblings), not process cwd. */
+  channelRoot?: string;
   /** ModelRuntime implements Models; the one shared OAuth/custom-provider owner. */
   models: Models;
   /** The configured default: what the channel main (and so every unpinned thread) runs on unless overridden. */
@@ -203,6 +205,7 @@ export class DurableChannelStore {
   private readonly extension: ReturnType<typeof defineExtension>;
   private readonly policy: ReturnType<typeof modelPolicy>;
   private mainId: ConversationId;
+  private readonly workspaceRef: string;
   private readonly forking = new Map<string, Promise<Conversation>>();
   /** In-process only: a profile always comes from a freshly built tool set, never from persisted state. */
   private readonly profiles = new Map<string, ThreadProfile>();
@@ -219,6 +222,7 @@ export class DurableChannelStore {
     this.storage = storage;
     this.owner = owner;
     this.opts = opts;
+    this.workspaceRef = channelBinding(opts).workspaceRef;
     this.tools = tools;
     this.extension = extension;
     this.policy = policy;
@@ -228,21 +232,13 @@ export class DurableChannelStore {
   static async open(opts: ChannelStoreOptions): Promise<DurableChannelStore> {
     if (!opts.channelId) throw new Error("channelId is required");
     const fraction = validateBackgroundFraction(opts.compactionBackgroundFraction ?? DEFAULT_BACKGROUND_FRACTION);
-    const storageDir = resolve(opts.storageDir);
-    const workspace = await realpath(opts.workspace);
-    await mkdir(storageDir, { recursive: true, mode: 0o700 });
-    const actualStore = await realpath(storageDir);
-    if (actualStore === workspace || actualStore.startsWith(`${workspace}/`)) {
-      throw new Error("Durable storage must be outside the tool workspace");
-    }
-    // Upstream storage has no cross-process ownership lock. Hold a distinct SQLite
-    // exclusive transaction: the OS releases it even on SIGKILL, with no stale PID race.
-    const owner = new DatabaseSync(join(actualStore, "owner.sqlite"));
+    const binding = channelBinding(opts);
+    const { workspace, workspaceRef, storageDir: actualStore } = binding;
+    const { owner, dbPath } = lockDurableFiles(actualStore);
     let harness: Harness | undefined;
     let storage: Awaited<ReturnType<typeof SqliteStorage.open>> | undefined;
     let database: Awaited<ReturnType<typeof openNodeSqliteDatabase>> | undefined;
     try {
-      owner.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner (id INTEGER)");
       const registry = createRegistry();
       const names = new Set<string>();
       const tools = (opts.tools ?? []).map((tool): ToolRegistration => {
@@ -279,11 +275,26 @@ export class DurableChannelStore {
         ...(opts.jobTask || opts.runTasks?.length ? { tasks: [...(opts.jobTask ? [opts.jobTask as unknown as AnyTask] : []), ...(opts.runTasks ?? [])] } : {}),
       });
       registry.install(extension);
-      database = await openNodeSqliteDatabase(join(actualStore, "conversations.sqlite"));
+      database = await openNodeSqliteDatabase(dbPath);
       // Default upstream NORMAL is process-crash durable, not power-loss durable.
       await database.exec("PRAGMA synchronous=FULL");
       const policy = modelPolicy(opts.models, opts.allowedModels);
       storage = await SqliteStorage.open(database);
+      const record = await storage.findDocument({ kind: "slack.host", scope: { kind: "session" } }, "current", context);
+      let newWorkspaceId: string | undefined;
+      if (record) {
+        const host = await storage.document(record.id, "current", context);
+        if (!host) throw new Error("Missing channel identity; refusing to invent one");
+        validateHostBinding(host.value, opts.channelId, binding);
+      } else {
+        // A crash before the first host commit may leave empty SQLite schema behind.
+        if ((await storage.scanConversations({}, 1, undefined, context)).items.length ||
+            (await storage.scanDocuments({ scope: { kind: "session" }, at: "current" }, 1, undefined, context)).items.length) {
+          throw new Error("Missing channel identity for an existing store; restore the correct stopped backup");
+        }
+        policy.check(opts.model);
+        newWorkspaceId = initializeWorkspaceId(workspace);
+      }
       harness = await Harness.open(storage, {
         models: policy.models, registry,
         settings: () => ({ extensions: [], toolExecution: "sequential", steeringMode: "all", followUpMode: "one-at-a-time",
@@ -294,13 +305,12 @@ export class DurableChannelStore {
         ...opts, model: { ...opts.model }, allowedModels: [...opts.allowedModels], storageDir: actualStore, workspace,
       };
       policy.check(opts.model);
-      await harness.commit(async (tx) => {
+      if (newWorkspaceId) await harness.commit(async (tx) => {
         const host = await tx.doc(HostDoc);
-        if (host.channelId && (host.channelId !== opts.channelId || host.workspace !== workspace)) {
-          throw new Error("Store is bound to a different channel/workspace");
-        }
         host.channelId = opts.channelId;
-        host.workspace = workspace;
+        host.workspace = workspaceRef;
+        host.pathVersion = 2;
+        host.workspaceId = newWorkspaceId;
       }, context);
       if (opts.initialModelOverride) {
         policy.check(opts.initialModelOverride);
@@ -311,7 +321,7 @@ export class DurableChannelStore {
       }
       const main = await harness.root(context, {
         agent: {
-          model: { ...(opts.initialModelOverride ?? opts.model) }, extensions: [extension], tools, cwd: workspace,
+          model: { ...(opts.initialModelOverride ?? opts.model) }, extensions: [extension], tools, cwd: workspaceRef,
           ...(opts.instructions ? { instructions: opts.instructions } : {}),
           ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
         },
@@ -330,7 +340,7 @@ export class DurableChannelStore {
       // Without an operator override the channel default follows configuration, so editing the config applies.
       const overridden = (await harness.snapshot(HostDoc, context))?.modelOverride === true;
       await main.configure({
-        extensions: [extension], tools, cwd: workspace, ...(overridden ? {} : { model: { ...opts.model } }),
+        extensions: [extension], tools, cwd: workspaceRef, ...(overridden ? {} : { model: { ...opts.model } }),
         ...(opts.instructions ? { instructions: opts.instructions } : {}),
         ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
       }, context);
@@ -345,6 +355,10 @@ export class DurableChannelStore {
       throw error;
     }
   }
+
+  /** No Durable execution env: this is a portable hint, not a host file-access capability.
+   * Actual tools are rebuilt against the validated canonical workspace by ChannelRuntimes. */
+  private get agentCwd(): string { return this.workspaceRef; }
 
   /** The trunk conversation every thread forks from. */
   get mainConversationId(): ConversationId { return this.mainId; }
@@ -381,7 +395,7 @@ export class DurableChannelStore {
       return main.fork(tail.id, {
         ownership: { kind: "ownerless" },
         agent: {
-          extensions: [this.extension], tools: this.toolsFor(threadKey), cwd: this.opts.workspace,
+          extensions: [this.extension], tools: this.toolsFor(threadKey), cwd: this.agentCwd,
           ...this.instructionsFor(threadKey),
           ...(this.opts.thinkingLevel ? { thinkingLevel: this.opts.thinkingLevel } : {}),
         },
@@ -467,7 +481,7 @@ export class DurableChannelStore {
     try {
       await source.fork(boundary, {
         ownership: { kind: "ownerless" },
-        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.agentCwd, ...this.instructionsFor(targetKey) },
         init: async (tx, conversationId) => {
           const thread = await tx.doc(ThreadFamily, targetKey, {
             conversationId, forkedFromEntry: boundary, createdAt: Date.now(), lastActivityAt: Date.now(), resetCount: 0, pinnedModel: false, admittedRequests: 0,
@@ -576,7 +590,7 @@ export class DurableChannelStore {
     try {
       await source.fork(at as never, {
         ownership: { kind: "ownerless" },
-        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.opts.workspace, ...this.instructionsFor(targetKey) },
+        agent: { extensions: [this.extension], tools: this.toolsFor(targetKey), cwd: this.agentCwd, ...this.instructionsFor(targetKey) },
         init: async (tx, conversationId) => {
           const transition = await tx.doc(ThreadTransitionFamily, id, record);
           if (transition.state === "ready") throw new Error("TRANSITION_EXISTS");
@@ -711,9 +725,9 @@ export class DurableChannelStore {
     const sameTools = wanted.length === have.length && wanted.every((name, index) => name === have[index]);
     const instructions = this.instructionsFor(threadKey);
     const sameInstructions = instructions.instructions === undefined || agent.instructions === instructions.instructions;
-    if (sameTools && sameInstructions && agent.cwd === this.opts.workspace) return;
+    if (sameTools && sameInstructions && agent.cwd === this.agentCwd) return;
     await conversation.configure({
-      extensions: [this.extension], tools: desired, cwd: this.opts.workspace, ...instructions,
+      extensions: [this.extension], tools: desired, cwd: this.agentCwd, ...instructions,
     }, context);
   }
 
@@ -947,7 +961,7 @@ export class DurableChannelStore {
     const conversation = await this.harness.createConversation({
       ownership: { kind: "ownerless" },
       agent: {
-        model: { ...spec.model }, extensions: [this.extension], tools: this.toolsFor(runKey), cwd: this.opts.workspace,
+        model: { ...spec.model }, extensions: [this.extension], tools: this.toolsFor(runKey), cwd: this.agentCwd,
         ...this.instructionsFor(runKey),
         ...(spec.thinkingLevel ? { thinkingLevel: spec.thinkingLevel } : {}),
       },

@@ -18,6 +18,7 @@ import { handleFactoryMcp } from "../factory/mcp.ts";
 import { authorizedSource, MEMBERSHIP_TTL_MS } from "../console2/authorization.ts";
 import { findChannel } from "../console2/data.ts";
 import { console2Route, handleConsole2 } from "../console2/handler.ts";
+import { channelPaths } from "../workspace/paths.ts";
 import { EventHub } from "../console2/events.ts";
 import type { Console2Source } from "../console2/source.ts";
 import { statusSnapshot, type StatusSource } from "../console/status.ts";
@@ -478,7 +479,7 @@ export class ArtifactServer {
     // descriptor and must not be left waiting for a pipe nobody reads.
     res.once("close", abort);
     res.once("error", abort);
-    const root = join(this.dataDir, "channels", requested.channelId, "workspace", "artifacts");
+    const root = channelPaths(this.dataDir, requested.channelId).artifacts;
     const opened = await openArtifact(root, requested.path, {
       ...this.hooks,
       onHelperSpawn: (spawned) => {

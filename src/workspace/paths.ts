@@ -1,5 +1,6 @@
 import { readdirSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { assertConfiguredChannelRoot, assertLayoutDirectory } from "./portable-paths.ts";
 
 /**
  * On-disk layout. Everything is plain files: markdown for anything a human may
@@ -165,6 +166,8 @@ export function sharedPaths(dataDir: string, documentsDir?: string): SharedPaths
 }
 
 export function channelPaths(dataDir: string, channelId: string): ChannelPaths {
+  // Keep the configured spelling for callers, but reject redirects before they do channel I/O.
+  assertConfiguredChannelRoot(dataDir, channelId);
   const root = join(dataDir, "channels", channelId);
   const workspace = join(root, "workspace");
   return {
@@ -202,6 +205,8 @@ export function ensureSharedDirs(dataDir: string, documentsDir?: string): Shared
 
 export function ensureChannelDirs(dataDir: string, channelId: string): ChannelPaths {
   const p = channelPaths(dataDir, channelId);
+  // Check the workspace before recursive mkdir can follow it outside the channel.
+  assertLayoutDirectory(p.workspace, "Workspace directory");
   for (const dir of [p.root, p.workspace, p.tmp, p.bin, p.artifacts, p.skills, p.memory, p.sessions, p.agentDir]) {
     mkdirSync(dir, { recursive: true });
   }
