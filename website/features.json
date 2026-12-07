@@ -74,9 +74,11 @@
       {
         "id": "context-compaction",
         "title": "Earlier context compaction",
-        "description": "Long conversations summarize around half the selected model’s context window, with a global configurable fraction and conservative small-window fallback. Recent context and original transcripts stay available. One Slack notice shows start and completion or failure in the affected conversation; quiet work stays quiet.",
+        "description": "Long conversations summarize around half the selected model’s context window, with a global configurable fraction and conservative small-window fallback. Basic settings can set a numeric background fraction between 0 and 1 or remove the override to restore 0.5; references and unsupported YAML shapes require Raw YAML. Existing conversations may need a restart to adopt a change; hard-limit protection is unchanged. Recent context and original transcripts stay available. One Slack notice shows start and completion or failure in the affected conversation; quiet work stays quiet.",
         "sources": [
           "src/agent/durable/compaction-policy.ts",
+          "src/config/operator.ts",
+          "web/console2/src/components/CompactionSettings.tsx",
           "src/agent/durable/channel-store.ts",
           "src/slack/compaction-presence.ts",
           "docs/compaction.md"
