@@ -68,6 +68,21 @@ function isReservedOriginalName(name: string): boolean {
 
 type AttachmentManifestEntry = StagedAttachment & { pathVersion?: number };
 
+type StagingDirectory = "workspace/attachments" | "attachments";
+
+function inStagingDir(ref: string, prefix: StagingDirectory): boolean {
+  return ref.startsWith(`${prefix}/`) && !ref.slice(prefix.length + 1).includes("/");
+}
+
+/** The same check applies to a manifest entry and to a path we are about to stage. */
+function resolveAttachmentReference(paths: ChannelPaths, ref: string, prefix: StagingDirectory): string {
+  if (!inStagingDir(ref, prefix)) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
+  if (prefix === "attachments" && ref.slice(prefix.length + 1).toLowerCase() === MANIFEST) throw new Error("Attachment points to a reserved manifest path");
+  const resolved = resolvePortable(paths.root, ref);
+  if (portableReference(paths.root, resolved) !== ref) throw new Error("Attachment path redirects through a symlink; inspect the staging directory");
+  return resolved;
+}
+
 /** On disk v2 paths are relative to ChannelPaths.root; the public tool API stays absolute. */
 export function attachmentManifestEntries(paths: ChannelPaths, raw: string, legacyRoots: readonly string[] = [paths.root]): AttachmentManifestEntry[] {
   let entries: unknown;
@@ -77,17 +92,12 @@ export function attachmentManifestEntries(paths: ChannelPaths, raw: string, lega
   return (entries as AttachmentManifestEntry[]).map(entry => {
     if (!entry || typeof entry.textPath !== "string" || typeof entry.originalPath !== "string") throw new Error("Invalid attachment manifest entry");
     if (entry.pathVersion !== undefined && entry.pathVersion !== 2) throw new Error("Unsupported attachment path version");
-    const path = (value: string, prefix: string) => {
-      const inStagingDir = (ref: string) => ref.startsWith(`${prefix}/`) && !ref.slice(prefix.length + 1).includes("/");
+    const path = (value: string, prefix: StagingDirectory) => {
       if (entry.pathVersion !== 2 && !isAbsolute(value)) throw new Error("Invalid legacy attachment path");
       // Match an exact old staging location, not where a stale old path happens to resolve today.
       const ref = entry.pathVersion === 2 ? value : legacyRoots.map(root => relative(root, value))
-        .find((ref, i) => inStagingDir(ref) && join(legacyRoots[i]!, ref) === value);
-      if (!ref || !inStagingDir(ref)) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
-      if (prefix === "attachments" && ref.slice(prefix.length + 1).toLowerCase() === MANIFEST) throw new Error("Attachment points to a reserved manifest path");
-      const resolved = resolvePortable(paths.root, ref);
-      if (portableReference(paths.root, resolved) !== ref) throw new Error("Attachment path redirects through a symlink; inspect the staging directory");
-      return resolved;
+        .find((ref, i) => inStagingDir(ref, prefix) && join(legacyRoots[i]!, ref) === value);
+      return resolveAttachmentReference(paths, ref ?? "", prefix);
     };
     return { ...entry, textPath: path(entry.textPath, "workspace/attachments"), originalPath: path(entry.originalPath, "attachments") };
   });
@@ -182,14 +192,13 @@ export async function stageAttachment(
     ...(input.mimeType ? { mimeType: input.mimeType } : {}),
   });
 
-  // Read and validate after the last await, before either half is staged.
+  // Validate the layout and any existing manifest after the last await.
+  assertLayoutDirectory(paths.workspace, "Workspace directory");
+  assertLayoutDirectory(paths.attachmentText, "Attachment text staging directory");
   const entries = stagedAttachments(paths);
-  mkdirSync(paths.attachments, { recursive: true });
-  mkdirSync(paths.attachmentText, { recursive: true });
 
   const name = safeName(input.filename);
   const originalPath = unusedPath(paths.attachments, isReservedOriginalName(name) ? `attachment-${name}` : name);
-  writeFileSync(originalPath, input.bytes);
 
   // `report.pdf.txt` keeps the original format visible, which is worth the
   // double extension — but `notes.txt.txt` is just silly.
@@ -197,7 +206,11 @@ export async function stageAttachment(
     paths.attachmentText,
     name.toLowerCase().endsWith(".txt") ? name : `${name}.txt`,
   );
-  writeFileSync(textPath, `${extraction.text}\n`);
+
+  // Check the intended references before creating either payload. Deriving
+  // these from canonical paths first would hide a redirected staging path.
+  resolveAttachmentReference(paths, relative(paths.root, originalPath), "attachments");
+  resolveAttachmentReference(paths, relative(paths.root, textPath), "workspace/attachments");
 
   const staged: StagedAttachment = {
     textPath,
@@ -214,6 +227,10 @@ export async function stageAttachment(
     stagedAt: now.toISOString(),
   };
 
+  mkdirSync(paths.attachments, { recursive: true });
+  mkdirSync(paths.attachmentText, { recursive: true });
+  writeFileSync(originalPath, input.bytes, { flag: "wx" });
+  writeFileSync(textPath, `${extraction.text}\n`, { flag: "wx" });
   replaceAttachmentManifest(paths, portableAttachmentManifest(paths, prune([...entries, staged])));
   return { staged, extraction };
 }

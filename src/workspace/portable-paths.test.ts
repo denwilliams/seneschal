@@ -323,6 +323,35 @@ test("invalid existing attachment manifests are refused before either payload is
   }
 });
 
+test("redirected attachment text staging leaves both payloads and the manifest untouched", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  mkdirSync(paths.attachments);
+  const manifest = join(paths.attachments, "index.json");
+  const raw = Buffer.from("[\n]\n");
+  writeFileSync(manifest, raw);
+  const elsewhere = join(paths.workspace, "old-staging");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, paths.attachmentText, "dir");
+
+  await assert.rejects(stageAttachment(paths, { filename: "notes.txt", bytes: Buffer.from("synthetic notes") }),
+    /Attachment text staging directory must be a real directory/);
+  assert.deepEqual(readdirSync(paths.attachments), ["index.json"]);
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.deepEqual(readFileSync(manifest), raw);
+});
+
+for (const staging of ["attachments", "attachmentText"] as const) {
+  test(`a prospective attachment reference outside ${staging} is refused before staging`, async t => {
+    const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+    const misplaced = join(staging === "attachments" ? paths.root : paths.workspace, "old-staging");
+    await assert.rejects(stageAttachment({ ...paths, [staging]: misplaced },
+      { filename: "notes.txt", bytes: Buffer.from("synthetic notes") }), /Attachment path is outside its staging directory/);
+    assert.equal(existsSync(paths.attachments), false);
+    assert.equal(existsSync(paths.attachmentText), false);
+    assert.equal(existsSync(misplaced), false);
+  });
+}
+
 test("attachments persist channel-relative references and an interrupted manifest phase can be retried", async t => {
   const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
   const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
