@@ -32,8 +32,21 @@ struct SeneschalMacApp: App {
 struct MacRootView: View {
     @Environment(AppModel.self) private var app
     @State private var showsPanel = true
+    @State private var speech = MacReplySpeechSession()
 
     var body: some View {
+        root
+            .environment(speech)
+            .background(SpeechWindowBridge(session: speech).frame(width: 0, height: 0))
+            .onChange(of: app.selectedProjectId) { _, _ in speech.disable() }
+            .onChange(of: app.openThreadKey) { _, _ in speech.disable() }
+            .onChange(of: app.serverURL) { _, _ in speech.disable() }
+            .onChange(of: app.signedInAs) { _, _ in speech.disable() }
+            .onChange(of: app.phase) { _, _ in speech.disable() }
+            .onChange(of: showsPanel) { _, _ in speech.disable() }
+    }
+
+    @ViewBuilder private var root: some View {
         switch app.phase {
         case .connected:
             NavigationSplitView {

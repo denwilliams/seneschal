@@ -112,6 +112,7 @@ struct ConversationView: View {
                     DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 }
             }
+            .accessibilityIdentifier("transcript-\(model.threadKey)")
             .defaultScrollAnchor(.bottom)
             .simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in settleUntil = nil })
             .onChange(of: model.state.entries.isEmpty) { _, isEmpty in
@@ -172,6 +173,10 @@ struct Composer: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Sending to \(target.project), \(target.description)")
 
+            #if os(macOS)
+            ReplySpeechControls(model: model)
+            #endif
+
             if let unavailableReason {
                 Label(unavailableReason, systemImage: "lock").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,6 +186,7 @@ struct Composer: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField(target.placeholder, text: $model.composerText, axis: .vertical)
                         .textFieldStyle(.plain).lineLimit(1...8).focused($focused)
+                        .accessibilityIdentifier("composer-\(model.threadKey)")
                         .onSubmit { send() }
                     if dictation.isAvailable { microphoneButton }
                     Button(action: send) {
