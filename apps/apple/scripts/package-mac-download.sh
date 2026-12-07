@@ -11,12 +11,22 @@ fluid_audio=$2
 out=$3
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 archive=Seneschal-macOS-arm64.zip
-mkdir "$out"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 fail() { echo "$*" >&2; exit 1; }
 plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1"; }
+
+# Fail closed if the checkout used for the build is not the one reviewed for
+# the resource exclusion and the notices below. Review those before changing
+# this revision together with the pin in project.yml.
+reviewed_fluid_audio_revision=84f3724aa6fd7b53cb90360270acdf0276665fb4
+[[ -e "$fluid_audio/.git" ]] || fail 'Expected an Xcode FluidAudio Git checkout'
+fluid_audio_revision=$(git -C "$fluid_audio" rev-parse --verify HEAD)
+[[ "$fluid_audio_revision" == "$reviewed_fluid_audio_revision" ]] ||
+  fail "Unreviewed FluidAudio revision: $fluid_audio_revision (expected $reviewed_fluid_audio_revision)"
+
+mkdir "$out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 # Make changes only in a staging copy. FluidAudio describes its LuxTTS lexicon
 # as separately licensed and says clients that do not use LuxTTS can omit it.
@@ -98,6 +108,7 @@ fi
 
 {
   printf 'Source commit: %s\nConfiguration: Release\nArchitecture: %s\nMinimum macOS: %s\n' "$(git rev-parse HEAD)" "$arch" "$minimum"
+  printf 'FluidAudio revision: %s\n' "$fluid_audio_revision"
   printf 'Signing: ad hoc (not Apple-notarized)\nLaunch smoke test: %s\n' "$smoke"
   xcodebuild -version
   xcodegen --version

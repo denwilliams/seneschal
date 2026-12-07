@@ -119,7 +119,7 @@ jobs:
             ${{ runner.temp }}/mac-download/build-info.txt
           compression-level: 0
           overwrite: true
-          retention-days: 30
+          retention-days: 14
           if-no-files-found: error
       - name: Upload the untrusted PR archive for inspection only
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

@@ -25,11 +25,12 @@ against the binary; the CI launch test runs on the runner OS, not on macOS 14.
 
 1. Open the successful `main` run in GitHub Actions and, while signed in, download
    `Seneschal-macOS-arm64-Release-<commit SHA>` under **Artifacts**. Downloads
-   are retained for 30 days. Do not use `UNSUPPORTED-PR-*` inspection artifacts or
+   are retained for 14 days. Do not use `UNSUPPORTED-PR-*` inspection artifacts or
    `native-workflows` test results as app downloads.
 2. Extract the outer Actions archive. Review `build-info.txt` for the commit,
-   configuration, architecture, minimum macOS and launch-check result. In that
-   directory, run `shasum -a 256 -c SHA256SUMS.txt` and check that it reports `OK`.
+   configuration, architecture, minimum macOS, resolved FluidAudio revision and
+   launch-check result. In that directory, run `shasum -a 256 -c SHA256SUMS.txt`
+   and check that it reports `OK`.
    The checksum checks integrity; it does not authenticate the publisher. Use the
    run for the expected commit in this repository.
 3. Double-click the inner `Seneschal-macOS-arm64.zip` in Finder (or use

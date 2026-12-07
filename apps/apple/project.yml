@@ -22,7 +22,9 @@ packages:
   # On-device speech recognition (Parakeet through Core ML). Apple silicon only.
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    from: "0.18.5"
+    # v0.18.5. Before upgrading, review the notices and resource exclusion in
+    # scripts/package-mac-download.sh.
+    revision: "84f3724aa6fd7b53cb90360270acdf0276665fb4"
 targets:
   SeneschalMac:
     type: application
