@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -439,7 +439,7 @@ test("SIGKILL after streaming reply admission recovers the reply without Slack r
 });
 
 
-test("restart retains a Slack reply to a held thread and an authorized retry runs it once", { timeout: 20000 }, async (t) => {
+for (const reload of ["none", "revoke speaker", "remove read tool"] as const) test(`retained Slack reply waits for resumed work and uses current policy (${reload})`, { timeout: 20000 }, async (t) => {
   const f = await fixture(t), started = gate(), recovering = gate(), finish = gate();
   t.after(() => finish.resolve());
   const alternate = fauxProvider({ provider: "alternate", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
@@ -507,16 +507,18 @@ test("restart retains a Slack reply to a held thread and an authorized retry run
   };
   f.faux.setResponses([async (context) => {
     assert.doesNotMatch(JSON.stringify(context.messages), /Saved before submission/);
+    assert.ok(offeredTools(context).has("read"));
     recovering.resolve();
     await finish.promise;
     return fauxAssistantMessage("Resumed old answer");
   }]);
   let savedCalls = 0;
   alternate.setResponses([async (context) => {
+    savedCalls++;
     const text = JSON.stringify(context.messages);
     assert.match(text, /Resumed old answer/);
     assert.match(text, /<@U2> says:.*Saved before submission/);
-    savedCalls++;
+    assert.equal(offeredTools(context).has("read"), reload !== "remove read tool", "the saved reply uses the new tool policy");
     return fauxAssistantMessage("Recovered saved reply");
   }]);
   attempted = gate();
@@ -527,9 +529,31 @@ test("restart retains a Slack reply to a held thread and an authorized retry run
   assert.equal((await reopened.blocked()).length, 0);
   assert.equal(await reopened.requestOutcome(root, requestId), undefined);
   assert.equal((await reopened.pendingReplyInputs()).length, 1);
+  if (reload !== "none") {
+    const configPath = join(f.dataDir, "harness.yaml");
+    f.harness.opts.configPath = configPath;
+    f.harness.catchUpFactoryPresence = async () => {};
+    writeFileSync(configPath, JSON.stringify({ ...f.harness.config, dataDir: f.dataDir, channels: { general: {
+      ...config, allowUsers: reload === "revoke speaker" ? ["U1"] : ["U1", "U2"],
+      tools: reload === "remove read tool" ? [] : ["read"],
+    } } }));
+    const result = await f.harness.reloadConfig();
+    assert.equal(result.applied, true, JSON.stringify(result));
+  }
   finish.resolve();
-  await until(() => f.messages.some((m) => m.text === "Recovered saved reply"));
-  await until(async () => (await reopened.pendingReplyInputs()).length === 0);
+  await until(() => !f.harness.replyInputs?.size);
+  if (reload !== "none") reopened = await f.store();
+  assert.deepEqual(await reopened.pendingReplyInputs(), []);
+  assert.equal(f.messages.filter((m) => m.text.includes("Resumed old answer") && m.thread_ts === root).length, 1);
+  if (reload === "revoke speaker") {
+    assert.equal(alternate.state.callCount, 0, "the unsubmitted reply must not run after its speaker loses access");
+    assert.equal(await reopened.requestOutcome(root, requestId), undefined);
+    assert.equal(await reopened.deliveryState(requestId), undefined);
+    await f.restart();
+    assert.deepEqual(await (await f.store()).pendingReplyInputs(), []);
+    assert.equal(alternate.state.callCount, 0);
+    return;
+  }
   assert.equal((await reopened.requestOutcome(root, requestId))?.status, "answered");
   assert.equal(f.messages.find((m) => m.text === "Recovered saved reply")?.thread_ts, root);
   await f.restart();

@@ -435,7 +435,7 @@ test("runAgentTurn resumes a waiting task for an ordinary Slack reply", async ()
       pendingThread: new Map(), pendingUser: new Map(),
       pool: { get() { return thread; } },
       config: { ui: { ackEmoji: "hourglass", showToolActivity: false, toolActivityAfterMs: 1 }, schedules: { timezone: "UTC" } },
-      opts: { botToken: "token" }, botUserId: "UBOT", resumedRequests: new Set<string>(),
+      opts: { botToken: "token" }, botUserId: "UBOT", resumedRequests: new Map(),
     };
     const client = {
       reactions: { add: async () => {}, remove: async () => {} },
@@ -536,7 +536,7 @@ for (const mode of ["visible", "thread", "quiet"] as const) {
       const harness = {
         config, app: { client }, taskStore: new TaskStatusStore(dir),
         pendingThread: new Map(), pendingUser: new Map(), pool: { get() { return thread; }, async drop() {} },
-        opts: { botToken: "token", modelRuntime: {} }, botUserId: "UBOT", resumedRequests: new Set<string>(),
+        opts: { botToken: "token", modelRuntime: {} }, botUserId: "UBOT", resumedRequests: new Map(),
         async resolveBackgroundChannel() { return { channel }; },
         async post() { return { ts: "123.456" }; },
         async scheduledOutputPermalink() { return undefined; },
@@ -818,7 +818,7 @@ test("runAgentTurn keeps its config snapshot across asynchronous Slack startup",
     const harness = {
       taskStore: new TaskStatusStore(dir), pendingThread: new Map(), pendingUser: new Map(),
       pool: { get() { return thread; } }, config: turnConfig,
-      opts: { botToken: "token" }, botUserId: "UBOT", resumedRequests: new Set<string>(),
+      opts: { botToken: "token" }, botUserId: "UBOT", resumedRequests: new Map(),
     };
     const client = {
       reactions: { add: async () => {}, remove: async () => {} },

@@ -34,6 +34,7 @@ import {
   SessionPool,
   createThreadSession,
   bindRecoveredThread,
+  waitForRecoveredThread,
   withChannelRuntime,
   type CreateThreadSessionOptions,
 } from "../agent/session.ts";
@@ -659,7 +660,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
   /** When each channel store last failed, so one that keeps failing is not reopened in a loop. */
   private readonly storeFailures = new Map<string, number>();
   /** Requests whose answer a restart-recovery is delivering right now; a redelivered event for one must not also reply. */
-  private readonly resumedRequests = new Set<string>();
+  private readonly resumedRequests = new Map<string, { runtime: ChannelRuntime; threadKey: string; delivery: Promise<unknown> }>();
   readonly connectorOAuth?: ConsoleConnectorOAuth;
   private readonly registry: ChannelRegistry;
   private readonly taskStore: TaskStatusStore;
@@ -2911,8 +2912,24 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
       .catch(() => undefined)
       .then(async (): Promise<AgentRunResult> => {
         // The FIFO tail is not the active steering target. Publish queued work only
-        // when it actually starts; the first owner is also published synchronously below.
-        // Never start a queued turn with the config captured when it arrived.
+        // when it actually starts; an unqueued live owner may also be published synchronously below.
+        // A saved Slack reply is still queued while recovery owns this conversation.
+        // Hold only a store lease for the wait, not a turn lease or a live tool binding.
+        if (options?.retainedReply) {
+          const waitingConfig = this.config;
+          const waiting = resolveChannel(waitingConfig, this.opts.dataDir, channel.ref, this.registry);
+          if (waiting.channel && !waiting.rejected && (!waiting.channel.allowUsers || waiting.channel.allowUsers.includes(msg.userId))) {
+            await withChannelRuntime(this.baseSessionOptions(waiting.channel, waitingConfig), async (runtime) => {
+              await waitForRecoveredThread(runtime, threadKey);
+              // Reload may be waiting to retire this store. Let the resumed answer finish
+              // using its ledger before releasing the lease; it belongs before the new reply.
+              await Promise.all([...this.resumedRequests.values()]
+                .filter((request) => request.runtime === runtime && request.threadKey === threadKey)
+                .map(({ delivery }) => delivery));
+            });
+          }
+        }
+        // Recovery (or the preceding FIFO turn) may have outlasted a reload.
         // Resolve synchronously with the snapshot used by session construction;
         // acquire its lease before the first await (e.g. Slack/connector setup).
         const turnConfig = this.config;
@@ -2957,7 +2974,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
 
     this.turnQueue.set(queueKey, run);
     const owner = { requestId: options.requestId!, userId: msg.userId, threadKey, inbox, run };
-    if (!previous) publishOwner();
+    if (!previous && !options.retainedReply) publishOwner();
     try {
       return await run;
     } finally {
@@ -3330,7 +3347,6 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
           threadTs,
           ...(options?.scheduled ? { threadConversations: undefined, template: this.baseSessionOptions(channel, turnConfig) } : {}),
           initialUserId: msg.userId,
-          ...(options?.retainedReply ? { waitForRecoveredTurn: true } : {}),
         });
         isNewConversation = thread.isNewConversation;
         newSessionTimings = thread.timings;
@@ -3939,14 +3955,14 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     // the ledger (never twice). Background: the gate must not wait for a turn to finish.
     const client = this.app.client;
     for (const request of outcome.requests) {
-      this.resumedRequests.add(request.requestId);
-      void deliverRecoveredRequest({
+      const delivery = runtime.store.threadDestination(request.threadKey).then((threadTs) => deliverRecoveredRequest({
         store: runtime.store, client, channel: channel.ref.id,
-        conversationId: request.conversationId, threadKey: request.threadKey, threadTs: await runtime.store.threadDestination(request.threadKey),
+        conversationId: request.conversationId, threadKey: request.threadKey, threadTs,
         requestId: request.requestId,
         onDelivered: (text, id, ts) => this.recordReplyActivity(channel.ref.id, text, id, ts),
-      }).catch((err) => logger.warn(`could not deliver resumed answer for ${request.requestId}: ${err instanceof Error ? err.message : String(err)}`))
+      })).catch((err) => logger.warn(`could not deliver resumed answer for ${request.requestId}: ${err instanceof Error ? err.message : String(err)}`))
         .finally(() => this.resumedRequests.delete(request.requestId));
+      this.resumedRequests.set(request.requestId, { runtime, threadKey: request.threadKey, delivery });
     }
     if (outcome.resumed) {
       const replies = await runtime.store.pendingReplyInputs();

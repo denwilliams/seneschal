@@ -57,7 +57,7 @@ test("what a person sees in the thread while the factory team works, with a real
   const session = await createThreadSession({ channel, threadKey: "1.1", harnessName: "Test", slackChannelLabel: "#general", botUserId: "UBOT", modelRuntime, runtimes, initialUserId: "U1" });
   t.after(async () => { await session.dispose(); await runtimes.closeAll(); });
   const harness = {
-    taskStore: new TaskStatusStore(dataDir), pool: { get: () => session }, pendingThread: new Map(), pendingUser: new Map(), resumedRequests: new Set<string>(),
+    taskStore: new TaskStatusStore(dataDir), pool: { get: () => session }, pendingThread: new Map(), pendingUser: new Map(), resumedRequests: new Map(),
     config: { ui: { ackEmoji: "hourglass", showToolActivity: false }, schedules: { timezone: "UTC" } }, opts: { botToken: "synthetic" }, botUserId: "UBOT",
   };
   await (HarnessApp.prototype as any).runAgentTurn.call(

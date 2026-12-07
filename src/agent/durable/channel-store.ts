@@ -416,7 +416,8 @@ export class DurableChannelStore {
     return main;
   }
 
-  private async threadId(threadKey: string): Promise<ConversationId | undefined> {
+  /** Read the existing route without creating a fork or reconfiguring its agent. */
+  async threadId(threadKey: string): Promise<ConversationId | undefined> {
     if (!threadKey || threadKey.length > 200) throw new Error("Invalid thread key");
     const doc = await this.harness.snapshot(ThreadFamily, threadKey, context);
     return doc?.conversationId || undefined;

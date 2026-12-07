@@ -62,7 +62,7 @@ async function fixture(t: TestContext, extra: { agentSets?: object; channel?: ob
   const harness = {
     taskStore, pool: { get: () => session }, pendingThread: new Map(), pendingUser: new Map(),
     config: { ui: { ackEmoji: "hourglass", showToolActivity: false, ...(extra.ui ?? {}) }, schedules: { timezone: "UTC" } },
-    opts: { botToken: "synthetic" }, botUserId: "UBOT", resumedRequests: new Set<string>(),
+    opts: { botToken: "synthetic" }, botUserId: "UBOT", resumedRequests: new Map(),
   };
   t.after(async () => { await session.dispose(); await runtimes.closeAll(); rmSync(dataDir, { recursive: true, force: true }); });
   const slack = fakeSlack();
@@ -173,7 +173,7 @@ test("a tool-using turn streams into a single reply that carries the whole answe
 test("a redelivered event for a request that restart-recovery is already answering does not also reply", async (t) => {
   const f = await fixture(t);
   f.faux.setResponses([fauxAssistantMessage("must not be generated")]);
-  f.harness.resumedRequests.add("slack:C1:1.2");          // recovery owns this request's answer
+  f.harness.resumedRequests.set("slack:C1:1.2", { delivery: Promise.resolve() });          // recovery owns this request's answer
   const result = await f.turn("hi", "1.2");
   assert.equal(result.status, "completed");
   assert.equal(f.faux.state.callCount, 0, "the model did not run");
