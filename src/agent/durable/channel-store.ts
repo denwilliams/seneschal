@@ -993,11 +993,11 @@ export class DurableChannelStore {
     return { model, overridden };
   }
 
-  /** Make a thread follow the channel default again (used by `!model` so the command applies where typed). */
-  async unpinThread(threadKey: string): Promise<void> {
+  /** Make the thread follow the channel default again, unless it is held for recovery. */
+  async unpinThread(threadKey: string): Promise<boolean> {
     const existing = await this.threadId(threadKey);
-    if (!existing) return;
-    if (this.admission.held.has(existing)) await this.checkBlocked(existing);
+    if (!existing) return true;
+    if (this.admission.held.has(existing)) return false;
     const conversation = await this.harness.conversation(existing, context);
     await conversation?.commit(async (tx) => {
       const thread = await tx.doc(ThreadFamily, threadKey, {
@@ -1007,6 +1007,7 @@ export class DurableChannelStore {
     }, context);
     // Follow the channel default now, so `!model` and the next turn agree instead of showing the stale pinned model.
     if (conversation) await this.rebind(conversation, threadKey);
+    return true;
   }
 
   async abort(threadKey: string): Promise<void> {

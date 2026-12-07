@@ -663,13 +663,13 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
           .join("\n");
       }
 
+      const held = " This thread still has a recovery hold; use `!recovery`.";
       if (target === "reset") {
-        // The thread follows the channel default again, and the default follows config.
-        await ctx.withRuntime(async ({ store }) => {
+        const follows = await ctx.withRuntime(async ({ store }) => {
           await store.setChannelModel(null);
-          await store.unpinThread(ctx.threadKey);
+          return store.unpinThread(ctx.threadKey);
         });
-        return `Cleared the override. Back to the configured default \`${channel.model}\`.`;
+        return `Cleared the override. Back to the configured default \`${channel.model}\`.${follows ? "" : held}`;
       }
 
       if (!isAllowed(target, channel.models, ctx.modelRuntime)) {
@@ -682,12 +682,11 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
         return `:warning: ${err instanceof Error ? err.message : String(err)}`;
       }
 
-      await ctx.withRuntime(async ({ store }) => {
+      const follows = await ctx.withRuntime(async ({ store }) => {
         await store.setChannelModel({ provider: resolved.provider, modelId: resolved.id });
-        // The command applies where it was typed: this thread stops holding a model of its own.
-        await store.unpinThread(ctx.threadKey);
+        return store.unpinThread(ctx.threadKey);
       });
-      return `Channel default set to \`${target}\`. This thread and new conversations here will use it.`;
+      return `Channel default set to \`${target}\`.${follows ? " This thread and new conversations here will use it." : held}`;
     }
 
     case "env": {

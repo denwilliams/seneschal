@@ -221,6 +221,7 @@ test("stale interrupted agent settings are isolated across restart, and retry/di
   ]);
   const [a, b] = outcome.blocked;
   assert.ok(a && b);
+  assert.equal(await runtime.store.unpinThread("100.1"), false, "setting a new channel default does not unpin a held conversation");
   assert.equal((await runtime.store.model("100.1"))?.modelId, "other", "don't rebind an interrupted role or turn while inspecting it");
   await assert.rejects(runtime.store.submit("100.1", { requestId: "x", content: "no", userId: "U1" }), /conversation is held/);
   const healthy = outcome.requests[0]!;
@@ -239,6 +240,10 @@ test("stale interrupted agent settings are isolated across restart, and retry/di
   runtime = await s.open(undefined, undefined, true);
   s.runtimeRef.current = Promise.resolve(runtime);
   assert.equal((await recoverChannel(runtime, deps)).blocked.length, 1, "restoring access alone is not a retry decision");
+  const denied = await recoverChannel(runtime, { ...deps, speakerAllowed: () => false }, recoveryTarget(a));
+  assert.equal(denied.resumed, true, "another failed check on this hold does not pause other conversations");
+  assert.match(denied.blocked[0]!.reason, /speaker .* no longer allowed/);
+  assert.equal(s.faux.state.callCount, calls + 2);
   s.faux.setResponses([fauxAssistantMessage("reconciled without repeating the effect")]);
   assert.equal((await recoverChannel(runtime, deps, recoveryTarget(a))).blocked.length, 0);
   assert.deepEqual(await runtime.store.awaitRequest(a.conversationId, "100.1-1"), { text: "reconciled without repeating the effect" });
