@@ -399,6 +399,16 @@
         ]
       },
       {
+        "id": "native-spoken-replies",
+        "title": "Optional spoken replies on the Mac",
+        "description": "Enable Speak replies for one foreground conversation to hear newly completed answers using installed macOS voices, with no new speech service. Text-only is the default; the choice is not saved and resets on navigation or window deactivation. Escape or Stop speaking dismisses audio while keeping the text and the next reply's mode. Existing on-device dictation stays editable and manually sent: starting the microphone stops playback, and replies finishing during dictation stay silent. History, reconnect catch-up and background progress do not start speech. No barge-in or always-listening mode; voice availability depends on the Mac's installed language voices.",
+        "sources": [
+          "apps/apple/macOS/ReplySpeech.swift",
+          "apps/apple/Packages/SeneschalCore/Sources/SeneschalCore/SpokenReplies.swift",
+          "docs/native-spoken-replies.md"
+        ]
+      },
+      {
         "id": "workspace",
         "title": "Workspace & database inspection",
         "description": "Browse workspace metadata and bounded read-only SQLite snapshots through the console’s access boundary. Symlinks are not followed and direct-message workspaces are withheld.",
