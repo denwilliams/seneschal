@@ -7,6 +7,7 @@ import type { SandboxConfig } from "../config/schema.ts";
 import { SandboxLifecycle, dockerCall, sandboxFingerprint } from "./sandbox-lifecycle.ts";
 import { CONTAINER_GLOBAL_BIN } from "../workspace/collections.ts";
 import { logger } from "../util/log.ts";
+import { canonicalLocation } from "../workspace/portable-paths.ts";
 import { appleCall, appleRuntime, kiriCall, kiriRuntime, type ContainerBackend } from "./sandbox-runtime.ts";
 import { APPLE_LAUNCHER, appleAvailable, appleConfigProblem, appleHostProblem, inspectAppleImage, pinAppleImage } from "./sandbox-apple.ts";
 import { inspectKiriImage, kiriUnavailableReason } from "./sandbox-kiri.ts";
@@ -127,8 +128,10 @@ export function dockerDataMountSource(
   inContainer = existsSync("/.dockerenv"),
   label = "mount source",
 ): string {
-  const localTarget = resolve(target);
-  const localDataDir = resolve(dataDir);
+  // Resolve symlinks/ancestors before translation and fingerprinting. A reused container
+  // must not keep an old canonical mount when a symlink or configured root changes.
+  const localTarget = canonicalLocation(resolve(target));
+  const localDataDir = canonicalLocation(resolve(dataDir));
   const rel = relative(localDataDir, localTarget);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error(`${label} ${target} is not below data directory ${dataDir}`);
@@ -685,7 +688,7 @@ export function createContainerBashOperations(opts: DockerSandboxOptions): BashO
             // lifecycle commits readyContainerId, not merely as root.
             call(repositoryStorageArgs(opts, container));
           };
-          const fingerprint = sandboxFingerprint({ version: 2, ...(mode !== "docker" ? { backend: mode } : {}), imageId, args: buildCreateArgs(imageOpts, name) });
+          const fingerprint = sandboxFingerprint({ version: 2, workspace: canonicalLocation(opts.workspace), ...(mode !== "docker" ? { backend: mode } : {}), imageId, args: buildCreateArgs(imageOpts, name) });
           if (config.reuse) {
             lifecycle!.ensure(name, fingerprint, config.idleSeconds, (labels) => create(name, labels));
             args = buildExecArgs(opts, name, command, cwd);

@@ -17,6 +17,7 @@
     "test": "node --experimental-strip-types --test --test-timeout=120000 'src/**/*.test.ts'",
     "doctor": "node --env-file-if-exists=.env --experimental-strip-types src/cli/doctor.ts",
     "login": "node --env-file-if-exists=.env --experimental-strip-types src/cli/login.ts",
+    "migrate-paths": "node --env-file-if-exists=.env --experimental-strip-types src/cli/migrate-paths.ts",
     "migrate-skills": "node --env-file-if-exists=.env --experimental-strip-types src/cli/migrate-skills.ts",
     "slack-user-token": "node --env-file-if-exists=.env --experimental-strip-types src/cli/slack-user-token.ts",
     "connector-auth": "node --env-file-if-exists=.env --experimental-strip-types src/cli/connector-auth.ts",

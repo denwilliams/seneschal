@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { portableReference, resolvePortable } from "../workspace/portable-paths.ts";
 import type { ChannelPaths } from "../workspace/paths.ts";
 import { MAX_ATTACHMENT_BYTES } from "./attachment-limits.ts";
 import { extractText, type Extraction } from "./extract.ts";
@@ -57,21 +58,41 @@ function manifestPath(paths: ChannelPaths): string {
   return join(paths.attachments, MANIFEST);
 }
 
+/** On disk v2 paths are relative to ChannelPaths.root; the public tool API stays absolute. */
+export function attachmentManifestEntries(paths: ChannelPaths, raw: string, legacyRoot = paths.root): StagedAttachment[] {
+  const entries = JSON.parse(raw) as (StagedAttachment & { pathVersion?: number })[];
+  if (!Array.isArray(entries)) throw new Error("Invalid attachment manifest");
+  return entries.map(entry => {
+    if (entry.pathVersion !== undefined && entry.pathVersion !== 2) throw new Error("Unsupported attachment path version");
+    const path = (value: string, prefix: string) => {
+      const ref = entry.pathVersion === 2 ? value : relative(legacyRoot, value);
+      if (entry.pathVersion !== 2 && !isAbsolute(value)) throw new Error("Invalid legacy attachment path");
+      if (!ref.startsWith(`${prefix}/`) || ref.slice(prefix.length + 1).includes("/")) throw new Error("Attachment path is outside its staging directory; see docs/relocation.md");
+      const resolved = resolvePortable(paths.root, ref);
+      if (portableReference(paths.root, resolved) !== ref) throw new Error("Attachment path redirects through a symlink; inspect the staging directory");
+      return resolved;
+    };
+    return { ...entry, textPath: path(entry.textPath, "workspace/attachments"), originalPath: path(entry.originalPath, "attachments") };
+  });
+}
+
 function stagedAttachments(paths: ChannelPaths): StagedAttachment[] {
-  try {
-    const parsed = JSON.parse(readFileSync(manifestPath(paths), "utf-8")) as StagedAttachment[];
-    if (Array.isArray(parsed)) return parsed;
-  } catch {
-    // No manifest means nothing has been attached here yet.
-  }
-  return [];
+  const file = manifestPath(paths);
+  if (!existsSync(file)) return [];
+  return attachmentManifestEntries(paths, readFileSync(file, "utf-8"));
+}
+
+export function portableAttachmentManifest(paths: ChannelPaths, entries: StagedAttachment[]): string {
+  return JSON.stringify(entries.map(entry => ({ ...entry, pathVersion: 2,
+    textPath: portableReference(paths.root, entry.textPath), originalPath: portableReference(paths.root, entry.originalPath),
+  })), null, 2);
 }
 
 function writeManifest(paths: ChannelPaths, entries: StagedAttachment[]): void {
   mkdirSync(paths.attachments, { recursive: true });
   const file = manifestPath(paths);
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify(entries, null, 2));
+  writeFileSync(tmp, portableAttachmentManifest(paths, entries));
   renameSync(tmp, file);
 }
 

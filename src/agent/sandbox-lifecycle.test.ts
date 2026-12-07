@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SandboxLifecycle, CONFIG_LABEL, OWNER_LABEL, type DockerCall } from "./sandbox-lifecycle.ts";
+import { SandboxLifecycle, CONFIG_LABEL, OWNER_LABEL, sandboxFingerprint, type DockerCall } from "./sandbox-lifecycle.ts";
 
 function fixture() {
   const data = mkdtempSync(join(tmpdir(), "sandbox-lifecycle-"));
@@ -192,5 +192,23 @@ test("only completed preparation commits readiness, bound to the exact container
     f.setContainerId("out-of-band-replacement");
     await f.manager.withLease(f.name, async () => f.manager.ensure(f.name, "v1", 10, (labels) => { preparations++; f.create(labels); }));
     assert.equal(preparations, 2);
+  } finally { f.close(); }
+});
+
+
+test("relocated workspace mount cannot reuse a stale active container", async () => {
+  const f = fixture();
+  try {
+    const oldMount = sandboxFingerprint({ workspace: "/old/data/channels/C1/workspace", mount: "src=/old/data/channels/C1/workspace,dst=/workspace" });
+    const newMount = sandboxFingerprint({ workspace: "/new/data/channels/C1/workspace", mount: "src=/new/data/channels/C1/workspace,dst=/workspace" });
+    await f.ensure(oldMount); f.manager.finish(f.name);
+    const restarted = new SandboxLifecycle(f.data, f.docker);
+    f.busy(true);
+    await assert.rejects(restarted.withLease(f.name, async () => restarted.ensure(f.name, newMount, 10, f.create)), /active processes/);
+    assert.equal(f.labels()[CONFIG_LABEL], oldMount);
+    f.busy(false);
+    await restarted.withLease(f.name, async () => restarted.ensure(f.name, newMount, 10, f.create));
+    assert.equal(f.labels()[CONFIG_LABEL], newMount);
+    assert.ok(f.calls.some(args => args[0] === "rm"));
   } finally { f.close(); }
 });

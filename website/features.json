@@ -513,9 +513,12 @@
       {
         "id": "self-host",
         "title": "Self-host, back up & diagnose",
-        "description": "Run on a Raspberry Pi, Docker or a supported native host using Node 22.19+. Back up runtime data with the supported backup procedure. Doctor checks, health/status endpoints, usage records and limitation reporting help operators diagnose problems.",
+        "description": "Run on a Raspberry Pi, Docker or a supported native host using Node 22.19+. Back up runtime data with the supported backup procedure. Intact stopped data roots can move using channel-root-relative workspace paths; legacy absolute metadata requires offline migration and explicit confirmation after a move. External paths and historical tool arguments remain manual. Doctor checks, health/status endpoints, usage records and limitation reporting help operators diagnose problems.",
         "sources": [
           "src/backup.ts",
+          "src/workspace/portable-paths.ts",
+          "src/workspace/migrate-paths.ts",
+          "docs/relocation.md",
           "src/cli/doctor.ts",
           "src/agent/feedback-tools.ts",
           "src/console2/tasks.ts"

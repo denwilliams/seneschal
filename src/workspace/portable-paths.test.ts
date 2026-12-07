@@ -1,0 +1,307 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, symlinkSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { Type } from "typebox";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { adaptPiTools } from "../agent/durable/pi-tool-adapter.ts";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { ensureChannelDirs, channelPaths } from "./paths.ts";
+import { channelBinding, portableReference, resolvePortable, validateHostBinding } from "./portable-paths.ts";
+import { migrateWorkspacePaths } from "./migrate-paths.ts";
+import { DurableChannelStore } from "../agent/durable/channel-store.ts";
+import { findStaged, stageAttachment } from "../agent/attachments.ts";
+import { checkPath } from "../agent/jail.ts";
+import { buildCreateArgs, containerCwd, dockerWorkspaceMountSource } from "../agent/sandbox.ts";
+import { SandboxSchema } from "../config/schema.ts";
+import { sandboxFingerprint } from "../agent/sandbox-lifecycle.ts";
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "portable-paths-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const old = join(root, "old"), moved = join(root, "moved");
+  const faux = fauxProvider({ provider: "fixture", models: [{ id: "model" }], tokensPerSecond: 1_000_000 });
+  const models = createModels(); models.setProvider(faux.provider);
+  const options = (dataDir: string, channelId = "C1") => {
+    const paths = channelPaths(dataDir, channelId);
+    return { channelRoot: paths.root, storageDir: join(paths.root, "durable"), workspace: paths.workspace, channelId, models,
+      model: { provider: "fixture", modelId: "model" }, allowedModels: ["fixture/model"] };
+  };
+  return { root, old, moved, options, faux };
+}
+async function storageAt<T>(data: string, id: string, work: (storage: SqliteStorage) => Promise<T>): Promise<T> {
+  const db = await openNodeSqliteDatabase(join(channelPaths(data, id).root, "durable/conversations.sqlite"));
+  const storage = await SqliteStorage.open(db);
+  try { return await work(storage); } finally { await storage.close(context); }
+}
+async function hostAt(data: string, id: string) {
+  return storageAt(data, id, async storage => {
+    const record = await storage.findDocument({ kind: "slack.host", scope: { kind: "session" } }, "current", context);
+    return (await storage.document(record!.id, "current", context))!.value;
+  });
+}
+async function legacy(data: string, id: string, workspace?: string) {
+  await storageAt(data, id, async storage => {
+    const record = await storage.findDocument({ kind: "slack.host", scope: { kind: "session" } }, "current", context);
+    const doc = (await storage.document(record!.id, "current", context))!;
+    const value: Record<string, import("@earendil-works/chord/json").JsonValue> = { ...doc.value, workspace: workspace ?? channelPaths(data, id).workspace };
+    delete value.pathVersion;
+    assert.equal((await storage.commit([[{ type: "document.change", id: record!.id, content: { kind: "base", version: doc.version, value } }]], () => {}, context)).kind, "stored");
+  });
+}
+function stableRows(data: string, id: string) {
+  const db = new DatabaseSync(join(channelPaths(data, id).root, "durable/conversations.sqlite"), { readOnly: true });
+  try { return Object.fromEntries(["conversations", "entries", "tasks", "submissions"].map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()])); }
+  finally { db.close(); }
+}
+
+test("portable references round-trip independently of cwd and reject escapes, symlinks and unsafe nesting", t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  assert.equal(portableReference(paths.root, paths.workspace), "workspace");
+  assert.equal(resolvePortable(paths.root, "workspace"), paths.workspace);
+  const binding = channelBinding(f.options(f.old));
+  assert.throws(() => validateHostBinding({ channelId: "C1", pathVersion: 99, workspace: "workspace" }, "C1", binding), /Unsupported/);
+  assert.throws(() => validateHostBinding({ channelId: "C1", pathVersion: 2, workspace: "../C2/workspace" }, "C1", binding), /Invalid/);
+  assert.throws(() => validateHostBinding({ channelId: "C1", pathVersion: 2, workspace: "memory" }, "C1", binding), /different channel/);
+  assert.throws(() => validateHostBinding({ channelId: "C2", pathVersion: 2, workspace: "workspace" }, "C1", binding), /identity mismatch/);
+  for (const ref of ["../elsewhere", "/tmp/escape", "workspace/../../escape", "workspace//a", "workspace/./a", ""]) {
+    assert.throws(() => resolvePortable(paths.root, ref));
+  }
+  assert.throws(() => portableReference("relative-root", paths.workspace), /absolute/);
+  symlinkSync(join(f.root, "missing-external"), join(paths.workspace, "dangling"));
+  assert.throws(() => resolvePortable(paths.root, "workspace/dangling/new-leaf"), /ENOENT/);
+  symlinkSync(f.root, join(paths.workspace, "escape"));
+  assert.throws(() => resolvePortable(paths.root, "workspace/escape/new-leaf"), /escapes/);
+  assert.throws(() => channelBinding({ ...f.options(f.old), storageDir: join(paths.workspace, "db") }), /outside the tool workspace/);
+  assert.throws(() => channelBinding({ storageDir: paths.root, workspace: paths.workspace }), /escapes|outside/);
+  const outside = join(f.root, "outside"); mkdirSync(outside);
+  rmSync(paths.workspace, { recursive: true }); symlinkSync(outside, paths.workspace);
+  assert.throws(() => channelBinding(f.options(f.old)), /escapes/);
+});
+
+test("several intact channels reopen after removing the old root, from a different shell cwd, without rewriting absolute identities", async t => {
+  const f = fixture(t);
+  const saved = new Map<string, { main: number; thread: number; history: string }>();
+  for (const id of ["C1", "C2"]) {
+    const paths = ensureChannelDirs(f.old, id);
+    writeFileSync(paths.memoryFile, `memory-${id}`);
+    writeFileSync(join(paths.root, "schedules.json"), JSON.stringify({ pending: `schedule-${id}` }));
+    writeFileSync(join(paths.workspace, "proof.txt"), id);
+    const store = await DurableChannelStore.open(f.options(f.old, id));
+    try {
+      f.faux.setResponses([fauxAssistantMessage(`answer-${id}`)]);
+      await store.wait(await store.submit("thread", { requestId: "r1", content: "question", userId: "U1" }));
+      await store.updateState({ op: "set", path: "/retained", value: id, by: { source: "agent", threadKey: "thread" } });
+      await store.recordDelivery("pending", "thread", { state: "intended", threadTs: "thread" });
+      await store.changeTaskWorkflow("custom", () => ({ id: "custom", channelId: id, parentThreadKey: "thread", parentTaskId: "parent", revision: 1, status: "active", index: 0, steps: [], history: [] }));
+      await store.setBlocked([{ conversationId: store.mainConversationId, threadKey: "thread", reason: "operator decision retained", since: 1 }]);
+      saved.set(id, { main: store.mainConversationId, thread: (await store.listThreads())[0]!.conversationId, history: JSON.stringify((await store.transcript("thread")).messages) });
+    } finally { await store.close(); }
+    assert.equal((await hostAt(f.old, id)).workspace, "workspace");
+    assert.equal((await hostAt(f.old, id)).pathVersion, 2);
+  }
+  renameSync(f.old, f.moved); assert.equal(existsSync(f.old), false);
+  const cwd = process.cwd(); process.chdir(f.root);
+  try {
+    for (const id of ["C1", "C2"]) {
+      const store = await DurableChannelStore.open(f.options(f.moved, id));
+      try {
+        const paths = channelPaths(f.moved, id);
+        assert.equal(store.mainConversationId, saved.get(id)!.main);
+        assert.equal((await store.listThreads())[0]!.conversationId, saved.get(id)!.thread);
+        assert.equal(JSON.stringify((await store.transcript("thread")).messages), saved.get(id)!.history);
+        assert.equal((await store.stateSnapshot()).value.retained, id);
+        assert.equal((await store.pendingDeliveries())[0]?.state, "intended");
+        assert.equal((await store.blocked())[0]?.reason, "operator decision retained");
+        assert.equal((await store.taskWorkflow("custom"))?.revision, 1);
+        assert.equal(readFileSync(paths.memoryFile, "utf8"), `memory-${id}`);
+        assert.equal(JSON.parse(readFileSync(join(paths.root, "schedules.json"), "utf8")).pending, `schedule-${id}`);
+        assert.equal((await store.inspect()).scheduling, "paused");
+        const jail = { cwd: paths.workspace, readRoots: [paths.workspace], writeRoots: [paths.workspace] };
+        assert.equal(checkPath(jail, "proof.txt", "read").allowed, true);
+        assert.equal(checkPath(jail, channelPaths(f.moved, id === "C1" ? "C2" : "C1").workspace, "read").allowed, false);
+        assert.equal(checkPath(jail, channelPaths(f.old, id).workspace, "write").allowed, false);
+        assert.equal(containerCwd(paths.workspace, join(paths.workspace, "tmp")), "/workspace/tmp");
+      } finally { await store.close(); }
+    }
+  } finally { process.chdir(cwd); }
+});
+
+test("legacy migration is locked, backed up, per-channel, restartable and requires explicit moved-channel confirmation", async t => {
+  const f = fixture(t);
+  for (const id of ["C1", "C2"]) {
+    ensureChannelDirs(f.old, id);
+    const store = await DurableChannelStore.open(f.options(f.old, id)); await store.close();
+    await legacy(f.old, id);
+  }
+  await assert.rejects(migrateWorkspacePaths({ dataDir: f.old, stopped: false }), /Stop/);
+  await assert.rejects(DurableChannelStore.open(f.options(f.old)), /Legacy absolute.*migrate-paths/);
+  const rows = stableRows(f.old, "C1");
+  renameSync(f.old, f.moved);
+  await assert.rejects(DurableChannelStore.open(f.options(f.moved)), /Legacy relocation candidate/);
+  let result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C1"] });
+  assert.deepEqual(result.map(r => r.status), ["migrated", "failed"]);
+  assert.match(result[1]!.error!, /confirm-channel/);
+  assert.ok(existsSync(join(result[0]!.backup!, "conversations.sqlite")));
+  assert.deepEqual(stableRows(f.moved, "C1"), rows);
+  result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C2"] });
+  assert.deepEqual(result.map(r => r.status), ["unchanged", "migrated"]);
+  const store = await DurableChannelStore.open(f.options(f.moved));
+  try {
+    result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true });
+    assert.equal(result[0]!.status, "failed"); assert.match(result[0]!.error!, /locked/);
+    await assert.rejects(DurableChannelStore.open({ ...f.options(f.moved), channelId: "OTHER" }), /locked/);
+  } finally { await store.close(); }
+  await assert.rejects(DurableChannelStore.open({ ...f.options(f.moved), channelId: "OTHER" }), /channel identity mismatch/);
+  await legacy(f.moved, "C2", "/unrelated/workspace");
+  result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C2"] });
+  assert.equal(result[1]!.status, "failed"); assert.match(result[1]!.error!, /does not match/);
+  await storageAt(f.moved, "C2", async storage => {
+    const record = await storage.findDocument({ kind: "slack.host", scope: { kind: "session" } }, "current", context);
+    const host = (await storage.document(record!.id, "current", context))!;
+    await storage.commit([[{ type: "document.change", id: record!.id, content: { kind: "base", version: host.version, value: { ...host.value, channelId: "WRONG" } } }]], () => {}, context);
+  });
+  result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C2"] });
+  assert.equal(result[1]!.status, "failed"); assert.match(result[1]!.error!, /identity mismatch/);
+  assert.equal((await hostAt(f.moved, "C2")).channelId, "WRONG");
+});
+
+test("attachments persist channel-relative references and an interrupted manifest phase can be retried", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+  const { staged } = await stageAttachment(paths, { filename: "proof.txt", bytes: Buffer.from("synthetic proof") });
+  const manifest = join(paths.attachments, "index.json");
+  const portable = readFileSync(manifest, "utf8");
+  assert.equal(JSON.parse(portable)[0].textPath, "workspace/attachments/proof.txt");
+  assert.equal(JSON.parse(portable)[0].originalPath, "attachments/proof.txt");
+  assert.ok(!portable.includes(f.old));
+  renameSync(f.old, f.moved);
+  const next = channelPaths(f.moved, "C1");
+  assert.equal(findStaged(next, join(next.attachmentText, "proof.txt"))?.originalPath, join(next.attachments, "proof.txt"));
+  // Crash between host commit and manifest rename: host is already v2, manifest is still legacy.
+  writeFileSync(join(next.attachments, "index.json"), JSON.stringify([staged]));
+  let result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old });
+  assert.equal(result[0]?.status, "failed");
+  result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C1"] });
+  assert.equal(result[0]?.status, "migrated");
+  assert.equal((await migrateWorkspacePaths({ dataDir: f.moved, stopped: true }))[0]?.status, "unchanged");
+  const data = JSON.parse(readFileSync(join(next.attachments, "index.json"), "utf8"));
+  data[0].originalPath = "../../elsewhere";
+  writeFileSync(join(next.attachments, "index.json"), JSON.stringify(data));
+  assert.throws(() => findStaged(next, join(next.attachmentText, "proof.txt")), /outside|Invalid/);
+});
+
+test("legacy live work and factory/checkpoint references are preserved without execution or text rewriting", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const dir = join(paths.root, "durable"); mkdirSync(dir);
+  const db = new DatabaseSync(join(dir, "conversations.sqlite"));
+  db.exec(readFileSync(new URL("../agent/durable/fixtures/pi-durable-1.5.0.sql", import.meta.url), "utf8").replaceAll("__WORKSPACE__", paths.workspace)); db.close();
+  // Upstream schema migrations occur offline; no task/model runtime is created by path migration.
+  const before = stableRows(f.old, "C1");
+  await storageAt(f.old, "C1", async storage => {
+    for (const kind of ["slack.factory-run", "slack.factory-decision", "slack.factory-intake", "synthetic.checkpoint"]) {
+      const value = { status: "needs_decision", pendingPath: join(paths.workspace, "do-not-replay"), decision: "retain", history: "do not rewrite " + paths.workspace };
+      assert.equal((await storage.commit([[{ type: "document.create", record: { id: await storage.mintId(), kind, key: "retained", scope: { kind: "session" } }, content: { kind: "base", version: 1, value } }]], () => {}, context)).kind, "stored");
+    }
+  });
+  renameSync(f.old, f.moved);
+  const result = await migrateWorkspacePaths({ dataDir: f.moved, stopped: true, fromDataDir: f.old, confirmChannels: ["C1"] });
+  assert.equal(result[0]?.status, "migrated"); assert.equal(f.faux.state.callCount, 0);
+  // Indexed strings are legitimately decoded by upstream schema v3; records/side effects are unchanged.
+  const after = stableRows(f.moved, "C1");
+  for (const table of ["conversations", "entries", "tasks", "submissions"]) {
+    assert.deepEqual((after[table] as { record: string }[]).map(r => r.record), (before[table] as { record: string }[]).map(r => r.record));
+  }
+  await storageAt(f.moved, "C1", async storage => {
+    for (const kind of ["slack.factory-run", "slack.factory-decision", "slack.factory-intake", "synthetic.checkpoint"]) {
+      const record = await storage.findDocument({ kind, key: "retained", scope: { kind: "session" } }, "current", context);
+      const value = (await storage.document(record!.id, "current", context))!.value;
+      assert.equal(value.pendingPath, join(paths.workspace, "do-not-replay")); assert.equal(value.decision, "retain");
+    }
+  });
+});
+
+test("container mount fingerprints change on root moves and canonical symlink escapes are rejected", t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const args = (dataDir: string) => buildCreateArgs({ config: SandboxSchema.parse({ mode: "docker" }), workspace: channelPaths(dataDir, "C1").workspace,
+    dataDir, dockerDataDir: dataDir, env: {}, channelId: "C1", threadKey: "thread" }, "harness-C1-thread");
+  const old = sandboxFingerprint(args(f.old)); renameSync(f.old, f.moved);
+  assert.notEqual(sandboxFingerprint(args(f.moved)), old);
+  assert.equal(dockerWorkspaceMountSource(channelPaths(f.moved, "C1").workspace, f.moved, "/daemon/new", true), "/daemon/new/channels/C1/workspace");
+  symlinkSync(f.root, join(channelPaths(f.moved, "C1").workspace, "escape"));
+  assert.throws(() => dockerWorkspaceMountSource(join(channelPaths(f.moved, "C1").workspace, "escape/new"), f.moved, "/daemon/new", true), /not below/);
+  assert.equal(existsSync(paths.workspace), false);
+});
+
+test("post-move trunk, thread, scheduled and subagent activations dispatch only current bound tools and cwd", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  let revokedCalls = 0;
+  const oldTools = [{ name: "revoked", description: "revoked at restart", parameters: Type.Object({}), execute: async () => {
+    revokedCalls++; return { output: [{ type: "text" as const, text: "not allowed" }] };
+  } }];
+  let store = await DurableChannelStore.open({ ...f.options(f.old), tools: oldTools });
+  try {
+    await store.openRun("thread"); await store.openRun("scheduled-1");
+    await store.openSubagentRun("sub-worker", { model: f.options(f.old).model });
+  } finally { await store.close(); }
+  writeFileSync(join(paths.workspace, "proof.txt"), "moved contents");
+  renameSync(f.old, f.moved);
+  const next = channelPaths(f.moved, "C1");
+  const executed: string[] = [];
+  const read: ToolDefinition = { name: "read", label: "read", description: "read fixture", parameters: Type.Object({ path: Type.String() }), execute: async (_id, args) => {
+    const path = (args as { path: string }).path; executed.push(path);
+    return { content: [{ type: "text", text: readFileSync(path, "utf8") }], details: {} };
+  } };
+  const jail = { cwd: next.workspace, readRoots: [next.workspace], writeRoots: [next.workspace] };
+  const tools = adaptPiTools([read], { resolve: async () => ({ tools: new Map([["read", read]]), jail }) });
+  store = await DurableChannelStore.open({ ...f.options(f.moved), tools });
+  try {
+    for (const key of ["coordinator", "thread", "scheduled-1", "sub-worker"]) {
+      f.faux.setResponses([fauxAssistantMessage(fauxToolCall("read", { path: "proof.txt" }), { stopReason: "toolUse" }), fauxAssistantMessage("read from moved workspace")]);
+      await store.wait(await store.submit(key, { requestId: key, content: "read", userId: "U1" }));
+    }
+    f.faux.setResponses([fauxAssistantMessage(fauxToolCall("read", { path: paths.workspace + "/proof.txt" }), { stopReason: "toolUse" }), fauxAssistantMessage("blocked old path")]);
+    await store.wait(await store.submit("thread", { requestId: "old-path", content: "old path", userId: "U1" }));
+    assert.deepEqual(executed, Array(4).fill(join(next.workspace, "proof.txt")));
+    assert.equal(revokedCalls, 0);
+  } finally { await store.close(); }
+  // Current Durable loadouts contain only the channel-root-relative cwd hint.
+  await storageAt(f.moved, "C1", async storage => {
+    const conversations = await storage.scanConversations({}, 100, undefined, context);
+    for (const conversation of conversations.items) {
+      const record = await storage.findDocument({ kind: "pi.agent", scope: { kind: "conversation", conversationId: conversation.id } }, "current", context);
+      const agent = (await storage.document(record!.id, "current", context))!.value;
+      assert.equal(agent.cwd, "workspace");
+      assert.doesNotMatch(JSON.stringify(agent.tools), /revoked/);
+    }
+  });
+});
+
+
+test("the offline migration CLI uses configured roots from another cwd and reports channel results", async t => {
+  const f = fixture(t);
+  ensureChannelDirs(f.old, "C1");
+  const store = await DurableChannelStore.open(f.options(f.old)); await store.close();
+  await legacy(f.old, "C1");
+  renameSync(f.old, f.moved);
+  const config = join(f.root, "harness.yaml");
+  writeFileSync(config, `dataDir: ${JSON.stringify(f.moved)}\n`);
+  const cli = fileURLToPath(new URL("../cli/migrate-paths.ts", import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", cli, ...args], {
+    cwd: f.root, env: { ...process.env, HARNESS_CONFIG: config }, encoding: "utf8",
+  });
+  assert.notEqual(run().status, 0, "requires explicit stopped assertion");
+  let output = run("--stopped", "--from-data-dir", f.old);
+  assert.equal(output.status, 1); assert.equal(JSON.parse(output.stdout.trim()).status, "failed");
+  output = run("--stopped", "--from-data-dir", f.old, "--confirm-channel", "C1");
+  assert.equal(output.status, 0, output.stderr); assert.equal(JSON.parse(output.stdout.trim()).status, "migrated");
+  assert.equal((await hostAt(f.moved, "C1")).workspace, "workspace");
+});
