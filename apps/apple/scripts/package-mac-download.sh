@@ -38,7 +38,7 @@ codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv --verbose=4 "$app" 2> "$work/signature.txt"
 grep -Fxq 'Signature=adhoc' "$work/signature.txt" || fail 'Expected an ad-hoc signature'
 grep -Eq '^CodeDirectory .*flags=.*\(.*runtime' "$work/signature.txt" || fail 'Expected hardened runtime'
-codesign -d --entitlements "$work/entitlements.plist" "$app"
+codesign -d --entitlements - --xml "$app" > "$work/entitlements.plist"
 for entitlement in app-sandbox device.audio-input network.client; do
   [[ $(plist_value "$work/entitlements.plist" "com.apple.security.$entitlement") == true ]] || fail "Missing entitlement: $entitlement"
 done
@@ -49,6 +49,7 @@ strings -a "$binary" > "$work/strings.txt"
 if grep -Eq 'SENESCHAL_(SERVER|TEST_SERVER|APPEARANCE|OPEN_[A-Z_]+|PANE|SEND|DICTATE_[A-Z_]+|SCREENSHOT[A-Z_]*)|http://127\.0\.0\.1:4031' "$work/strings.txt"; then
   fail 'Found a development hook or synthetic endpoint in the Release executable'
 fi
+echo 'Verified archived bundle, ad-hoc hardened signature, entitlements and Release payload.'
 
 # Smoke-test the packaged executable on a fresh runner, with no harness or TCC
 # prompts. This detects immediate startup failures, not UI or Gatekeeper behavior.

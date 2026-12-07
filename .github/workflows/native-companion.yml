@@ -98,7 +98,8 @@ jobs:
           xcodegen generate
           xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac \
             -configuration Release -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath build-download ARCHS=arm64 CODE_SIGN_IDENTITY=- build
+            -derivedDataPath build-download ARCHS=arm64 CODE_SIGN_IDENTITY=- \
+            OTHER_CODE_SIGN_FLAGS="--options runtime" build
         working-directory: apps/apple
       - name: Package, verify and smoke-test the archived Mac app
         run: bash scripts/package-mac-download.sh build-download/Build/Products/Release/Seneschal.app "$RUNNER_TEMP/mac-download"
@@ -113,6 +114,7 @@ jobs:
             ${{ runner.temp }}/mac-download/SHA256SUMS.txt
             ${{ runner.temp }}/mac-download/build-info.txt
           compression-level: 0
+          overwrite: true
           retention-days: 30
           if-no-files-found: error
       - name: Upload the untrusted PR archive for inspection only
@@ -125,5 +127,6 @@ jobs:
             ${{ runner.temp }}/mac-download/SHA256SUMS.txt
             ${{ runner.temp }}/mac-download/build-info.txt
           compression-level: 0
+          overwrite: true
           retention-days: 3
           if-no-files-found: error
