@@ -40,7 +40,9 @@ against the binary; the CI launch test runs on the runner OS, not on macOS 14.
    in through Cloudflare Access as you would for the web console. There is no
    bundled harness address or credential. See [Signing in](#signing-in) for sending
    requirements. The first use of dictation still downloads the on-device model;
-   see [Voice input](#voice-input).
+   see [Voice input](#voice-input). The app bundles license notices but omits
+   FluidAudio's unused LuxTTS dictionary; neither dictation nor macOS spoken
+   replies use it.
 
 This build is **ad-hoc-signed and not Apple-notarized**. Ad-hoc signing seals the
 bundle but does not identify a developer. Developer ID signing uses an

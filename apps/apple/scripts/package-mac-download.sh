@@ -2,12 +2,14 @@
 # Package an Xcode-built Release app, then validate the actual archived payload.
 set -euo pipefail
 
-[[ $# == 2 && "$1" == */Seneschal.app && -d "$1" ]] || {
-  echo 'Usage: package-mac-download.sh <path/to/Seneschal.app> <new-output-directory>' >&2
+[[ $# == 3 && "$1" == */Seneschal.app && -d "$1" && -f "$2/LICENSE" ]] || {
+  echo 'Usage: package-mac-download.sh <path/to/Seneschal.app> <FluidAudio-checkout> <new-output-directory>' >&2
   exit 2
 }
-app=$1
-out=$2
+built_app=$1
+fluid_audio=$2
+out=$3
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 archive=Seneschal-macOS-arm64.zip
 mkdir "$out"
 work=$(mktemp -d)
@@ -15,6 +17,28 @@ trap 'rm -rf "$work"' EXIT
 
 fail() { echo "$*" >&2; exit 1; }
 plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1"; }
+
+# Make changes only in a staging copy. FluidAudio describes its LuxTTS lexicon
+# as separately licensed and says clients that do not use LuxTTS can omit it.
+# Seneschal uses FluidAudio for recognition and macOS synthesis for playback.
+app="$work/staged/Seneschal.app"
+ditto "$built_app" "$app"
+resources="$app/Contents/Resources"
+lux_bundle="$resources/FluidAudio_LuxTtsG2pResources.bundle"
+if [[ -d "$lux_bundle" ]]; then rm -r "$lux_bundle"; fi
+
+licenses="$resources/Licenses"
+mkdir -p "$licenses/FluidAudio"
+cp "$(git rev-parse --show-toplevel)/LICENSE" "$licenses/Seneschal-LICENSE"
+cp "$fluid_audio/LICENSE" "$licenses/FluidAudio/"
+ditto "$fluid_audio/ThirdPartyLicenses" "$licenses/FluidAudio/ThirdPartyLicenses"
+# The linked xcframework has no notices of its own. These come from upstream
+# FluidInference/text-processing-rs v0.3.4 (2e0856474b82fd0a8b6f8d1820639b999331c7fe).
+# Review these notices and the resource exclusion when upgrading FluidAudio.
+ditto "$script_dir/notices/NemoTextProcessing" "$licenses/NemoTextProcessing"
+# Reseal the outer app after staging; never recursively replace nested signatures.
+codesign --force --sign - --timestamp=none --generate-entitlement-der \
+  --preserve-metadata=identifier,entitlements,flags,runtime "$app"
 
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$archive"
 (cd "$out" && shasum -a 256 "$archive" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
@@ -45,6 +69,10 @@ done
 [[ $(plist_value "$work/entitlements.plist" com.apple.security.get-task-allow 2>/dev/null || true) != true ]] || fail 'Debug entitlement enabled'
 
 [[ -z $(find "$app" \( -name '*.debug.dylib' -o -name '*.xctest' -o -name MockHarness -o -name Fixtures \) -print) ]] || fail 'Found a Debug, test or mock payload'
+[[ -z $(find "$app" \( -name 'luxtts_en_us_lexicon.tsv.zz' -o -name 'luxtts_en_us_g2p_aux.json' \) -print) ]] || fail 'Found unused LuxTTS lexicon resources'
+[[ -s "$app/Contents/Resources/Licenses/Seneschal-LICENSE" &&
+   -s "$app/Contents/Resources/Licenses/FluidAudio/LICENSE" &&
+   -s "$app/Contents/Resources/Licenses/NemoTextProcessing/NOTICE" ]] || fail 'Missing distribution notices'
 strings -a "$binary" > "$work/strings.txt"
 if grep -Eq 'SENESCHAL_(SERVER|TEST_SERVER|APPEARANCE|OPEN_[A-Z_]+|PANE|SEND|DICTATE_[A-Z_]+|SCREENSHOT[A-Z_]*)|http://127\.0\.0\.1:4031' "$work/strings.txt"; then
   fail 'Found a development hook or synthetic endpoint in the Release executable'

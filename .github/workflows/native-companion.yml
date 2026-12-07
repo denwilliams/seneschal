@@ -99,11 +99,14 @@ jobs:
           # Do not inject Xcode's local debugger entitlement; keep the app's own entitlements.
           xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac \
             -configuration Release -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath build-download ARCHS=arm64 CODE_SIGN_IDENTITY=- \
+            -derivedDataPath build-download -clonedSourcePackagesDirPath "$RUNNER_TEMP/mac-source-packages" \
+            ARCHS=arm64 CODE_SIGN_IDENTITY=- \
             CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO OTHER_CODE_SIGN_FLAGS="--options runtime" build
         working-directory: apps/apple
       - name: Package, verify and smoke-test the archived Mac app
-        run: bash scripts/package-mac-download.sh build-download/Build/Products/Release/Seneschal.app "$RUNNER_TEMP/mac-download"
+        run: |
+          bash scripts/package-mac-download.sh build-download/Build/Products/Release/Seneschal.app \
+            "$RUNNER_TEMP/mac-source-packages/checkouts/FluidAudio" "$RUNNER_TEMP/mac-download"
         working-directory: apps/apple
       - name: Upload the Mac testing download
         if: github.ref == 'refs/heads/main'
