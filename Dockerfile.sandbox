@@ -32,15 +32,16 @@ RUN sh /tmp/install-go.sh
 FROM node:${NODE_VERSION}-bookworm-slim AS wrangler
 WORKDIR /opt/wrangler
 COPY scripts/wrangler/package.json scripts/wrangler/package-lock.json ./
-RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund wrangler@4.151.1 && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 
 # Sandbox-only upstream npm CLIs. Keep target-platform optional packages (AgentMail and impit), but
 # disable general lifecycle scripts. Camoufox's SQLite binding is the one required native build;
 # compile it against this exact Node runtime instead of fetching an unchecked prebuilt binary.
 FROM node:${NODE_VERSION}-bookworm-slim AS sandbox-clis
 WORKDIR /opt/sandbox-clis
+COPY scripts/sandbox-clis/package.json scripts/sandbox-clis/package-lock.json ./
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
-  && npm install --omit=dev --ignore-scripts --no-audit --no-fund agentmail-cli@1.10.0 camoufox-cli@0.7.6 \
+  && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
   && npm_config_build_from_source=true npm_config_nodedir=/usr/local npm rebuild better-sqlite3 \
   && npm cache clean --force
 

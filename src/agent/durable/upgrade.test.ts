@@ -33,7 +33,7 @@ test("a real 1.3 SQLite store migrates, preserves state and receipts, and never 
   t.after(async () => { await store?.close(); await rm(root, { recursive: true, force: true }); });
   store = await DurableChannelStore.open(options);
   const migrated = new DatabaseSync(path, { readOnly: true });
-  assert.equal(migrated.prepare("SELECT version FROM durable_schema").get()!.version, 2);
+  assert.equal(migrated.prepare("SELECT version FROM durable_schema").get()!.version, 3);
   migrated.close();
   assert.equal((await store.inspect()).scheduling, "paused");
   assert.equal(effects, 0); assert.equal(faux.state.callCount, 0);
@@ -52,7 +52,7 @@ test("a real 1.3 SQLite store migrates, preserves state and receipts, and never 
   assert.equal(effects, 0); assert.equal(faux.state.callCount, 1);
 });
 
-test("a real 1.5 SQLite snapshot preserves forks, queued work and background recovery through 1.7 and reopen", async (t) => {
+test("a real 1.5 SQLite snapshot preserves forks, queued work and background recovery through 1.8 and reopen", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "durable-upgrade-1.5-"));
   const workspace = join(root, "workspace"), storageDir = join(root, "store");
   await mkdir(workspace); await mkdir(storageDir);
@@ -114,6 +114,33 @@ test("a real 1.5 SQLite snapshot preserves forks, queued work and background rec
   }
   assert.equal(faux.state.callCount, 2); assert.equal(effects, 0);
   const upgraded = new DatabaseSync(path, { readOnly: true });
-  assert.equal(upgraded.prepare("SELECT version FROM durable_schema").get()!.version, 2);
+  assert.equal(upgraded.prepare("SELECT version FROM durable_schema").get()!.version, 3);
+  // Schema 3 changes indexed values from JSON string literals to plain text.
+  assert.equal(upgraded.prepare("SELECT request_id FROM submissions WHERE request_id = 'old-complete'").get()!.request_id, "old-complete");
+  assert.equal(upgraded.prepare("SELECT count(*) AS n FROM tasks WHERE substr(kind, 1, 1) = char(34)").get()!.n, 0);
   upgraded.close();
 });
+
+for (const unsafe of ["request\u0000id", "request\ud800id"]) {
+  test(`1.8 migration refuses an unrepresentable indexed string atomically (${JSON.stringify(unsafe)})`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "durable-upgrade-refused-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const workspace = join(root, "workspace"), storageDir = join(root, "store");
+    await mkdir(workspace); await mkdir(storageDir);
+    const path = join(storageDir, "conversations.sqlite");
+    const old = new DatabaseSync(path);
+    old.exec((await readFile(new URL("./fixtures/pi-durable-1.5.0.sql", import.meta.url), "utf8")).replaceAll("__WORKSPACE__", workspace));
+    old.prepare("UPDATE submissions SET request_id = ? WHERE request_id IS NOT NULL").run(JSON.stringify(unsafe));
+    const before = old.prepare("SELECT id, request_id FROM submissions ORDER BY id").all();
+    old.close();
+    const models = createModels();
+    await assert.rejects(DurableChannelStore.open({ storageDir, workspace, channelId: "C1", models,
+      model: { provider: "fixture", modelId: "model" }, allowedModels: ["fixture/model"], tools: [],
+    }), /an indexed string holds a lone surrogate or NUL/);
+    const refused = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(refused.prepare("SELECT version FROM durable_schema").get()!.version, 2);
+      assert.deepEqual(refused.prepare("SELECT id, request_id FROM submissions ORDER BY id").all(), before);
+    } finally { refused.close(); }
+  });
+}
