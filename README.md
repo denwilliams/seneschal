@@ -2728,7 +2728,8 @@ New channel stores persist workspace and attachment paths relative to each confi
 channel root, not the installation's absolute path or shell cwd. To move an intact
 stopped data root, follow [the relocation procedure](docs/relocation.md): stop all
 writers/containers, back up, move, update configuration and verify. Existing absolute
-metadata requires the offline `npm run migrate-paths -- --stopped` conversion;
+metadata requires the offline path migration described there (with commands for
+both a source checkout and Docker Compose);
 already-moved legacy channels also require the old root and explicit channel
 confirmation. It preserves history and pending decisions without dispatching work.
 External paths and historical tool arguments are not automatically rewritten.

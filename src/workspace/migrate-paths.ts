@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { backup, DatabaseSync } from "node:sqlite";
 import { isAbsolute, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -9,7 +8,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlit
 import { channelPaths } from "./paths.ts";
 import { assertLayoutDirectory, canonicalChannelsRoot, canonicalLocation, channelBinding, initializeWorkspaceId, regularLayoutFileExists, validateHostBinding } from "./portable-paths.ts";
 import { assertSqliteFiles, durableFiles, lockDurableFiles } from "./durable-files.ts";
-import { attachmentManifestEntries, portableAttachmentManifest } from "../agent/attachments.ts";
+import { attachmentManifestEntries, attachmentManifestPath, portableAttachmentManifest, replaceAttachmentManifest } from "../agent/attachments.ts";
 
 export interface PathMigrationOptions {
   dataDir: string;
@@ -52,7 +51,7 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
     try {
       const paths = channelPaths(dataDir, channelId);
       const storeDir = join(paths.root, "durable");
-      const manifest = join(paths.attachments, "index.json");
+      const manifest = attachmentManifestPath(paths);
       assertLayoutDirectory(paths.attachments, "Attachment staging directory");
       const hasManifest = regularLayoutFileExists(manifest);
       if (!durableFiles(storeDir).hasDatabase && !hasManifest) continue;
@@ -72,10 +71,10 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
       let manifestUpdate: string | undefined;
       const rawManifest = hasManifest ? readFileSync(manifest, "utf8") : undefined;
       if (rawManifest !== undefined) {
-        const entries = JSON.parse(rawManifest) as { pathVersion?: number; originalPath: string; textPath: string }[];
+        const entries = attachmentManifestEntries(paths, rawManifest, legacyRoots);
         const legacy = entries.some(e => e.pathVersion === undefined);
         if (legacy && moved && !confirmed) throw new Error("Legacy attachment relocation requires --confirm-channel " + channelId);
-        const next = portableAttachmentManifest(paths, attachmentManifestEntries(paths, rawManifest, legacyRoots));
+        const next = portableAttachmentManifest(paths, entries);
         if (next !== rawManifest) manifestUpdate = next;
       }
       // Back up BEFORE even opening upstream storage (which can migrate its schema).
@@ -136,10 +135,7 @@ export async function migrateWorkspacePaths(opts: PathMigrationOptions): Promise
         }
       }
       // Separate atomic file replacement. If interrupted after the DB commit, rerunning finishes this phase.
-      if (manifestUpdate !== undefined) {
-        const temp = `${manifest}.${randomUUID()}.tmp`;
-        writeFileSync(temp, manifestUpdate, { flag: "wx", mode: 0o600 }); renameSync(temp, manifest);
-      }
+      if (manifestUpdate !== undefined) replaceAttachmentManifest(paths, manifestUpdate);
       results.push({ channelId, status: changes.length || manifestUpdate !== undefined ? "migrated" : "unchanged", backup: backupDir });
     } catch (error) {
       results.push({ channelId, status: "failed", ...(backupDir ? { backup: backupDir } : {}), error: error instanceof Error ? error.message : String(error) });

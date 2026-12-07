@@ -3,7 +3,11 @@ import { migrateWorkspacePaths } from "../workspace/migrate-paths.ts";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
-  console.log("Stop and back up first. npm run migrate-paths -- --stopped [--from-data-dir /old/data [--from-data-dir-alias /old/alias] --confirm-channel C1 ...]\nSee docs/relocation.md. No work is dispatched; failures are reported per channel.");
+  console.log(`Stop and back up first.
+Source checkout: npm run migrate-paths -- --stopped [options]
+Docker Compose: docker compose run --rm --no-deps harness node dist/cli/migrate-paths.js --stopped [options]
+Options for moved legacy data: --from-data-dir /old/data [--from-data-dir-alias /old/alias] --confirm-channel C1 ...
+See docs/relocation.md. No work is dispatched; failures are reported per channel.`);
 } else {
   let fromDataDir: string | undefined;
   let fromDataDirAlias: string | undefined;

@@ -42,13 +42,18 @@ it. This is not a mechanism to import an arbitrary store into another channel.
 
 ## Procedure
 
-Use an upgraded checkout with dependencies installed. Paths below are synthetic.
+Use an upgraded checkout with dependencies installed, or the upgraded Compose
+image. Paths below are synthetic. For Compose, use the same project, `-f`
+overrides and environment as normal startup for every command below, so the
+one-off containers get the same configuration, data mounts and service user.
 
 1. **Stop every harness instance, timers and workers. Stop all sandbox commands
    and background processes**, including containers; a stopped harness alone
    does not mean its containers are stopped. Do not run replicas during this
-   procedure. Path migration checks each store's exclusive owner lock, but
-   `--stopped` is also your assertion that file writers/containers are quiescent.
+   procedure. For Compose, `docker compose stop harness` stops the service;
+   separately stop any channel sandbox commands and containers. Path migration
+   checks each store's exclusive owner lock, but `--stopped` is also your
+   assertion that file writers/containers are quiescent.
 2. Take a consistent **whole-data-root backup**, including databases and sidecars,
    files, shared state, channel directories and sandbox installation IDs. Back up
    configuration/secrets separately using their existing secure procedure. See
@@ -63,8 +68,25 @@ Use an upgraded checkout with dependencies installed. Paths below are synthetic.
 5. **Only for legacy metadata:** while still stopped, run:
 
    ```sh
+   # Source checkout
    HARNESS_CONFIG=/srv/harness/harness.yaml npm run migrate-paths -- --stopped
    ```
+
+   For Compose, make the upgraded image available without starting the service
+   (for a local build, use `docker compose build harness`). Then run the compiled
+   CLI in a one-off container:
+
+   ```sh
+   docker compose run --rm --no-deps harness node dist/cli/migrate-paths.js --stopped
+   ```
+
+   The image does not include the TypeScript sources needed by the `npm run`
+   commands. `run` uses the service's data and config mounts, but replaces the
+   normal startup command. Keep the image entrypoint so it runs the CLI as the
+   normal `node` user; don't use `exec` on a running harness or run migration as
+   root. If config selection isn't already in the service environment, pass
+   `-e HARNESS_CONFIG=/app/config/harness.yaml` before `harness` (using the actual
+   path inside your container). Use the same selection for doctor and startup.
 
    In-place conversion is safest before the move and needs no relocation
    confirmation. If legacy data has **already moved**, give the old canonical
@@ -75,6 +97,20 @@ Use an upgraded checkout with dependencies installed. Paths below are synthetic.
      --stopped --from-data-dir /old/data \
      --confirm-channel C1 --confirm-channel C2
    ```
+
+   With Compose, append the same migration options directly after the compiled
+   script (no npm `--` separator):
+
+   ```sh
+   docker compose run --rm --no-deps harness node dist/cli/migrate-paths.js \
+     --stopped --from-data-dir /old/data --confirm-channel C1 --confirm-channel C2
+   ```
+
+   Use the old path **as seen by the harness**: for Compose this is the old
+   container-side data root, not a host volume source or `HARNESS_DOCKER_DATA_DIR`.
+   If both layouts mount the data at `/app/data` and the stored paths use that
+   spelling, a host-only move does not change legacy paths inside the container;
+   use the in-place command without old-root or confirmation options.
 
    The old root need not exist. If the previous configured `dataDir` was a
    symlink alias, pass the old canonical root as `--from-data-dir` and add
@@ -108,10 +144,13 @@ Use an upgraded checkout with dependencies installed. Paths below are synthetic.
    its manifest is a separate atomic file replacement. A crash between them is
    safe to retry with the same old-root/confirmation arguments. Previous backups
    are not overwritten. No SQLite hand-editing is part of the supported path.
-6. Run `npm run doctor`, inspect mount-source/config diagnostics, then start one
-   harness instance. Verify all expected channels, history/forks, memory, lists,
-   state, schedules and workflows; inspect `!recovery` and workflow pending
-   decisions **before choosing to retry anything**. Use a harmless file read in
+6. Run `npm run doctor` from a checkout (using the same `HARNESS_CONFIG`), or
+   `docker compose run --rm --no-deps harness node dist/cli/doctor.js` with Compose.
+   Inspect mount-source/config diagnostics, then start one harness instance
+   (`docker compose up -d harness` for Compose). Verify all expected channels,
+   history/forks, memory, lists, state, schedules and workflows; inspect
+   `!recovery` and workflow pending decisions **before choosing to retry
+   anything**. Use a harmless file read in
    each moved workspace to verify the current tool boundary and sandbox mount.
    Migration itself never retries an interrupted action or approves a workflow.
 
@@ -149,6 +188,11 @@ work and retains decisions for interrupted external job/workflow effects.
   do not delete lock databases or weaken ownership checks.
 - **Escapes / symlink redirects / unsafe nesting** mean fix the layout, not the
   stored identity. Root-relative strings alone do not establish containment.
+- **Invalid attachment manifest** blocks staging and migration; neither silently
+  replaces it. Keep a stopped backup and inspect `attachments/index.json` for
+  the reported channel. Restore the matching manifest and staged files from a
+  known-good backup if available; do not substitute an empty manifest to bypass
+  validation.
 - **External cwd** during migration requires inspecting the reported conversation
   before proceeding; no unrelated absolute cwd is silently remapped.
 - **Stale/active container** means stop its work explicitly before replacement.

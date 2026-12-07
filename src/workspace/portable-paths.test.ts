@@ -283,6 +283,46 @@ test("legacy migration is locked, backed up, per-channel, restartable and requir
   assert.equal((await hostAt(f.moved, "C2")).channelId, "WRONG");
 });
 
+test("reserved attachment names are staged without occupying manifest paths", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  const filenames = ["index.json", "INDEX.JSON", "index.json.tmp", "index.json.01234567-89ab-4def-8123-456789abcdef.tmp", "notes.txt"];
+  const uploads = [];
+  for (const filename of filenames) {
+    const bytes = Buffer.from(`synthetic payload for ${filename}`);
+    const { staged } = await stageAttachment(paths, { filename, bytes, mimeType: "text/plain" });
+    assert.equal(staged.filename, filename);
+    uploads.push({ staged, bytes });
+  }
+  const manifest = join(paths.attachments, "index.json");
+  assert.equal(existsSync(join(paths.attachments, "index.json.tmp")), false);
+  assert.equal(existsSync(join(paths.attachments, filenames[3]!)), false);
+  const entries = JSON.parse(readFileSync(manifest, "utf8"));
+  assert.deepEqual(entries.map((entry: { filename: string }) => entry.filename), filenames);
+  for (const { staged, bytes } of uploads) {
+    assert.notEqual(staged.originalPath.toLowerCase(), manifest.toLowerCase());
+    assert.deepEqual(readFileSync(staged.originalPath), bytes);
+    assert.equal(findStaged(paths, staged.textPath)?.originalPath, staged.originalPath);
+  }
+  assert.equal((await migrateWorkspacePaths({ dataDir: f.old, stopped: true }))[0]?.status, "unchanged");
+});
+
+test("invalid existing attachment manifests are refused before either payload is written", async t => {
+  const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
+  mkdirSync(paths.attachments);
+  const manifest = join(paths.attachments, "index.json");
+  for (const [raw, error] of [
+    ["synthetic non-JSON text", /Invalid attachment manifest/],
+    ['{"synthetic":"not an attachment manifest"}', /Invalid attachment manifest/],
+    [JSON.stringify([{ pathVersion: 2, originalPath: "attachments/index.json", textPath: "workspace/attachments/old.txt" }]), /reserved manifest path/],
+  ] as const) {
+    writeFileSync(manifest, raw);
+    await assert.rejects(stageAttachment(paths, { filename: "notes.txt", bytes: Buffer.from("synthetic notes") }), error);
+    assert.equal(readFileSync(manifest, "utf8"), raw);
+    assert.deepEqual(readdirSync(paths.attachments), ["index.json"]);
+    assert.equal(existsSync(paths.attachmentText), false);
+  }
+});
+
 test("attachments persist channel-relative references and an interrupted manifest phase can be retried", async t => {
   const f = fixture(t), paths = ensureChannelDirs(f.old, "C1");
   const store = await DurableChannelStore.open(f.options(f.old)); await store.close();

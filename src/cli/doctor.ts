@@ -48,7 +48,7 @@ async function main(): Promise<void> {
   console.log(`config:   ${configPath}`);
   console.log(`data dir: ${dataDir}`);
   console.log(`name:     ${config.name}\n`);
-  console.log("Workspace paths: anchored at each configured channel root, never shell cwd. Legacy absolute metadata requires stopped `npm run migrate-paths`; a channel or workspace identity mismatch calls for the matching intact backup, not a rebind. See docs/relocation.md.\n");
+  console.log("Workspace paths: anchored at each configured channel root, never shell cwd. Legacy absolute metadata requires the stopped migrate-paths CLI; a channel or workspace identity mismatch calls for the matching intact backup, not a rebind. See docs/relocation.md.\n");
 
   let failed = false;
 

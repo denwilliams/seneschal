@@ -143,7 +143,7 @@ export function validateHostBinding(host: { channelId?: unknown; workspace?: unk
     if (typeof host.workspace !== "string" || !isAbsolute(host.workspace)) throw new Error("Invalid legacy workspace identity");
     const same = existsSync(host.workspace) && canonicalLocation(host.workspace) === binding.workspace;
     throw new Error(same
-      ? "Legacy absolute workspace metadata: stop the harness, back up, then run npm run migrate-paths (see docs/relocation.md)"
-      : "Legacy relocation candidate, not an ownership rebind: stop and back up, then use npm run migrate-paths with --from-data-dir and --confirm-channel (see docs/relocation.md). Store is bound to a different channel/workspace");
+      ? "Legacy absolute workspace metadata: stop the harness, back up, then run the migrate-paths CLI (see docs/relocation.md)"
+      : "Legacy relocation candidate, not an ownership rebind: stop and back up, then use the migrate-paths CLI with --from-data-dir and --confirm-channel (see docs/relocation.md). Store is bound to a different channel/workspace");
   }
 }
