@@ -126,6 +126,7 @@ test("console cannot read/write another channel, unknown/rejected channels or DM
   const otherRoot = join(b.dataDir, "channels", "COTHER1"); mkdirSync(otherRoot);
   const other = new ChannelLists(otherRoot); other.mutate({ op: "create", list: "other_only" });
   b.source.channels = () => [{ id: b.channelId, isDm: false }, { id: "COTHER1", isDm: false }] as never;
+  b.source.channelAccess = { canRead: async id => id === b.channelId || id === "COTHER1" };
   const originalResolve = b.source.resolve;
   b.source.resolve = (channel) => ({ ...originalResolve(channel)!, paths: { ...originalResolve(channel)!.paths, root: channel.id === b.channelId ? join(b.dataDir, "channels", b.channelId) : otherRoot } });
   const getOther = await fetch(b.origin + b.path.replace(b.channelId, "COTHER1"), { headers: { host: "console.test" } });
@@ -135,8 +136,8 @@ test("console cannot read/write another channel, unknown/rejected channels or DM
   const unknown = await fetch(b.origin + b.path.replace(b.channelId, "CUNKNOWN1"), { headers: { host: "console.test" } }); assert.equal(unknown.status, 404);
   b.source.resolve = () => undefined; assert.equal((await b.get()).status, 403);
   const dm = await boot(t, { dm: true }); dm.store.mutate({ op: "create", list: "secret" });
-  const hidden = await dm.get("?list=secret"); assert.equal(hidden.status, 403); assert.ok(!(await hidden.text()).includes("secret"));
-  assert.equal((await dm.post({ op: "delete_list", list: "secret", confirm: true })).status, 403);
+  const hidden = await dm.get("?list=secret"); assert.equal(hidden.status, 404); assert.ok(!(await hidden.text()).includes("secret"));
+  assert.equal((await dm.post({ op: "delete_list", list: "secret", confirm: true })).status, 404);
   assert.deepEqual(dm.store.read().lists, ["secret"]);
 });
 

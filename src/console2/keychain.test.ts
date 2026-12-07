@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 import { readFileSync, readdirSync } from "node:fs";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 import { SecretAdmin } from "../config/managed-env.ts";
 import { ScopedSecretAdmin } from "../config/scoped-secrets.ts";
 import { logger } from "../util/log.ts";
 
 test("scoped Admin API enforces existing Admin boundary, validates scopes, and never reads back/logs values", async (t) => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const logs: unknown[] = [];
   for (const level of ["info", "error", "warn", "debug"] as const) t.mock.method(logger, level, (...args: unknown[]) => logs.push(args));
   let failure = false;
@@ -22,7 +22,7 @@ test("scoped Admin API enforces existing Admin boundary, validates scopes, and n
   }], () => [{ id: "C1", name: "one" }, { id: "C2" }]);
   await f.server.start(); t.after(() => f.server.stop());
   const url = `http://127.0.0.1:${(f.server.address() as { port: number }).port}/console2/api/v1/secrets`;
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const body = { operation: "backend-save", backend: "macos-keychain", scope: { kind: "channel", channel: "C1" }, name: "TOKEN", value: "secret-sentinel", overwrite: true };
   async function check(body: unknown, status: number, extra = {}) {
     const response = await fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });

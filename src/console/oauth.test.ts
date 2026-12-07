@@ -1,15 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ArtifactServer } from "../artifacts/server.ts";
 import { consoleOAuthFixture, until } from "../agent/consoleConnectorOAuth-fixture.ts";
+import { fixture } from "../console2/fixture.ts";
 
 const origin = "https://console.example.org";
 async function serverFixture(t: Parameters<typeof consoleOAuthFixture>[0], artifacts = false) {
   const f = consoleOAuthFixture(t);
-  const server = new ArtifactServer({ enabled: true, console: true, artifacts, host: "127.0.0.1", port: 0, baseUrl: `${origin}/harness` }, f.target.channelRoot, {}, undefined, f.manager);
+  const { source } = fixture();
+  t.after(() => rmSync(source.dataDir, { recursive: true, force: true }));
+  const channel = source.channels()[0]!;
+  source.channels = () => [{ ...channel, id: f.target.channelId }];
+  source.channelAccess = { canRead: async id => id === f.target.channelId }; // Synthetic verified public channel.
+  const server = new ArtifactServer({ enabled: true, console: true, artifacts, host: "127.0.0.1", port: 0, baseUrl: `${origin}/harness` }, f.target.channelRoot, {}, undefined, f.manager, undefined, () => source);
   await server.start();
   t.after(() => server.stop());
   const address = server.address();

@@ -83,7 +83,7 @@ function connectScript(prefix: string): string {
 }
 
 /** Explicit OAuth routes, separate from read-only console/artifact routing. No Host/X-Forwarded identity trust. */
-export async function handleConsoleOAuth(req: IncomingMessage, res: ServerResponse, oauth: ConsoleConnectorOAuth): Promise<boolean> {
+export async function handleConsoleOAuth(req: IncomingMessage, res: ServerResponse, oauth: ConsoleConnectorOAuth, canRead?: (channelId: string) => Promise<boolean>): Promise<boolean> {
   const request = new URL(req.url ?? "/", "http://listener.invalid");
   const route = request.pathname.slice(oauth.prefix.length);
   if (!request.pathname.startsWith(`${oauth.prefix}/`) || !["/connect", "/claim", "/request", "/poll", "/callback", "/result"].includes(route)) return false;
@@ -91,7 +91,8 @@ export async function handleConsoleOAuth(req: IncomingMessage, res: ServerRespon
   if (req.method !== method) { json(res, 405, { error: "Method not allowed" }, { allow: method }); return true; }
   if (route === "/callback") {
     // Only the paired browser can submit state. Never render code, state or provider errors.
-    const accepted = oauth.callback(browserCookie(req), request.searchParams);
+    const target = oauth.channelForCredential(browserCookie(req), "browser");
+    const accepted = (!canRead || (target && await canRead(target))) && oauth.callback(browserCookie(req), request.searchParams);
     res.writeHead(303, { ...headers(), location: `${oauth.prefix}/result`,
       ...(accepted ? { "set-cookie": `${COOKIE}=; Path=${oauth.prefix}/; Secure; HttpOnly; SameSite=Lax; Max-Age=0` } : {}) });
     res.end();
@@ -114,14 +115,19 @@ export async function handleConsoleOAuth(req: IncomingMessage, res: ServerRespon
       if (route === "/request") {
         if (Object.keys(value).length !== 2 || typeof value.channelId !== "string" || !/^[CDG][A-Z0-9]+$/.test(value.channelId)
           || typeof value.connectorName !== "string" || !/^[A-Za-z0-9._-]+$/.test(value.connectorName)) throw new Error("invalid");
+        if (canRead && !await canRead(value.channelId)) throw new Error("invalid");
         claimed = await oauth.startBrowser(value.channelId, value.connectorName);
       } else {
         if (Object.keys(value).length !== 1 || typeof value.link !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.link)) throw new Error("invalid");
+        const target = oauth.channelForCredential(value.link, "link");
+        if (canRead && (!target || !await canRead(target))) throw new Error("invalid");
         claimed = await oauth.claim(value.link);
       }
       json(res, 200, { phrase: claimed.phrase }, { "set-cookie": `${COOKIE}=${claimed.browser}; Path=${oauth.prefix}/; Secure; HttpOnly; SameSite=Lax; Max-Age=${oauth.ttlSeconds}` });
     } else {
       if (Object.keys(value).length !== 0) throw new Error("invalid");
+      const target = oauth.channelForCredential(browserCookie(req), "browser");
+      if (canRead && (!target || !await canRead(target))) throw new Error("invalid");
       json(res, 200, await oauth.poll(browserCookie(req)));
     }
   } catch { json(res, 400, { error: "Authorization unavailable. Start again in Slack." }); }

@@ -19,6 +19,10 @@ export interface ConsoleSource {
   dataDir: string;
   config: () => HarnessConfig;
   tasks: TaskStatusStore;
+  /** HTTP request-scoped visibility. Absent only for trusted in-process consumers. */
+  visibleChannel?: (id: string) => boolean;
+  authorizationExpiresAt?: number;
+  authorizationValid?: () => boolean;
   channels: () => ChannelRecord[];
   /** Resolve a known channel to its effective configuration; undefined when it is rejected. */
   resolve: (channel: ChannelRecord) => ResolvedChannel | undefined;
@@ -49,10 +53,10 @@ function stateOf(active: TaskRecord[]): ChannelState {
 }
 
 export function listChannels(source: ConsoleSource): ChannelListItem[] {
-  const tasks = source.tasks.all();
+  const tasks = source.tasks.all().filter(task => !source.visibleChannel || source.visibleChannel(task.channelId));
   const config = source.config();
   const records = mergeChannelRecords(source.channels(), Object.keys(config.channels));
-  return [...records.values()].map((channel) => {
+  return [...records.values()].filter(channel => !source.visibleChannel || source.visibleChannel(channel.id)).map((channel) => {
     const history = tasksFor(tasks, channel);
     const active = history.filter((t) => !isTerminal(t.status));
     const lastTask = history.map((t) => t.updatedAt).sort().at(-1);
@@ -67,7 +71,7 @@ export function listChannels(source: ConsoleSource): ChannelListItem[] {
 }
 
 export function findChannel(source: ConsoleSource, id: string): ChannelRecord | undefined {
-  if (!isSlackChannelId(id)) return undefined;
+  if (!isSlackChannelId(id) || (source.visibleChannel && !source.visibleChannel(id))) return undefined;
   const known = source.channels().find((channel) => channel.id === id);
   if (known) return known;
   // Configured by ID but not yet seen in Slack.
@@ -103,7 +107,7 @@ export interface ChannelOverview {
 }
 
 export function channelOverview(source: ConsoleSource, channel: ChannelRecord, historyLimit = 20): ChannelOverview {
-  const history = tasksFor(source.tasks.all(), channel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const history = tasksFor(source.tasks.all().filter(task => !source.visibleChannel || source.visibleChannel(task.channelId)), channel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const active = history.filter((t) => !isTerminal(t.status));
   const counts: Record<string, number> = {};
   for (const task of history) counts[task.status] = (counts[task.status] ?? 0) + 1;

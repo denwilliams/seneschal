@@ -236,11 +236,19 @@ public final class ProjectSurfaces {
 
     public init(channelId: String, api: HarnessAPI, baseURL: URL) { self.channelId = channelId; self.api = api; self.baseURL = baseURL }
 
-    /// Runs a read. A refresh keeps what is on screen until the new answer arrives.
+    @ObservationIgnored private var invalidated = false
+    public func invalidate() {
+        invalidated = true; workspaceGeneration += 1
+        memory = .idle; capabilities = .idle; scheduled = .idle; published = .idle
+        workspaceEntries = []; workspacePath = ""; workspaceNextOffset = nil; workspaceState = .idle
+    }
+
+    /// Runs a read; inaccessible/offline content is never retained.
     private func outcome<T: Sendable>(_ work: () async throws -> T) async -> Loadable<T> {
-        do { return .loaded(try await work()) }
-        catch let error as HarnessError { return .failed(error) }
-        catch { return .failed(.transport(error.localizedDescription)) }
+        guard !invalidated else { return .idle }
+        do { let value = try await work(); return invalidated ? .idle : .loaded(value) }
+        catch let error as HarnessError { return invalidated ? .idle : .failed(error) }
+        catch { return invalidated ? .idle : .failed(.transport(error.localizedDescription)) }
     }
 
     private func loadMemory() async {
@@ -277,6 +285,7 @@ public final class ProjectSurfaces {
 
     /// Show a folder. Only names the server listed can be combined into a path, so there is nothing to traverse with.
     public func openWorkspace(path: String) async {
+        guard !invalidated else { return }
         workspaceGeneration += 1
         let run = workspaceGeneration
         workspaceState = .loading
@@ -312,7 +321,7 @@ public final class ProjectSurfaces {
 
     /// The address of a published file, only if it stays on the harness the app is connected to.
     public func link(for file: PublishedFile) -> URL? {
-        guard !file.url.isEmpty, let url = URL(string: file.url, relativeTo: baseURL)?.absoluteURL,
+        guard !invalidated, !file.url.isEmpty, let url = URL(string: file.url, relativeTo: baseURL)?.absoluteURL,
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               url.host == baseURL.host, url.port == baseURL.port else { return nil }
         return url

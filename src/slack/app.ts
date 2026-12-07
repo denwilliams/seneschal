@@ -140,6 +140,7 @@ import { pollIntake, type IntakeOutcome } from "../factory/workflow/intake.ts";
 import { isLabelMissingError, LabelKeeper } from "../factory/workflow/labels.ts";
 import { CompanionLedger, type LedgerLookup } from "./companion-ledger.ts";
 import { companionTarget } from "./companion-target.ts";
+import { SlackChannelAccess } from "../console2/authorization.ts";
 import { CompanionRefusal, type CompanionReceipt, type CompanionSendInput, type Console2Actions, type Console2Source } from "../console2/source.ts";
 import { AgentTurnOutcome } from "../agent/turn-outcome.ts";
 import { redactTaskUrls, substantivePromptKind, TaskRunTracker, TaskStatusStore } from "../tasks/store.ts";
@@ -960,11 +961,14 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
    * Read-only source for webConsole2. It shares the original console's data and adds the durable stores that are already
    * open in this process; it never opens one.
    */
+  private consoleChannelAccess?: SlackChannelAccess;
+
   console2Source(): Console2Source {
     // Built once: the console reads usage through a short-lived cache keyed by this object, and polls every few seconds.
     this.console2Stores ??= { usage: new UsageLog(sharedPaths(this.opts.dataDir)), schedules: new ScheduleStore(this.opts.dataDir) };
     return {
       ...this.consoleSource(),
+      channelAccess: this.consoleChannelAccess ??= new SlackChannelAccess(new WebClient(this.opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 5_000 })),
       runtime: (channelId) => this.runtimes.peek(channelId),
       schedules: this.console2Stores.schedules,
       usage: this.console2Stores.usage,

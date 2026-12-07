@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 
 test("HTTP connector draft patches share guarded validation, revision, backup and reload semantics", async (t) => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const configPath = join(f.source.dataDir, "harness.yaml");
   const original = '# host comment\nconnectors:\n  remote:\n    transport: http\n    url: https://example.test/mcp\n    headers: {Authorization: "Bearer ${ADMIN_CONNECTOR_SECRET}"}\n';
   const previous = process.env.ADMIN_CONNECTOR_SECRET;
@@ -18,7 +18,7 @@ test("HTTP connector draft patches share guarded validation, revision, backup an
   try {
     const port = (f.server.address() as { port: number }).port;
     const url = `http://127.0.0.1:${port}/console2/api/v1/config`;
-    const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+    const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
     const post = (body: unknown) => fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
     const loaded = await (await fetch(url, { headers })).json() as { revision: string };
     const inspect = await post({ operation: "inspect", text: original });

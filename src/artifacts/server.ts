@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { Writable } from "node:stream";
 import type { HarnessConfig } from "../config/schema.ts";
 import type { ConsoleSource } from "../console2/data.ts";
 import type { ConsoleConnectorOAuth } from "../agent/consoleConnectorOAuth.ts";
@@ -14,6 +15,8 @@ import { legacyConsoleTarget, redirectLegacyConsole } from "../console2/legacy.t
 import { ConsoleLinks } from "../console2/links.ts";
 import { ActionLimiter } from "../console2/actions.ts";
 import { handleFactoryMcp } from "../factory/mcp.ts";
+import { authorizedSource, MEMBERSHIP_TTL_MS } from "../console2/authorization.ts";
+import { findChannel } from "../console2/data.ts";
 import { console2Route, handleConsole2 } from "../console2/handler.ts";
 import { EventHub } from "../console2/events.ts";
 import type { Console2Source } from "../console2/source.ts";
@@ -380,7 +383,7 @@ export class ArtifactServer {
     if (path === "/mcp" && this.config.mcp?.enabled && this.console2Source) {
       const found = this.console2Source();
       await handleFactoryMcp(req, res, {
-        source: { ...found, actionsEnabled: this.config.actions === true && !!found.actions },
+        source: { ...await authorizedSource(found), actionsEnabled: this.config.actions === true && !!found.actions },
         bearerToken: this.config.mcp.bearerToken,
         originAllowed: (origin) => { try { return isAllowedHost(new URL(origin).host, this.config); } catch { return false; } },
         limiter: this.actionLimiter, inflight: this.actionsInflight,
@@ -406,7 +409,10 @@ export class ArtifactServer {
       expiry.unref();
       res.once("close", () => clearTimeout(expiry));
     }
-    if (this.config.console && this.oauth && await handleConsoleOAuth(req, res, this.oauth)) return;
+    if (this.config.console && this.oauth && await handleConsoleOAuth(req, res, this.oauth, async channelId => {
+      const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+      return !!source && !!findChannel(source, channelId);
+    })) return;
     // POSTs may administer config or perform a console action. Anything else, or an action name that is not on the list, is not served.
     if (req.method === "POST") {
       const action = this.config.console && this.console2Source && this.hub && path ? console2Route(path, request.searchParams) : undefined;
@@ -422,7 +428,8 @@ export class ArtifactServer {
     if (isPath("/health")) { res.writeHead(200, { "content-type": "application/json", "x-content-type-options": "nosniff" }); res.end('{"ok":true}'); return; }
     if (this.statusSource && isPath("/api/status")) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(JSON.stringify(statusSnapshot(this.statusSource, this.config.historyLimit ?? 100))); return;
+      const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+      res.end(JSON.stringify(statusSnapshot(this.statusSource, this.config.historyLimit ?? 100, id => !!source?.visibleChannel?.(id)))); return;
     }
     // The app names its files relatively (`./assets/...`), which only resolves under a trailing slash.
     if (this.config.console && this.console2Source && path === "/console2") {
@@ -444,10 +451,28 @@ export class ArtifactServer {
     if (legacy) { redirectLegacyConsole(res, legacy); return; }
     const requested = this.config.artifacts !== false && path ? artifactRequestPath(path) : undefined;
     if (!requested) return notFound(res);
+    const source = this.console2Source && await authorizedSource(this.console2Source(), accessSession?.identity);
+    if (!source || !findChannel(source, requested.channelId)) return notFound(res);
+    // A slow download is not an indefinite grant. A resumed request must verify again.
+    const deadline = setTimeout(() => res.destroy(), Math.max(1, (source.authorizationExpiresAt ?? Date.now() + MEMBERSHIP_TTL_MS) - Date.now()));
+    deadline.unref();
+    res.once("close", () => clearTimeout(deadline));
 
     let child: ReturnType<typeof spawn> | undefined;
     let responseClosed = false;
-    const abort = () => { responseClosed = true; child?.kill(); };
+    let delivery: Writable | undefined;
+    const abort = () => { responseClosed = true; child?.kill(); delivery?.destroy(); };
+    const valid = () => source.authorizationValid?.() === true;
+    const revoke = () => {
+      child?.kill(); delivery?.destroy();
+      if (!res.headersSent && !res.destroyed) notFound(res);
+      else res.destroy();
+    };
+    // A blocked helper/slow reader may produce no chunks. Still release its
+    // descriptor promptly on config revocation, not just on membership expiry.
+    const revalidate = setInterval(() => { if (!valid()) revoke(); }, 250);
+    revalidate.unref();
+    res.once("close", () => clearInterval(revalidate));
     // A browser can close while the helper is preparing its metadata or while
     // its stdout is backpressured. Either way, the process owns a file
     // descriptor and must not be left waiting for a pipe nobody reads.
@@ -466,6 +491,9 @@ export class ArtifactServer {
     });
     child = opened.child;
     if (responseClosed || res.destroyed) { child.kill(); return; }
+    // Opening crosses asynchronous filesystem/helper boundaries. The identity
+    // mapping can have changed even though the original Slack grant has not expired.
+    if (!valid()) { child.kill(); return notFound(res); }
 
     res.writeHead(200, {
       "content-type": contentType(requested.path.at(-1) ?? ""), "content-length": opened.size,
@@ -477,10 +505,17 @@ export class ArtifactServer {
     if (req.method === "HEAD") { child.kill(); res.end(); return; }
     const stdout = child.stdout;
     if (!stdout) { child.kill(); return notFound(res); }
-    const cleanup = () => { res.off("close", abort); res.off("error", abort); };
-    child.once("exit", cleanup);
+    // Recheck every chunk before delivery, including after backpressure. Bytes
+    // already handed to the socket cannot be recalled; no new private chunks
+    // may be admitted from the helper once the snapshot becomes invalid.
+    delivery = new Writable({ write(chunk, encoding, callback) {
+      if (!valid()) { revoke(); callback(); return; }
+      res.write(chunk, encoding, callback);
+    } });
+    delivery.once("finish", () => res.end());
     stdout.once("error", () => { child!.kill(); res.destroy(); });
     child.once("error", () => res.destroy());
-    stdout.pipe(res);
+    delivery.once("error", () => { child!.kill(); res.destroy(); });
+    stdout.pipe(delivery);
   }
 }

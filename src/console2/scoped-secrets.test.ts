@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SecretAdmin } from "../config/managed-env.ts";
 import { ScopedSecretAdmin } from "../config/scoped-secrets.ts";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 import { logger } from "../util/log.ts";
 
 test("scoped backend Admin API: guarded writes in all scopes, metadata only, no credential/value leaks", async (t) => {
   const logs: unknown[] = [];
   for (const level of ["info", "warn", "error", "debug"] as const) t.mock.method(logger, level, (...args: unknown[]) => logs.push(args));
-  const f = fixture();
+  const f = fixture({ operator: true });
   const writes: unknown[] = [];
   let fail = false;
   f.source.admin = { configPath: f.dataDir + "/config.yaml", dataDir: f.dataDir };
@@ -19,7 +19,7 @@ test("scoped backend Admin API: guarded writes in all scopes, metadata only, no 
   } }], () => [{ id: "C123", name: "engineering" }]);
   await f.server.start(); t.after(() => f.server.stop());
   const url = `http://127.0.0.1:${(f.server.address() as { port: number }).port}/console2/api/v1/secrets`;
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const body = { operation: "backend-save", backend: "openbao", name: "TOKEN", value: "submitted-private-value", overwrite: true, scope: { kind: "global-channel" } };
   const post = (data: unknown, extra: Record<string, string> = {}) => fetch(url, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(data) });
   const check = async (res: Response, status: number) => {

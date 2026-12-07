@@ -183,7 +183,7 @@ test("refusals: unknown channel, direct message, and what the harness refuses", 
     assert.doesNotMatch(failed.text, /secret detail|private words/);
   } finally { await t.stop(); }
   const dm = await boot({ dm: true });
-  try { assert.equal((await dm.post()).status, 403); assert.equal(dm.sends.length, 0); } finally { await dm.stop(); }
+  try { assert.equal((await dm.post()).status, 404); assert.equal(dm.sends.length, 0); } finally { await dm.stop(); }
 });
 
 test("rate limit: a burst from one person is slowed", async () => {
@@ -199,7 +199,7 @@ test("rate limit: a burst from one person is slowed", async () => {
   } finally { await t.stop(); }
 });
 
-test("session handoff: only a listed person, only after a click on the page itself, only to the app's callback", async () => {
+test("session handoff: only a verified person, only after a click on the page itself, only to the app's callback", async () => {
   const t = await boot();
   const url = "/console2/api/v1/companion/session?state=abcdefghijklmnop-1234";
   const raw = async (method: string, path: string, headers: Record<string, string> = {}, jwt?: string) => {
@@ -234,13 +234,18 @@ test("session handoff: only a listed person, only after a click on the page itse
       assert.equal((await raw("POST", `/console2/api/v1/companion/session?state=${state}`, { origin: "http://console.test" }, mine)).status, 400);
     }
     const stranger = await raw("POST", url, { origin: "http://console.test" }, await token("stranger@example.test"));
-    assert.equal(stranger.status, 403);
-    assert.equal(stranger.location, null);
+    assert.equal(stranger.status, 303, "public-only verified viewers may also sign in");
+    assert.ok(stranger.location?.startsWith("seneschal-companion://access-session?"));
   } finally { await t.stop(); }
   const off = await boot({ companion: undefined });
   try {
     const res = await fetch(`http://127.0.0.1:${off.port}${url}`, { method: "POST", redirect: "manual", headers: { host: "console.test", origin: "http://console.test", "cf-access-jwt-assertion": await token() } });
-    assert.equal(res.status, 404);
-    assert.equal(res.headers.get("location"), null);
+    assert.equal(res.status, 303, "session handoff is independent of opting into sends");
+    assert.ok(res.headers.get("location")?.startsWith("seneschal-companion://access-session?"));
   } finally { await off.stop(); }
+  const unprotected = await boot({ access: false });
+  try {
+    const res = await unprotected.get(url, { headers: { "cf-access-authenticated-user-email": "owner@example.test" } });
+    assert.equal(res.status, 401, "an unverified assertion or claimed email cannot establish a session");
+  } finally { await unprotected.stop(); }
 });

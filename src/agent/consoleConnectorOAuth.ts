@@ -235,6 +235,13 @@ export class ConsoleConnectorOAuth {
       && f.target.channelId === target.channelId && f.target.connectorName === target.connectorName);
     if (flight) this.finish(flight, "Private connect link delivery failed. Start again.");
   }
+  /** Resolve an opaque browser/link token server-side without exposing its target to the caller. */
+  channelForCredential(value: string, kind: "link" | "browser"): string | undefined {
+    this.sweep();
+    const hash = digest(value);
+    return [...this.flights.values()].find(f => (kind === "link" ? f.linkHash : f.browserHash) === hash)?.target.channelId
+      ?? (kind === "browser" ? [...this.webRequests.values()].find(r => r.browserHash === hash)?.target.channelId : undefined);
+  }
   async claim(link: string): Promise<{ browser: string; phrase: string }> {
     this.sweep();
     const flight = [...this.flights.values()].find((f) => f.linkHash === digest(link) && f.phase === "link");

@@ -3,14 +3,14 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixture } from "./fixture.ts";
+import { operatorFetch as fetch, operatorToken, fixture } from "./fixture.ts";
 import { SecretAdmin } from "../config/managed-env.ts";
 import { ScopedSecretAdmin, keychainWriter } from "../config/scoped-secrets.ts";
 import { HarnessConfigSchema } from "../config/schema.ts";
 import { KeychainClient } from "../config/keychain.ts";
 
 test("Admin reports unavailable Keychain without blocking environment writes for host bash", async (t) => {
-  const f = fixture();
+  const f = fixture({ operator: true });
   const dir = mkdtempSync(join(tmpdir(), "host-bash-env-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "managed.json");
@@ -20,7 +20,7 @@ test("Admin reports unavailable Keychain without blocking environment writes for
   f.source.scopedSecrets = new ScopedSecretAdmin([keychainWriter(() => config, f.dataDir)], () => [{ id: "C1" }]);
   await f.server.start(); t.after(() => f.server.stop());
   const url = `http://127.0.0.1:${(f.server.address() as { port: number }).port}/console2/api/v1/secrets`;
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const response = await fetch(url, { headers });
   assert.equal(response.status, 200);
   const snapshot = await response.json() as ReturnType<SecretAdmin["snapshot"]> & { scoped: ReturnType<ScopedSecretAdmin["snapshot"]> };
@@ -39,7 +39,7 @@ test("Admin shows accepted host risk without claiming Keychain is unavailable an
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "darwin" });
   t.after(() => Object.defineProperty(process, "platform", platform));
-  const f = fixture();
+  const f = fixture({ operator: true });
   const config = HarnessConfigSchema.parse({ defaults: { tools: ["bash", "exec"], sandbox: { mode: "host" } }, keychain: { helperPath: "/private/helper", acceptHostExecutionRisk: true, adminWrites: true } });
   f.source.admin = { configPath: join(f.dataDir, "config.yaml"), dataDir: f.dataDir };
   f.source.secrets = new SecretAdmin(join(f.dataDir, "managed.json"), undefined, {});
@@ -47,7 +47,7 @@ test("Admin shows accepted host risk without claiming Keychain is unavailable an
   const write = t.mock.method(KeychainClient.prototype, "write", () => {});
   await f.server.start(); t.after(() => f.server.stop());
   const url = `http://127.0.0.1:${(f.server.address() as { port: number }).port}/console2/api/v1/secrets`;
-  const headers = { host: "console.test", "content-type": "application/json", "x-console-admin": "1" };
+  const headers = { host: "console.test", "cf-access-jwt-assertion": operatorToken, "content-type": "application/json", "x-console-admin": "1" };
   const response = await fetch(url, { headers });
   assert.equal(response.status, 200);
   const snapshot = await response.json() as { scoped: ReturnType<ScopedSecretAdmin["snapshot"]> };
