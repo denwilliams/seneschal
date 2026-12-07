@@ -4,11 +4,6 @@
   "private": true,
   "description": "Pinned Wrangler (Cloudflare's CLI) for the harness images. Exact version, locked dependency tree with integrity hashes.",
   "dependencies": {
-    "wrangler": "4.151.1"
-  },
-  "overrides": {
-    "miniflare": {
-      "undici": "7.30.1"
-    }
+    "wrangler": "4.171.0"
   }
 }
