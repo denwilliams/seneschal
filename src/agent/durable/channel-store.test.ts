@@ -14,9 +14,12 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { ModelRuntime, buildSessionContext, convertToLlm, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { BACKGROUND_CONTEXT, awaitWithContext, withCancel } from "@earendil-works/chord/context";
-import { DurableChannelStore, type ChannelStoreOptions } from "./channel-store.ts";
+import { DurableChannelStore, recoveryTarget, type ChannelStoreOptions } from "./channel-store.ts";
 import { slackRequestId } from "./identity.ts";
 import { TurnEventAdapter, type TurnEvent } from "../turn-events.ts";
+import { recoverChannel } from "../recovery.ts";
+import type { ChannelRuntime } from "../channel-runtime.ts";
+import { defineTask, type Harness } from "@earendil-works/pi-durable";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "durable-"));
@@ -277,6 +280,85 @@ test("revoked crash checkpoint cannot be unblocked by switching the conversation
     assert.equal((await runtime.inspect()).scheduling, "paused");
     assert.equal(f.faux.state.callCount, 0);
   }
+});
+
+test("a pinned generation checkpoint is not reserved when another thread makes progress", async (t) => {
+  const f = await fixture(t); await crash(f.root, "model", t);
+  const store = await f.open({ model: { provider: "fixture", modelId: "other" }, allowedModels: ["fixture/other"], requireRecovery: true });
+  const runtime = { store, channel: { ref: { id: "C1" } }, disposers: [] } as unknown as ChannelRuntime;
+  const outcome = await recoverChannel(runtime, {
+    isEphemeral: () => false, speakerAllowed: () => true, bind: async () => ({ dispose: async () => {} }),
+  });
+  assert.equal(outcome.resumed, true);
+  assert.equal(outcome.blocked[0]?.kind, "checkpoint-model");
+  assert.equal(outcome.blocked[0]?.threadKey, "thread");
+  const pending = () => store.inspect().then(({ tasks }) => tasks.find(({ record }) => record.conversationId === outcome.blocked[0]!.conversationId)?.record);
+  const before = await pending();
+  f.faux.setResponses([fauxAssistantMessage("unrelated answer")]);
+  assert.equal((await store.wait(await store.submit("another", input))).text, "unrelated answer");
+  assert.deepEqual(await pending(), before, "the parked generation checkpoint was not reserved or rewritten");
+  assert.equal(f.faux.state.callCount, 1);
+  assert.equal(await store.discardInterrupted(recoveryTarget(outcome.blocked[0]!)), 1);
+  assert.equal((await store.requestOutcome("thread", input.requestId))?.status, "failed");
+  assert.equal(f.faux.state.callCount, 1);
+});
+
+test("a due deferred poll and a background compaction stay parked, and discard never polls or summarizes", async (t) => {
+  const f = await fixture(t);
+  let store = await f.open();
+  const provider = "fixture";
+  const old = { provider, modelId: "model" };
+  const handle = { ...old, api: f.faux.api, id: "test-poll", pollAfterMs: 60_000 };
+  f.faux.setResponses([fauxAssistantMessage([], { stopReason: "deferred", deferred: handle })]);
+  await store.submit("deferred", { ...input, requestId: "d1" });
+  const deferredId = await store.conversationIdFor("deferred", false);
+  const compactionId = await store.conversationIdFor("compaction");
+  const harness = (store as unknown as { harness: Harness }).harness;
+  // Place a synthetic checkpoint in the live queue using the SDK's transaction API. No fake task
+  // implementation is registered: reservation after restart would execute the real SDK phase.
+  const synthetic = defineTask({ name: "pi.compaction", version: 1,
+    initial: () => ({ phase: "summarize" as const, model: old }), phases: { summarize: () => { throw new Error("not registered"); } }, abort: () => { throw new Error("not registered"); } });
+  // Leave the synthetic record behind a host hold until the restart. The next open rechecks this legacy/global hold.
+  const deadline = Date.now() + 5000;
+  while (!(await store.inspect()).tasks.some(({ record }) => record.conversationId === deferredId && record.state.status === "sleeping")) {
+    assert.ok(Date.now() < deadline, "deferred response did not reach a durable sleep");
+    await delay(10);
+  }
+  await store.setBlocked([{ conversationId: compactionId, threadKey: "compaction", reason: "synthetic setup", since: 0 }]);
+  await harness.commit((tx) => tx.createTask(synthetic, {}, { ownership: { kind: "conversation" }, conversationId: compactionId, background: true }), BACKGROUND_CONTEXT);
+  await f.close(store);
+
+  // Move the synthetic provider's poll deadline into the past in the stopped fixture, so it is
+  // eligible immediately at restart if the reservation guard is missing.
+  const db = new DatabaseSync(join(f.root, "store", "conversations.sqlite"));
+  try {
+    const rows = db.prepare("SELECT id, record FROM tasks").all() as { id: number; record: string }[];
+    const row = rows.find((row) => JSON.parse(row.record).state.checkpoint?.phase === "poll");
+    assert.ok(row);
+    const record = JSON.parse(row.record);
+    record.state.until = record.state.checkpoint.pollAt = 0;
+    db.prepare("UPDATE tasks SET record = ? WHERE id = ?").run(JSON.stringify(record), row.id);
+  } finally { db.close(); }
+
+  store = await f.open({ model: { provider, modelId: "other" }, allowedModels: ["fixture/other"], requireRecovery: true });
+  const runtime = { store, channel: { ref: { id: "C1" } }, disposers: [] } as unknown as ChannelRuntime;
+  const outcome = await recoverChannel(runtime, {
+    isEphemeral: () => false, speakerAllowed: () => true, bind: async () => ({ dispose: async () => {} }),
+  });
+  assert.equal(outcome.resumed, true);
+  assert.deepEqual(outcome.blocked.map(({ threadKey, kind }) => [threadKey, kind]).sort(), [["compaction", "checkpoint-model"], ["deferred", "checkpoint-model"]]);
+  const target = (key: string) => recoveryTarget(outcome.blocked.find((item) => item.threadKey === key)!);
+  const parked = () => store.inspect().then(({ tasks }) => tasks.filter(({ record }) => [deferredId, compactionId].includes(record.conversationId)).map(({ record }) => record));
+  const before = await parked();
+  f.faux.setResponses([fauxAssistantMessage("new model only")]);
+  assert.equal((await store.wait(await store.submit("unrelated", input))).text, "new model only");
+  assert.deepEqual(await parked(), before);
+  assert.equal(await store.discardInterrupted(target("compaction")), 1);
+  assert.deepEqual((await parked()).map((record) => record.kind), ["pi.generation"], "discard includes background compaction but leaves the poll untouched");
+  assert.equal(await store.discardInterrupted(target("deferred")), 1);
+  assert.equal(f.faux.state.callCount, 2);
+  assert.equal(f.faux.state.deferredFetchCount, 0);
+  assert.deepEqual(f.faux.state.cancelledDeferred, []);
 });
 
 test("returned submission handles cannot bypass the all-store model gate", async (t) => {

@@ -34,6 +34,7 @@ FROM node:${NODE_VERSION}-bookworm-slim AS build
 
 WORKDIR /app
 COPY package.json package-lock.json* ./
+COPY scripts/patch-durable-admission.mjs ./scripts/
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src

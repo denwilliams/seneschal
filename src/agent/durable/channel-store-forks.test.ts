@@ -301,6 +301,35 @@ test("a thread pinned to a model the allowlist later drops falls back to the cha
   assert.equal((await store.model("P"))?.modelId, "model");
 });
 
+test("reopened idle threads keep history and dispatch on the new default or their still-allowed pin", async (t) => {
+  const f = await fixture(t);
+  let store = await f.open();
+  f.faux.setResponses([fauxAssistantMessage("first unpinned"), fauxAssistantMessage("first pinned")]);
+  await ask(store, "follows", "remember unpinned");
+  await ask(store, "pinned", "remember pinned");
+  await store.setModel("pinned", ref("model"));
+  await f.close(store);
+  store = await f.open({ model: ref("other") });
+  const seen: string[] = [];
+  f.faux.setResponses(["remember unpinned", "remember pinned"].map((previous) => (ctx, _opts, _state, model) => {
+    assert.ok(ctx.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes(previous)));
+    seen.push(model.id);
+    return fauxAssistantMessage("remembered");
+  }));
+  await ask(store, "follows", "now?");
+  await ask(store, "pinned", "now?");
+  assert.deepEqual(seen, ["other", "model"]);
+  await f.close(store);
+  store = await f.open({ model: ref("other"), allowedModels: ["fixture/other"] });
+  f.faux.setResponses(["remember unpinned", "remember pinned"].map((previous) => (ctx, _opts, _state, model) => {
+    assert.ok(ctx.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes(previous)));
+    assert.equal(model.id, "other");
+    return fauxAssistantMessage("remembered after removal");
+  }));
+  await ask(store, "follows", "still there?");
+  await ask(store, "pinned", "still there?");
+});
+
 test("a reset that arrives while the thread's first fork is still being created really resets", async (t) => {
   const f = await fixture(t); const store = await f.open();
   f.faux.setResponses([fauxAssistantMessage("a")]);

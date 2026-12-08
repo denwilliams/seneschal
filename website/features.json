@@ -515,9 +515,10 @@
       {
         "id": "recovery",
         "title": "Durable conversations & recovery",
-        "description": "Per-channel SQLite conversation stores retain work across restarts. Recovery rechecks current user, tool and model access; interrupted external effects are reported rather than blindly repeated. Slack delivery reconciles previously sent replies.",
+        "description": "Per-channel conversation stores keep history across restarts and default model changes. A removed model can hold interrupted work in one conversation without stopping unrelated conversations. In Slack, inspect a hold, retry it on its original model when access is restored, or discard only its pending work. Recovery still checks current permissions and does not blindly repeat interrupted external effects.",
         "sources": [
           "src/agent/recovery.ts",
+          "src/slack/commands.ts",
           "src/agent/durable/channel-store.ts",
           "src/slack/delivery.ts"
         ]

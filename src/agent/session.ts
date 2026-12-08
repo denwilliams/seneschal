@@ -875,6 +875,18 @@ export async function withChannelRuntime<T>(
   }
 }
 
+/** A saved input can wait in its queue, before taking a config snapshot or building its own tools. */
+export async function waitForRecoveredThread({ store, bindings }: ChannelRuntime, threadKey: string): Promise<void> {
+  await store.assertThreadAvailable(threadKey);
+  const id = await store.threadId(threadKey);
+  if (id === undefined) return;
+  while (bindings.isRecovered(id)) {
+    const requests = await store.liveRequests(id);
+    if (!requests.length) return;
+    await Promise.all(requests.map(({ requestId }) => store.awaitRequest(id, requestId)));
+  }
+}
+
 /**
  * Rebuild the tools for a conversation that has live work but no session (after a restart), from the
  * CURRENT configuration, and bind them. Whatever permissions, connectors and sandbox the channel has now
@@ -956,6 +968,7 @@ export async function createThreadSession(opts: CreateThreadSessionOptions): Pro
   let lease: RuntimeLease | undefined;
   let bound: BoundThreadTools | undefined;
   let conversationId: ConversationId | undefined;
+  let hasProfile = false;
   let isNewConversation = false;
   let templateSet: ThreadToolSet | undefined;
   const listeners = new Set<(event: TurnEvent) => void>();
@@ -969,7 +982,7 @@ export async function createThreadSession(opts: CreateThreadSessionOptions): Pro
   // one would make the channel's next retirement wait forever), the binding, the profile and the connectors.
   const release = async () => {
     if (conversationId !== undefined && bound) bindings?.unbind(conversationId, bound);
-    store?.clearThreadProfile(threadKey);
+    if (hasProfile) store.clearThreadProfile(threadKey);
     lease?.release();
     await toolSet.dispose().catch(() => undefined);
     await templateSet?.dispose().catch(() => undefined);
@@ -1023,17 +1036,20 @@ export async function createThreadSession(opts: CreateThreadSessionOptions): Pro
       );
       void opts.runtimes.invalidate(channel.ref.id).catch(() => undefined);
     }
-    // What this conversation is offered comes from THIS freshly built set (current permissions), applied at activation.
-    store.setThreadProfile(threadKey, { tools: names.filter((name) => registered.has(name)), instructions: threadInstructions(opts) });
+    await store.assertThreadAvailable(threadKey);
     // New means no request was ever admitted here (not merely "no fork yet"): a crash between creating the fork and
     // submitting must not skip the one-time history read on the retry.
     isNewConversation = (await store.admittedRequests(threadKey)) === 0;
-    conversationId = await store.conversationIdFor(threadKey);
+    const id = await store.conversationIdFor(threadKey);
+    conversationId = id;
     // A turn resumed after a restart is still running here with ITS speaker and tools; a live session binding over it
     // would let that turn's remaining tool calls run as someone else.
-    if (bindings.isRecovered(conversationId) && (await store.liveRequests(conversationId)).length > 0) {
+    if (bindings.isRecovered(id) && (await store.liveRequests(id)).length > 0) {
       throw new Error("A request in this thread that was interrupted by a restart is still being resumed. Please try again in a moment.");
     }
+    // A live session must not replace a held or recovering thread's tool profile.
+    store.setThreadProfile(threadKey, { tools: names.filter((name) => registered.has(name)), instructions: threadInstructions(opts) });
+    hasProfile = true;
     bound = { tools: new Map(toolSet.tools.map((tool) => [tool.name, tool])), jail: toolSet.jail, ...(opts.onViolation ? { onViolation: opts.onViolation } : {}) };
     bindings.bind(conversationId, bound);
     control = {

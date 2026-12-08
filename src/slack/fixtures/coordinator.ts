@@ -50,7 +50,7 @@ export async function fixture(t: Pick<TestContext, "after">, schedules = false, 
   const harness: any = Object.assign(Object.create(HarnessApp.prototype), {
     config, registry, opts: { botToken: "fixture", dataDir, modelRuntime }, botUserId: "UBOT", app: { client },
     taskStore: new TaskStatusStore(dataDir), pool: new SessionPool(), pendingThread: new Map(), pendingUser: new Map(),
-    resumedRequests: new Set(), turnQueue: new Map(), turnSteering: new Map(), threadDestinations: new Map(), routingStreams: new Map(), threadDispatches: new Set(),
+    resumedRequests: new Map(), turnQueue: new Map(), turnSteering: new Map(), threadDestinations: new Map(), routingStreams: new Map(), threadDispatches: new Set(),
     dreamer: { register() {} }, channelName: async () => "general", scheduleRecentConversationSummary() {}, recordReplyActivity() {},
   });
   harness.runtimes = new ChannelRuntimes({ modelRuntime, gate: async (runtime) => { await harness.recoverInterruptedWork(runtime); } });

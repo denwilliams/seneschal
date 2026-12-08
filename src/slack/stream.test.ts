@@ -353,6 +353,24 @@ for (const scenario of ["update", "first text post", "first progress post"] as c
 }
 
 
+test("discarding a deferred reply clears the acknowledgement without completing its delivery", async () => {
+  const { client, of } = mockClient();
+  const stream = new SlackResponseStream({ client, ...base });
+  const metadataFor = (part: number) => ({ event_type: "harness_reply" as const, event_payload: { request_id: "deferred", part } });
+  const deliveries: string[] = [];
+  await stream.open();
+  await stream.attachLedger({
+    metadata: metadataFor(0), metadataFor,
+    begin: async () => ({ delivered: false, partsSent: 0, fresh: true }),
+    findPart: async () => undefined, posted: async () => {}, partSent: async () => {},
+    delivered: async (text) => { deliveries.push(text); },
+  });
+  await stream.discard({ recordDelivery: false });
+  assert.deepEqual(deliveries, []);
+  assert.equal(of("chat.postMessage").length, 0);
+  assert.equal(of("reactions.remove").length, 1);
+});
+
 test("continuation freezes already visible channel text and serializes further output into the thread", async () => {
   const { client, of } = mockClient();
   const stream = new SlackResponseStream({ client, ...base, threadTs: "", updateIntervalMs: 1_000_000 });

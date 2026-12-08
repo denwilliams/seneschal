@@ -505,7 +505,7 @@ export class SlackResponseStream {
    * and has nothing left to add — posting "(no response)" underneath would just
    * be noise. Any progress message that was shown gets cleaned up.
    */
-  async discard(): Promise<void> {
+  async discard({ recordDelivery = true } = {}): Promise<void> {
     this.closed = true;
     this.stopTimer();
     await this.interjections;
@@ -520,7 +520,7 @@ export class SlackResponseStream {
         });
       }
       // The agent said what it had to through post_message: that is this request's delivery.
-      await this.ledger?.delivered("");
+      if (recordDelivery) await this.ledger?.delivered("");
     } catch (err) {
       logger.debug("could not remove progress message", err);
     } finally {

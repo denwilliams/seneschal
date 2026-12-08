@@ -5,6 +5,7 @@ import type { ResolvedChannel } from "../workspace/resolve.ts";
 import type { SessionPool } from "../agent/session.ts";
 import type { ChannelRuntime, ChannelRuntimes } from "../agent/channel-runtime.ts";
 import type { RecoveryOutcome } from "../agent/recovery.ts";
+import { recoveryTarget } from "../agent/durable/channel-store.ts";
 import { checkRequirements, describeMissing } from "../config/requirements.ts";
 import { isAllowed, listModels, resolveModel } from "../agent/model.ts";
 import { legacyChannelModelOverride } from "../agent/model-state.ts";
@@ -49,7 +50,7 @@ export interface CommandContext {
   /** Run against the channel's store, opening it if necessary (for commands that change conversation state). */
   withRuntime: <T>(fn: (runtime: ChannelRuntime) => Promise<T>) => Promise<T>;
   /** Re-run the recovery gate for this channel's store (after a blocked interruption has been dealt with). */
-  recover: () => Promise<RecoveryOutcome>;
+  recover: (target?: string) => Promise<RecoveryOutcome>;
   harnessName: string;
   botUserId?: string;
   dataDir: string;
@@ -127,7 +128,7 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
         "• `!revoke <cap>` — take a runtime permission back",
         "• `!env` — names of secrets available here (never values)",
         "• `!reset` — start a fresh conversation in this thread",
-        "• `!recovery` — see work a restart interrupted that could not be safely resumed (`retry`, `discard`)",
+        "• `!recovery` — see work a restart interrupted that could not be safely resumed (`retry <hold>`, `discard <hold>`)",
         "• `!doctor` — check required tools and env vars",
         "",
         "Otherwise just mention me, or talk to me in a thread I am already in.",
@@ -662,13 +663,13 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
           .join("\n");
       }
 
+      const held = " This thread still has a recovery hold; use `!recovery`.";
       if (target === "reset") {
-        // The thread follows the channel default again, and the default follows config.
-        await ctx.withRuntime(async ({ store }) => {
+        const follows = await ctx.withRuntime(async ({ store }) => {
           await store.setChannelModel(null);
-          await store.unpinThread(ctx.threadKey);
+          return store.unpinThread(ctx.threadKey);
         });
-        return `Cleared the override. Back to the configured default \`${channel.model}\`.`;
+        return `Cleared the override. Back to the configured default \`${channel.model}\`.${follows ? "" : held}`;
       }
 
       if (!isAllowed(target, channel.models, ctx.modelRuntime)) {
@@ -681,12 +682,11 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
         return `:warning: ${err instanceof Error ? err.message : String(err)}`;
       }
 
-      await ctx.withRuntime(async ({ store }) => {
+      const follows = await ctx.withRuntime(async ({ store }) => {
         await store.setChannelModel({ provider: resolved.provider, modelId: resolved.id });
-        // The command applies where it was typed: this thread stops holding a model of its own.
-        await store.unpinThread(ctx.threadKey);
+        return store.unpinThread(ctx.threadKey);
       });
-      return `Channel default set to \`${target}\`. This thread and new conversations here will use it.`;
+      return `Channel default set to \`${target}\`.${follows ? " This thread and new conversations here will use it." : held}`;
     }
 
     case "env": {
@@ -811,34 +811,29 @@ export async function runCommand(text: string, ctx: CommandContext): Promise<str
 
     case "recovery": {
       const action = args[0]?.toLowerCase();
-      if (args.length > 1 || (action && action !== "retry" && action !== "discard")) {
-        return "Usage: `!recovery`, `!recovery retry` or `!recovery discard`.";
-      }
-      if (action === "discard") {
-        const count = await ctx.withRuntime(({ store }) => store.discardInterrupted());
-        return count > 0
-          ? `Discarded ${count} interrupted conversation(s) in this channel. Nothing from them will run. New messages work normally.`
-          : "Nothing was interrupted, so there was nothing to discard.";
-      }
-      if (action === "retry") {
-        const outcome = await ctx.recover();
-        if (outcome.blocked.length > 0) {
-          return [
-            `Still paused: ${outcome.blocked.length} interrupted request(s) cannot be safely resumed.`,
-            ...outcome.blocked.map((item) => `• thread \`${item.threadKey || "?"}\` — ${item.reason}`),
-          ].join("\n");
-        }
-        return outcome.resumed
-          ? `Resumed ${outcome.recovered.length} interrupted conversation(s)${outcome.abandoned.length > 0 ? `, dropped ${outcome.abandoned.length} interrupted scheduled run(s)` : ""}.`
-          : "Nothing to resume.";
-      }
+      const target = args[1];
+      const usage = "Usage: `!recovery`, `!recovery retry <hold|all>` or `!recovery discard <hold|all>`.";
+      if (args.length > 2 || (action && action !== "retry" && action !== "discard") || (action === "discard" && !target)) return usage;
       const blocked = await ctx.withRuntime(({ store }) => store.blocked());
-      if (blocked.length === 0) return "_Nothing is waiting on recovery in this channel._";
+      if (target && target !== "all" && !blocked.some((item) => recoveryTarget(item) === target)) return "That recovery hold was not found in this channel.";
+      if (action === "discard") {
+        const count = await ctx.withRuntime(({ store }) => store.discardInterrupted(target));
+        if (!count) return "There were no matching recovery holds to discard.";
+        const outcome = await ctx.recover();
+        return `Discarded ${count} held conversation(s), keeping their history. ${outcome.blocked.length} recovery hold(s) remain${outcome.resumed ? "." : "; the channel is still paused."}`;
+      }
+      const outcome = action === "retry" ? await ctx.recover(target ?? "all") : undefined;
+      const holds = outcome?.blocked ?? blocked;
+      if (holds.length === 0) {
+        if (outcome) return `Resumed ${outcome.recovered.length} interrupted conversation(s), abandoned ${outcome.abandoned.length}.`;
+        return "_Nothing is waiting on recovery in this channel._";
+      }
       return [
-        `*Paused: ${blocked.length} interrupted request(s) could not be safely resumed.* No one can use this channel until they are resolved.`,
-        ...blocked.map((item) => `• thread \`${item.threadKey || "?"}\` — ${item.reason} (since ${new Date(item.since).toISOString()})`),
+        ...(outcome?.resumed ? [`Resumed ${outcome.recovered.length} interrupted conversation(s), abandoned ${outcome.abandoned.length}.`] : []),
+        `*${holds.length} recovery hold(s).* ${holds.some((item) => !item.isolated) ? "The channel is paused." : "Other conversations can continue."}`,
+        ...holds.map((item) => `• \`${recoveryTarget(item)}\` — thread \`${item.threadKey || "?"}\`${item.requestIds?.length ? ` (${item.requestIds.length} pending request(s))` : ""} — ${item.reason} (since ${new Date(item.since).toISOString()})`),
         "",
-        "Fix the cause and `!recovery retry`, or `!recovery discard` to give up on them (nothing from them will run).",
+        "For a model hold, restore access to the original model, then use `!recovery retry <hold>`. Use `!recovery discard <hold>` to abandon that conversation’s pending work without deleting history. Use `all` to select every hold. For other recovery problems, fix the reported cause before retrying.",
       ].join("\n");
     }
 

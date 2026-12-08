@@ -25,7 +25,7 @@ Handled by the harness itself, without a model call. They act on the channel the
 | `!grants` / `!revoke <cap>` | runtime permissions and what can be requested / take one back. Revoking retires the channel's conversation store; it re-opens on the next message |
 | `!env` | **names** of secrets available here, never values |
 | `!reset` | start a fresh conversation in this thread (forks again from the channel's main conversation; the old fork is kept) |
-| `!recovery` | work a restart interrupted that could not be safely resumed. `!recovery retry` re-runs the checks; `!recovery discard` gives up on everything interrupted in this channel |
+| `!recovery` | list recovery holds; `!recovery retry <hold>` rechecks one and `!recovery discard <hold>` abandons only its pending work, keeping history. Use `all` for all listed holds |
 
 ## On the host (a person runs these in the repo directory)
 

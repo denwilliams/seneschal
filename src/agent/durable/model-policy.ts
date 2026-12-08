@@ -2,13 +2,23 @@ import type { AnyModel, Models, Provider } from "@earendil-works/pi-ai";
 import type { ModelRef, TaskInspection } from "@earendil-works/pi-durable";
 import { modelDispatch } from "./model-dispatch.ts";
 
+/** A recognized reference that cannot run under today's catalog/allowlist. Not a malformed checkpoint. */
+export class ModelUnavailableError extends Error {}
+
 /** One immutable policy for admission, recovered checkpoints AND actual dispatch. */
 export function modelPolicy(models: Models, allowedModels: readonly string[]) {
   const allowed = new Set(allowedModels);
-  function check(ref: ModelRef): void {
+  function check(ref: ModelRef, recovering = false) {
     const name = `${ref.provider}/${ref.modelId}`;
-    if (!allowed.has(name)) throw new Error(`Model is not allowed: ${name}`);
-    if (!models.getModel(ref.provider, ref.modelId)) throw new Error(`Unknown model: ${name}`);
+    if (!allowed.has(name)) throw new ModelUnavailableError(`Model is not allowed: ${name}`);
+    const model = models.getModel(ref.provider, ref.modelId);
+    if (!model) throw new ModelUnavailableError(`Unknown model: ${name}`);
+    if (recovering && model.api === "pi-virtual") {
+      // Upstream persists the alias, not the last physical route. Re-resolving it after a
+      // restart could silently dispatch to a different model/provider, even if both are allowed.
+      throw new ModelUnavailableError(`Original provider cannot be verified for routed model: ${name}`);
+    }
+    return model;
   }
   function dispatch(model: AnyModel, handle?: unknown): void {
     const name = `${model.provider}/${model.id}`;
@@ -18,6 +28,7 @@ export function modelPolicy(models: Models, allowedModels: readonly string[]) {
       const ref = reference(handle);
       check(ref);
       if (ref.provider !== model.provider || ref.modelId !== model.id) throw new Error("Deferred model mismatch");
+      if (deferredApi(handle) !== model.api) throw new Error("Deferred provider API mismatch");
     }
   }
   const boundary = modelDispatch(models, dispatch);
@@ -62,7 +73,7 @@ export function modelPolicy(models: Models, allowedModels: readonly string[]) {
   return {
     check,
     models: guarded,
-    checkCheckpoint({ record }: TaskInspection): void {
+    checkCheckpoint({ record }: TaskInspection, recovering = false): void {
       if (record.state.status === "completing" || record.state.status === "terminal") return;
       if (record.kind !== "pi.generation" && record.kind !== "pi.compaction") return;
       const checkpoint = record.state.checkpoint;
@@ -79,18 +90,20 @@ export function modelPolicy(models: Models, allowedModels: readonly string[]) {
       }
       const pinned = record.kind === "pi.generation"
         ? ["request", "poll"].includes(checkpoint.phase) : ["summarize", "retry"].includes(checkpoint.phase);
-      if (pinned) check(reference(checkpoint.model));
+      const pinnedModel = pinned ? reference(checkpoint.model) : undefined;
       // A poll interrupted in 1.5 sleeps in retry.poll, retaining the provider handle and pinned model.
       const poll = checkpoint.phase === "poll" ? checkpoint
         : checkpoint.phase === "retry" && record.kind === "pi.generation" ? checkpoint.poll : undefined;
       if (poll !== undefined) {
         if (!poll || typeof poll !== "object" || Array.isArray(poll)) throw new Error("Missing pinned model");
         const model = reference("model" in poll ? poll.model : undefined);
-        const handle = reference("handle" in poll ? poll.handle : undefined);
-        check(model);
-        check(handle);
+        const value = "handle" in poll ? poll.handle : undefined;
+        const handle = reference(value);
         if (handle.provider !== model.provider || handle.modelId !== model.modelId) throw new Error("Deferred model mismatch");
+        const api = deferredApi(value);
+        if (check(model, recovering).api !== api) throw new ModelUnavailableError("Deferred provider API no longer matches the checkpoint");
       }
+      if (pinnedModel) check(pinnedModel, recovering);
     },
   };
 }
@@ -99,4 +112,10 @@ function reference(value: unknown): ModelRef {
   if (!value || typeof value !== "object" || !("provider" in value) || !("modelId" in value) ||
       typeof value.provider !== "string" || typeof value.modelId !== "string") throw new Error("Missing pinned model");
   return { provider: value.provider, modelId: value.modelId };
+}
+
+function deferredApi(value: unknown): string {
+  if (!value || typeof value !== "object" || !("api" in value) || typeof value.api !== "string" ||
+      !("id" in value) || typeof value.id !== "string") throw new Error("Invalid deferred handle");
+  return value.api;
 }
