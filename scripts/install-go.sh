@@ -1,14 +1,14 @@
 #!/bin/sh
 # Shared by the harness/runtime and default sandbox images. Disposable build stage.
-# Pins and digests: https://go.dev/dl/?mode=json (checked 2026-10-11).
+# Pins and digests: https://go.dev/dl/?mode=json (checked 2026-12-07).
 set -eu
 
 arch="${1:-$(dpkg --print-architecture)}"
 prefix="${2:-/usr/local}"
-go_version=1.27.2
+go_version=1.27.4
 case "$arch" in
-  amd64) go_sha=ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5 ;;
-  arm64) go_sha=94f3e30b8e374bc285e7dadc11e0865726b9bc6e85b841ccceaabc0214c6b7c8 ;;
+  amd64) go_sha=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+  arm64) go_sha=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
   *) echo "Unsupported Go architecture: $arch (expected amd64 or arm64)" >&2; exit 1 ;;
 esac
 # Never unpack on top of an existing toolchain (upstream installation guidance).
