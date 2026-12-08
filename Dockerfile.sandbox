@@ -15,7 +15,7 @@
 # The CLIs need Node. Copy only its runtime from the same pinned official image the harness runs on
 # (Debian Bookworm, glibc); npm, corepack, compilers and headers stay in build stages.
 # Keep the Node version in step with Dockerfile.harness.
-ARG NODE_VERSION=24.22.0
+ARG NODE_VERSION=24.23.0
 
 # Versioned, SHA-256-verified service CLIs and Go; extraction tools stay out of runtime.
 # dpkg selects the target image architecture, including under buildx emulation.

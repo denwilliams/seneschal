@@ -2,10 +2,12 @@ name: Bundled CLI Docker smoke
 on:
   pull_request:
     paths:
+      - '.node-version'
       - 'Dockerfile.harness'
       - 'Dockerfile.sandbox'
       - 'scripts/install-harness-clis.sh'
       - 'scripts/smoke-harness-clis.sh'
+      - 'scripts/smoke-node-runtime.mjs'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
       - 'scripts/sandbox-clis/**'
@@ -26,10 +28,12 @@ on:
   push:
     branches: [main]
     paths:
+      - '.node-version'
       - 'Dockerfile.harness'
       - 'Dockerfile.sandbox'
       - 'scripts/install-harness-clis.sh'
       - 'scripts/smoke-harness-clis.sh'
+      - 'scripts/smoke-node-runtime.mjs'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
       - 'scripts/sandbox-clis/**'
@@ -62,6 +66,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: '.node-version'
+          cache: npm
       - name: Build actual agent command-builder smoke
         run: npm ci && npm run build
       - name: Build image (native architecture)
@@ -70,6 +78,11 @@ jobs:
         run: |
           user=sandbox
           if [ '${{ matrix.image }}' = harness ]; then user=node; fi
+          expected=$(<.node-version)
+          docker run --rm --network none --user "$user" --entrypoint node \
+            bundled-cli-smoke --version | grep -Fx "v$expected"
+          docker run --rm -i --network none --user "$user" --entrypoint node \
+            bundled-cli-smoke --input-type=module - < scripts/smoke-node-runtime.mjs
           docker run --rm -i --network none --user "$user" --entrypoint /bin/sh \
             bundled-cli-smoke -s < scripts/smoke-harness-clis.sh
           docker run --rm -i --network none --user "$user" --entrypoint /bin/sh \

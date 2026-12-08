@@ -85,11 +85,9 @@ test("the sandbox install contract rejects unsafe installs and comment-only matc
   assert.throws(() => assertSandboxInstall(`RUN ${lockedInstall}\nRUN npm install wrangler@latest`));
 });
 
-test("the sandbox image, which has no Node of its own, carries the node binary wrangler needs from the same pinned image", () => {
+test("the sandbox image, which has no Node of its own, carries the node binary from the wrangler stage", () => {
   const dockerfile = read("Dockerfile.sandbox");
   assert.match(dockerfile, /^COPY --from=wrangler \/usr\/local\/bin\/node \/usr\/local\/bin\/node$/m);
-  const pin = (file: string) => /^ARG NODE_VERSION=(\S+)$/m.exec(read(file))?.[1];
-  assert.equal(pin("Dockerfile.sandbox"), pin("Dockerfile.harness"), "both images use the same Node");
 });
 
 test("no credential is baked into either image", () => {
