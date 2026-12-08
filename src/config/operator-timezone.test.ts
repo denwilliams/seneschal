@@ -19,8 +19,12 @@ defaults:
 `;
 
 test("timezone inspection distinguishes absent, explicit, invalid literals, references and unsupported shapes", () => {
-  assert.deepEqual(inspectOperatorConfig("name: Example\n").schedules, { basic: true, present: false, defaultTimezone: "UTC" });
-  assert.deepEqual(inspectOperatorConfig(original).schedules, { basic: true, present: true, timezone: "UTC", defaultTimezone: "UTC" });
+  const timezoneState = (text: string) => {
+    const { basic, present, timezone, defaultTimezone } = inspectOperatorConfig(text).schedules;
+    return { basic, present, ...(timezone === undefined ? {} : { timezone }), defaultTimezone };
+  };
+  assert.deepEqual(timezoneState("name: Example\n"), { basic: true, present: false, defaultTimezone: "UTC" });
+  assert.deepEqual(timezoneState(original), { basic: true, present: true, timezone: "UTC", defaultTimezone: "UTC" });
   assert.equal(inspectOperatorConfig("schedules:\n  timezone: Invalid/Zone\n").schedules.basic, true, "invalid literals can be repaired");
   for (const value of ["null", "false", "123", "[]", "{}", "'${EXAMPLE_TIMEZONE}'"]) {
     const form = inspectOperatorConfig("schedules:\n  timezone: " + value + "\n").schedules;
@@ -57,7 +61,7 @@ test("patch rejects invalid zones/types and neighboring unsupported paths server
   for (const value of ["UTC", "utc", "US/Eastern", "Australia/Sydney", "America/New_York", "Europe/London"]) {
     assert.equal(inspectOperatorConfig(patchOperatorConfig(original, [{ path, value }])).schedules.timezone, value);
   }
-  for (const unsupported of [["schedules"], ["schedules", "maxPerChannel"], ["schedules", "timezone", "other"], ["schedules", "other"], ["defaults", "timezone"]]) {
+  for (const unsupported of [["schedules"], ["schedules", "enabled"], ["schedules", "timezone", "other"], ["schedules", "other"], ["defaults", "timezone"]]) {
     for (const edit of [{ value: "UTC" }, { remove: true }]) assert.throws(() => patchOperatorConfig(original, [{ path: unsupported, ...edit }]), /raw YAML/);
   }
 });

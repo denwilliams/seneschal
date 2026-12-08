@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { Document, isAlias, isMap, isNode, isScalar, parse as parseYaml, parseDocument, visit } from "yaml";
 import { parseConfigText } from "./load.ts";
-import { ContextSchema, DefaultsSchema, RecentConversationsSchema } from "./schema.ts";
+import { ContextSchema, DefaultsSchema, HarnessConfigSchema, RecentConversationsSchema } from "./schema.ts";
 import { assertWritable, audit, backUp, replaceAtomically, serialised, type ReloadResult } from "./edit.ts";
 import { expectedTree, normalizeTree, patchText, type TextEdit } from "./edit-text.ts";
 
@@ -116,6 +116,67 @@ function nodeAtStringPath(doc: Document, path: string[]): unknown {
   return node;
 }
 
+const scheduleLimitKeys = ["maxPerChannel", "minIntervalMinutes"] as const;
+type ScheduleLimitKey = typeof scheduleLimitKeys[number];
+const scheduleDefaults = HarnessConfigSchema.shape.schedules.parse(undefined);
+const validScheduleLimit = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const lineStart = (text: string, offset: number) => text.lastIndexOf("\n", offset - 1) + 1;
+const blockMap = (node: unknown) => isMap(node) && !node.flow && !node.anchor && !node.tag;
+const emptyBlock = (node: unknown) => isScalar(node) && node.value === null && node.source === "" && !node.anchor && !node.tag;
+function literalKey(text: string, node: unknown, name: string) {
+  if (!isScalar(node) || node.value !== name || node.anchor || node.tag || !node.range) return undefined;
+  const [start] = node.range;
+  return /^ *$/.test(text.slice(lineStart(text, start), start)) ? start : undefined;
+}
+
+function scheduleLimitFields(text: string, raw: Record<string, unknown>, doc: Document) {
+  const parentPair = isMap(doc.contents) ? doc.contents.items.find(pair => isScalar(pair.key) && pair.key.value === "schedules") : undefined;
+  const parent = parentPair?.value;
+  // With a YAML merge, removing an override could reveal a value from the merged mapping.
+  const merged = isMap(parent) && parent.items.some(item => isScalar(item.key) && typeof item.key.value === "symbol");
+  const safeParent = (doc.contents === null || blockMap(doc.contents) || emptyBlock(doc.contents) && !doc.directives?.docEnd)
+    && (parentPair ? literalKey(text, parentPair.key, "schedules") !== undefined && (blockMap(parent) || emptyBlock(parent)) && !merged
+      : !Object.hasOwn(raw, "schedules"));
+  const insertion = isMap(parent) && parent.range ? { range: parent.range, root: false }
+    : !parentPair && isMap(doc.contents) && doc.contents.range ? { range: doc.contents.range, root: true } : undefined;
+  function field(key: ScheduleLimitKey) {
+    const present = hasPath(raw, ["schedules", key]);
+    const pair = isMap(parent) ? parent.items.find(item => isScalar(item.key) && item.key.value === key) : undefined;
+    const keyStart = literalKey(text, pair?.key, key);
+    const node = pair?.value;
+    // Only splice single-line, untagged literal pairs. Unsupported siblings are independent.
+    const range = keyStart !== undefined && isScalar(node) && !node.anchor && !node.tag && typeof node.value === "number" && Number.isFinite(node.value)
+      && node.range && lineStart(text, keyStart) === lineStart(text, node.range[1])
+      ? { keyStart, start: node.range[0], end: node.range[1], value: node.value } : undefined;
+    const basic = safeParent && (present ? !!range : !pair);
+    return { range, insertion, form: { basic, present, ...(basic && range ? { value: range.value } : {}), defaultValue: scheduleDefaults[key] } };
+  }
+  return { maxPerChannel: field("maxPerChannel"), minIntervalMinutes: field("minIntervalMinutes") };
+}
+
+function patchScheduleLimit(text: string, edit: TextEdit, field: ReturnType<typeof scheduleLimitFields>[ScheduleLimitKey]): string {
+  const { range, insertion } = field;
+  if (!range) {
+    if (!insertion) return patchText(text, [edit]); // Empty document or an empty schedules block.
+    // Use the map's range, not a sibling key's prefix: an explicit, tagged or
+    // anchored key can have more than indentation before its scalar text.
+    const [start, end] = insertion.range;
+    const indent = /^ */.exec(text.slice(lineStart(text, start), start))![0];
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const lead = text[end - 1] === "\n" ? "" : eol;
+    const block = insertion.root ? `${indent}schedules:${eol}${indent}  ` : indent;
+    const tail = end < text.length || text.endsWith("\n") ? eol : "";
+    return text.slice(0, end) + lead + block + `${edit.path[1]}: ${edit.value}` + tail + text.slice(end);
+  }
+  if (!edit.remove) return text.slice(0, range.start) + String(edit.value) + text.slice(range.end);
+  // Keep an inline comment as a standalone comment when its override is removed.
+  const newline = text.indexOf("\n", range.end);
+  const afterLine = newline === -1 ? text.length : newline + 1;
+  const comment = /^[ \t]*(#[^\n]*\n?)$/.exec(text.slice(range.end, afterLine))?.[1];
+  const start = lineStart(text, range.keyStart);
+  return text.slice(0, start) + (comment === undefined ? "" : text.slice(start, range.keyStart) + comment) + text.slice(afterLine);
+}
+
 function rootMessageValue(v: unknown, doc: Document, path: string[]) {
   const present = record(v) && Object.hasOwn(v, "respondToRootMessages");
   const value = present ? v.respondToRootMessages : undefined;
@@ -146,13 +207,14 @@ function compactionValue(raw: Record<string, unknown>, doc: Document) {
 }
 
 /** Inspection does not require a valid schema, so an operator can fix invalid settings in either mode. */
-export function inspectOperatorConfig(text: string) {
+function inspectConfigDraft(text: string) {
   const raw: unknown = parseYaml(text) ?? {};
   if (!record(raw)) throw new OperatorConfigError(422, "The YAML root must be a mapping.");
   if (raw.channels != null && !record(raw.channels)) throw new OperatorConfigError(422, "channels must be a mapping; fix it in raw YAML.");
   if (raw.connectors != null && !record(raw.connectors)) throw new OperatorConfigError(422, "connectors must be a mapping; fix it in raw YAML.");
   const doc = parseDocument(text);
-  return {
+  const scheduleLimits = scheduleLimitFields(text, raw, doc);
+  const form = {
     connectors: Object.entries(record(raw.connectors) ? raw.connectors : {}).map(([key, value]) => {
       const data = record(value) ? value : {};
       const node = nodeAtStringPath(doc, ["connectors", key]);
@@ -177,7 +239,8 @@ export function inspectOperatorConfig(text: string) {
         && (parent === undefined || isScalar(parent) && parent.value === null && parent.source === "" && !parent.anchor
           || isMap(parent) && !parent.flow && !parent.anchor)
         && (!present || isScalar(zone) && !zone.anchor && typeof value === "string" && !value.includes("${"));
-      return { basic, present, ...(typeof value === "string" ? { timezone: value } : {}), defaultTimezone: "UTC" };
+      return { basic, present, ...(typeof value === "string" ? { timezone: value } : {}), defaultTimezone: "UTC",
+        limits: { maxPerChannel: scheduleLimits.maxPerChannel.form, minIntervalMinutes: scheduleLimits.minIntervalMinutes.form } };
     })(),
     contextDefaults,
     recentConversationDefaults: recentDefaults,
@@ -186,7 +249,10 @@ export function inspectOperatorConfig(text: string) {
       respondToRootMessages: rootMessageValue(value, doc, ["channels", key, "respondToRootMessages"]),
       context: contextValues(value, doc, ["channels", key, "context"]) })),
   };
+  return { raw, scheduleLimits, form };
 }
+
+export function inspectOperatorConfig(text: string) { return inspectConfigDraft(text).form; }
 
 /** Raw fragments are only allowed for one connector; all other form edits remain field-scoped. */
 export interface OperatorEdit extends TextEdit { yaml?: string; create?: boolean }
@@ -213,8 +279,9 @@ function patchConnectorYaml(text: string, path: string[], yaml: string): string 
 export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string {
   let patched = text;
   for (const edit of edits) {
-    const form = inspectOperatorConfig(patched);
+    const { raw, scheduleLimits, form } = inspectConfigDraft(patched);
     const p = edit.path;
+    const limitKey = p.length === 2 && p[0] === "schedules" ? scheduleLimitKeys.find(key => key === p[1]) : undefined;
     const connector = form.connectors.find((c) => c.key === p[1]);
     const entry = p.length === 2 && p[0] === "connectors";
     if (edit.create && (!entry || !p[1]?.trim() || connector)) throw new OperatorConfigError(400, "A new connector needs a non-empty, unique name.");
@@ -230,13 +297,25 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
     } else {
       const timezonePath = p.length === 2 && p[0] === "schedules" && p[1] === "timezone";
       if (timezonePath) {
-        if (edit.remove && !hasPath(parseYaml(patched), p)) continue;
+        if (edit.remove && !hasPath(raw, p)) continue;
         if (!form.schedules.basic) throw new OperatorConfigError(422, "schedules.timezone uses a reference, alias, or unsupported YAML shape. Edit schedules explicitly in Raw YAML (use a block mapping with a literal timezone for Basic settings).");
         if (!edit.remove && !validTimezone(edit.value)) throw new OperatorConfigError(422, "schedules.timezone requires a non-empty timezone accepted by the runtime, such as UTC or Australia/Sydney.");
       }
+      if (limitKey) {
+        const field = scheduleLimits[limitKey];
+        if (edit.remove && !field.form.present) continue;
+        if (!edit.remove && !validScheduleLimit(edit.value)) throw new OperatorConfigError(422, `schedules.${limitKey} requires a numeric positive safe integer (1 to ${Number.MAX_SAFE_INTEGER}).`);
+        if (field.form.basic) {
+          try {
+            const draft = patchScheduleLimit(patched, edit, field);
+            if (matchesPatch(patched, draft, edit)) { patched = draft; continue; }
+          } catch { /* Fall back to Raw YAML if the textual edit cannot be verified. */ }
+        }
+        throw new OperatorConfigError(422, `Cannot safely edit schedules.${limitKey} in Basic settings. Use Raw YAML; Basic settings requires a block mapping with literal numbers. The draft is unchanged.`);
+      }
       const compactionField = p.length === 3 && p[0] === "defaults" && p[1] === "compaction" && p[2] === "backgroundFraction";
       if (compactionField) {
-        if (edit.remove && !hasPath(parseYaml(patched), p)) continue;
+        if (edit.remove && !hasPath(raw, p)) continue;
         if (!form.defaults.compaction.basic) throw new OperatorConfigError(422, "defaults.compaction.backgroundFraction uses a reference, alias, anchor or unsupported YAML shape. Edit it explicitly in Raw YAML; use block mappings with a literal number for Basic settings.");
         if (!edit.remove && !validCompactionFraction(edit.value)) throw new OperatorConfigError(422, "defaults.compaction.backgroundFraction requires a finite numeric fraction strictly between 0 and 1 (for example 0.5); remove the override to restore the built-in default.");
       }
@@ -278,7 +357,7 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
           || p.length === 4 && scalar && (connector.transport === "stdio" && p[2] === "env" || connector.transport === "http" && p[2] === "headers"));
       if (!allowed) throw new OperatorConfigError(400, "That field has no form control; use raw YAML.");
       // Removing a never-persisted form entry must not invent empty parent mappings.
-      if (edit.remove && !hasPath(parseYaml(patched), p)) continue;
+      if (edit.remove && !hasPath(raw, p)) continue;
       try { next = patchText(patched, [edit]); }
       catch (error) {
         if (compactionField) throw new OperatorConfigError(422, "Cannot safely patch defaults.compaction.backgroundFraction; edit it in Raw YAML. The draft is unchanged.");
@@ -286,12 +365,16 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
         throw error;
       }
     }
-    if (!isDeepStrictEqual(normalizeTree(parseYaml(next)), normalizeTree(expectedTree(patched, [expected])))) {
+    if (!matchesPatch(patched, next, expected)) {
       throw new OperatorConfigError(422, "A YAML alias would also change another setting. Edit it explicitly in raw YAML instead.");
     }
     patched = next;
   }
   return patched;
+}
+
+function matchesPatch(before: string, after: string, edit: TextEdit): boolean {
+  return isDeepStrictEqual(normalizeTree(parseYaml(after)), normalizeTree(expectedTree(before, [edit])));
 }
 
 export async function saveOperatorConfig(service: OperatorConfig, text: string, revision: string, remote: string) {
