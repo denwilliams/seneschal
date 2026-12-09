@@ -16,8 +16,22 @@ permissions:
   contents: read
 concurrency:
   group: native-companion-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  mac-preview-policy:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    name: Test Mac preview publication without GitHub writes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: '.node-version'
+      - run: node --test apps/apple/scripts/publish-mac-preview.test.mjs
+
   mac:
     if: github.event_name == 'pull_request'
     name: Native builds, tests and synthetic workflow captures
@@ -84,6 +98,8 @@ jobs:
     name: Build and validate the Mac Release download
     runs-on: macos-15 # Standard Apple silicon runner
     timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.mac-archive.outputs.artifact-id }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
@@ -109,8 +125,12 @@ jobs:
         run: |
           bash scripts/package-mac-download.sh build-download/Build/Products/Release/Seneschal.app \
             "$RUNNER_TEMP/mac-source-packages/checkouts/FluidAudio" "$RUNNER_TEMP/mac-download"
+          printf 'Source: %s/%s/commit/%s\nWorkflow run: %s/%s/actions/runs/%s\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$RUNNER_TEMP/mac-download/build-info.txt"
         working-directory: apps/apple
       - name: Upload the Mac testing download
+        id: mac-archive
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -136,3 +156,35 @@ jobs:
           overwrite: true
           retention-days: 3
           if-no-files-found: error
+
+  mac-preview:
+    name: Publish the Mac preview prerelease
+    needs: [mac-download, mac-preview-policy]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # Pushes and manual runs can overlap. Serialize the read/check/create sequence
+    # across both triggers, and let an active publication finish.
+    concurrency:
+      group: mac-preview-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require the validated artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.mac-download.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - name: Download the validated archive from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.mac-download.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/mac-preview
+      - name: Publish the ZIP, checksum and build metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/apple/scripts/publish-mac-preview.sh "$RUNNER_TEMP/mac-preview"
