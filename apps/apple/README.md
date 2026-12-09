@@ -12,28 +12,24 @@ MockHarness/server.mjs   deterministic synthetic harness for development and scr
 project.yml              xcodegen spec (the .xcodeproj is generated, not committed)
 ```
 
-## Download the Mac testing build
+## Download the Mac preview
 
-The [Native companion workflow](https://github.com/denwilliams/seneschal/actions/workflows/native-companion.yml)
-produces a Release build for **Apple silicon (`arm64`), macOS 14.0 or later**. It
-runs on pushes to `main` that change `apps/apple/` or the native workflow. To run
-it on demand (requires repository write access), choose **Actions → Native
-companion → Run workflow**, select `main`, then click **Run workflow**. It uses
-the standard GitHub-hosted `macos-15` Apple silicon image with Xcode 16.4;
-`build-info.txt` records the actual toolchain used. The minimum version is checked
-against the binary; the CI launch test runs on the runner OS, not on macOS 14.
+The [GitHub Releases tab](https://github.com/denwilliams/seneschal/releases)
+lists **Mac preview · Apple Silicon** prereleases for **Apple silicon (`arm64`),
+macOS 14.0 or later**. Choose the Mac preview with the highest build number,
+not the repository's “Latest” stable release or GitHub's automatically generated
+source archive.
 
-1. Open the successful `main` run in GitHub Actions and, while signed in, download
-   `Seneschal-macOS-arm64-Release-<commit SHA>` under **Artifacts**. Downloads
-   are retained for 14 days. Do not use `UNSUPPORTED-PR-*` inspection artifacts or
-   `native-workflows` test results as app downloads.
-2. Extract the outer Actions archive. Review `build-info.txt` for the commit,
-   configuration, architecture, minimum macOS, resolved FluidAudio revision and
-   launch-check result. In that directory, run `shasum -a 256 -c SHA256SUMS.txt`
-   and check that it reports `OK`.
-   The checksum checks integrity; it does not authenticate the publisher. Use the
-   run for the expected commit in this repository.
-3. Double-click the inner `Seneschal-macOS-arm64.zip` in Finder (or use
+1. Under the same preview's **Assets**, download `Seneschal-macOS-arm64.zip`,
+   `SHA256SUMS.txt` and `build-info.txt` into one directory. The app ZIP is a
+   direct download; there is no outer Actions archive.
+2. Review `build-info.txt` for the source commit, workflow run, configuration,
+   architecture, minimum macOS, toolchain, FluidAudio revision and launch-check
+   result. In that directory, run `shasum -a 256 -c SHA256SUMS.txt` and check that
+   it reports `OK`. The checksum checks integrity; it does not authenticate the
+   publisher. Verify the release and linked run are in this repository and built
+   from the expected `main` commit.
+3. Double-click `Seneschal-macOS-arm64.zip` in Finder (or use
    `ditto -x -k Seneschal-macOS-arm64.zip .`), then copy the entire `Seneschal.app`
    to Applications. `codesign --verify --deep --strict --verbose=2 /Applications/Seneschal.app`
    checks the app signature and sealed bundle; it does not establish Gatekeeper trust.
@@ -52,7 +48,7 @@ Apple service that checks a submitted build. Neither is used here.
 
 A browser download can be quarantined and blocked by Gatekeeper. If macOS says
 it cannot verify the developer or check the app for malicious software, first
-verify you have the expected Actions run and that the checksum and signature
+verify you have the expected GitHub prerelease and that the checksum and signature
 above pass. If you choose to trust this specific copy, attempt to open it once,
 then follow Apple's [per-app override instructions](https://support.apple.com/en-us/102445):
 **System Settings → Privacy & Security → Open Anyway**, then confirm the prompt
@@ -61,6 +57,27 @@ malware or damaged-app alert, disable Gatekeeper, or strip quarantine. A verifie
 copy does not need local re-signing. If verification fails, download it again or
 build it yourself from the reviewed source; re-signing a failed download would
 not establish its integrity or origin.
+
+### How previews are updated
+
+The [Native companion workflow](https://github.com/denwilliams/seneschal/actions/workflows/native-companion.yml)
+validates the packaged app on GitHub's Apple silicon `macos-15` runner with Xcode
+16.4. It verifies the binary's macOS 14 minimum, but the CI launch check runs on
+the runner OS, not on macOS 14. A preview can publish after a successful push
+build on `main` that changes `.node-version`, `apps/apple/` or the native
+workflow. A repository writer can also select `main` under **Actions → Native
+companion → Run workflow** to build a new preview on demand. Pull requests and
+other refs cannot publish.
+
+Each publication uses its own `mac-preview-<run number>.<attempt>` tag at the
+built commit. These tags are reserved for the workflow. The three assets are
+uploaded before the prerelease appears;
+previous previews and stable releases are not changed. Rerunning a failed build
+or publication can recover it, but a run that already published or was passed
+by a newer preview will not publish again. There are no automatic app updates;
+download and verify a new ZIP when you want to update. The existing 14-day
+main-branch Actions artifact remains available for troubleshooting. Do not
+install `UNSUPPORTED-PR-*` inspection artifacts or `native-workflows` test outputs.
 
 ## Build and test
 
