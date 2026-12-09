@@ -116,10 +116,17 @@ function nodeAtStringPath(doc: Document, path: string[]): unknown {
   return node;
 }
 
-const scheduleLimitKeys = ["maxPerChannel", "minIntervalMinutes"] as const;
-type ScheduleLimitKey = typeof scheduleLimitKeys[number];
-const scheduleDefaults = HarnessConfigSchema.shape.schedules.parse(undefined);
-const validScheduleLimit = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const limitSchemas = {
+  schedules: HarnessConfigSchema.shape.schedules.unwrap().pick({ maxPerChannel: true, minIntervalMinutes: true }),
+  dreams: HarnessConfigSchema.shape.dreams.unwrap().pick({ maxConversations: true, forgetAfterDays: true }),
+};
+const scheduleLimitDefaults = limitSchemas.schedules.parse({});
+const dreamLimitDefaults = limitSchemas.dreams.parse({});
+interface IntegerLimitField {
+  range?: { keyStart: number; start: number; end: number; value: number };
+  insertion?: { range: [number, number, number]; root: boolean };
+  form: { basic: boolean; present: boolean; value?: number; defaultValue: number };
+}
 const lineStart = (text: string, offset: number) => text.lastIndexOf("\n", offset - 1) + 1;
 const blockMap = (node: unknown) => isMap(node) && !node.flow && !node.anchor && !node.tag;
 const emptyBlock = (node: unknown) => isScalar(node) && node.value === null && node.source === "" && !node.anchor && !node.tag;
@@ -129,18 +136,18 @@ function literalKey(text: string, node: unknown, name: string) {
   return /^ *$/.test(text.slice(lineStart(text, start), start)) ? start : undefined;
 }
 
-function scheduleLimitFields(text: string, raw: Record<string, unknown>, doc: Document) {
-  const parentPair = isMap(doc.contents) ? doc.contents.items.find(pair => isScalar(pair.key) && pair.key.value === "schedules") : undefined;
+function integerLimitFields<K extends string>(text: string, raw: Record<string, unknown>, doc: Document, group: keyof typeof limitSchemas, defaults: Record<K, number>): Record<K, IntegerLimitField> {
+  const parentPair = isMap(doc.contents) ? doc.contents.items.find(pair => isScalar(pair.key) && pair.key.value === group) : undefined;
   const parent = parentPair?.value;
   // With a YAML merge, removing an override could reveal a value from the merged mapping.
   const merged = isMap(parent) && parent.items.some(item => isScalar(item.key) && typeof item.key.value === "symbol");
   const safeParent = (doc.contents === null || blockMap(doc.contents) || emptyBlock(doc.contents) && !doc.directives?.docEnd)
-    && (parentPair ? literalKey(text, parentPair.key, "schedules") !== undefined && (blockMap(parent) || emptyBlock(parent)) && !merged
-      : !Object.hasOwn(raw, "schedules"));
+    && (parentPair ? literalKey(text, parentPair.key, group) !== undefined && (blockMap(parent) || emptyBlock(parent)) && !merged
+      : !Object.hasOwn(raw, group));
   const insertion = isMap(parent) && parent.range ? { range: parent.range, root: false }
     : !parentPair && isMap(doc.contents) && doc.contents.range ? { range: doc.contents.range, root: true } : undefined;
-  function field(key: ScheduleLimitKey) {
-    const present = hasPath(raw, ["schedules", key]);
+  function field(key: K): IntegerLimitField {
+    const present = hasPath(raw, [group, key]);
     const pair = isMap(parent) ? parent.items.find(item => isScalar(item.key) && item.key.value === key) : undefined;
     const keyStart = literalKey(text, pair?.key, key);
     const node = pair?.value;
@@ -149,22 +156,22 @@ function scheduleLimitFields(text: string, raw: Record<string, unknown>, doc: Do
       && node.range && lineStart(text, keyStart) === lineStart(text, node.range[1])
       ? { keyStart, start: node.range[0], end: node.range[1], value: node.value } : undefined;
     const basic = safeParent && (present ? !!range : !pair);
-    return { range, insertion, form: { basic, present, ...(basic && range ? { value: range.value } : {}), defaultValue: scheduleDefaults[key] } };
+    return { range, insertion, form: { basic, present, ...(basic && range ? { value: range.value } : {}), defaultValue: defaults[key] } };
   }
-  return { maxPerChannel: field("maxPerChannel"), minIntervalMinutes: field("minIntervalMinutes") };
+  return Object.fromEntries((Object.keys(defaults) as K[]).map(key => [key, field(key)])) as Record<K, IntegerLimitField>;
 }
 
-function patchScheduleLimit(text: string, edit: TextEdit, field: ReturnType<typeof scheduleLimitFields>[ScheduleLimitKey]): string {
+function patchIntegerLimit(text: string, edit: TextEdit, field: IntegerLimitField): string {
   const { range, insertion } = field;
   if (!range) {
-    if (!insertion) return patchText(text, [edit]); // Empty document or an empty schedules block.
+    if (!insertion) return patchText(text, [edit]); // Empty document or an empty parent block.
     // Use the map's range, not a sibling key's prefix: an explicit, tagged or
     // anchored key can have more than indentation before its scalar text.
     const [start, end] = insertion.range;
     const indent = /^ */.exec(text.slice(lineStart(text, start), start))![0];
     const eol = text.includes("\r\n") ? "\r\n" : "\n";
     const lead = text[end - 1] === "\n" ? "" : eol;
-    const block = insertion.root ? `${indent}schedules:${eol}${indent}  ` : indent;
+    const block = insertion.root ? `${indent}${edit.path[0]}:${eol}${indent}  ` : indent;
     const tail = end < text.length || text.endsWith("\n") ? eol : "";
     return text.slice(0, end) + lead + block + `${edit.path[1]}: ${edit.value}` + tail + text.slice(end);
   }
@@ -213,8 +220,10 @@ function inspectConfigDraft(text: string) {
   if (raw.channels != null && !record(raw.channels)) throw new OperatorConfigError(422, "channels must be a mapping; fix it in raw YAML.");
   if (raw.connectors != null && !record(raw.connectors)) throw new OperatorConfigError(422, "connectors must be a mapping; fix it in raw YAML.");
   const doc = parseDocument(text);
-  const scheduleLimits = scheduleLimitFields(text, raw, doc);
+  const scheduleLimits = integerLimitFields(text, raw, doc, "schedules", scheduleLimitDefaults);
+  const dreamLimits = integerLimitFields(text, raw, doc, "dreams", dreamLimitDefaults);
   const form = {
+    dreams: { maxConversations: dreamLimits.maxConversations.form, forgetAfterDays: dreamLimits.forgetAfterDays.form },
     connectors: Object.entries(record(raw.connectors) ? raw.connectors : {}).map(([key, value]) => {
       const data = record(value) ? value : {};
       const node = nodeAtStringPath(doc, ["connectors", key]);
@@ -249,7 +258,7 @@ function inspectConfigDraft(text: string) {
       respondToRootMessages: rootMessageValue(value, doc, ["channels", key, "respondToRootMessages"]),
       context: contextValues(value, doc, ["channels", key, "context"]) })),
   };
-  return { raw, scheduleLimits, form };
+  return { raw, limits: { schedules: scheduleLimits, dreams: dreamLimits }, form };
 }
 
 export function inspectOperatorConfig(text: string) { return inspectConfigDraft(text).form; }
@@ -279,9 +288,12 @@ function patchConnectorYaml(text: string, path: string[], yaml: string): string 
 export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string {
   let patched = text;
   for (const edit of edits) {
-    const { raw, scheduleLimits, form } = inspectConfigDraft(patched);
+    const { raw, limits, form } = inspectConfigDraft(patched);
     const p = edit.path;
-    const limitKey = p.length === 2 && p[0] === "schedules" ? scheduleLimitKeys.find(key => key === p[1]) : undefined;
+    const [group, limitKey] = p;
+    const limitGroup = p.length === 2 && (group === "schedules" || group === "dreams") ? group : undefined;
+    const groupFields: Partial<Record<string, IntegerLimitField>> | undefined = limitGroup ? limits[limitGroup] : undefined;
+    const limit = limitKey !== undefined && groupFields && Object.hasOwn(groupFields, limitKey) ? groupFields[limitKey] : undefined;
     const connector = form.connectors.find((c) => c.key === p[1]);
     const entry = p.length === 2 && p[0] === "connectors";
     if (edit.create && (!entry || !p[1]?.trim() || connector)) throw new OperatorConfigError(400, "A new connector needs a non-empty, unique name.");
@@ -301,17 +313,19 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
         if (!form.schedules.basic) throw new OperatorConfigError(422, "schedules.timezone uses a reference, alias, or unsupported YAML shape. Edit schedules explicitly in Raw YAML (use a block mapping with a literal timezone for Basic settings).");
         if (!edit.remove && !validTimezone(edit.value)) throw new OperatorConfigError(422, "schedules.timezone requires a non-empty timezone accepted by the runtime, such as UTC or Australia/Sydney.");
       }
-      if (limitKey) {
-        const field = scheduleLimits[limitKey];
-        if (edit.remove && !field.form.present) continue;
-        if (!edit.remove && !validScheduleLimit(edit.value)) throw new OperatorConfigError(422, `schedules.${limitKey} requires a numeric positive safe integer (1 to ${Number.MAX_SAFE_INTEGER}).`);
-        if (field.form.basic) {
+      if (limitGroup && limitKey !== undefined && limit) {
+        const name = `${limitGroup}.${limitKey}`;
+        if (edit.remove && !limit.form.present && (limit.form.basic || limitGroup === "schedules")) continue;
+        if (!edit.remove && !(typeof edit.value === "number" && limitSchemas[limitGroup].safeParse({ [limitKey]: edit.value }).success)) {
+          throw new OperatorConfigError(422, `${name} requires a numeric positive safe integer (1 to ${Number.MAX_SAFE_INTEGER}).`);
+        }
+        if (limit.form.basic) {
           try {
-            const draft = patchScheduleLimit(patched, edit, field);
+            const draft = patchIntegerLimit(patched, edit, limit);
             if (matchesPatch(patched, draft, edit)) { patched = draft; continue; }
           } catch { /* Fall back to Raw YAML if the textual edit cannot be verified. */ }
         }
-        throw new OperatorConfigError(422, `Cannot safely edit schedules.${limitKey} in Basic settings. Use Raw YAML; Basic settings requires a block mapping with literal numbers. The draft is unchanged.`);
+        throw new OperatorConfigError(422, `Cannot safely edit ${name} in Basic settings. Use Raw YAML; Basic settings requires a block mapping with literal numbers. The draft is unchanged.`);
       }
       const compactionField = p.length === 3 && p[0] === "defaults" && p[1] === "compaction" && p[2] === "backgroundFraction";
       if (compactionField) {

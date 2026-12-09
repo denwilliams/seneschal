@@ -11,11 +11,14 @@ import { apiUrl, ApiError } from "@/lib/api";
 const YamlEditor = lazy(() => import("@/components/YamlEditor").then((module) => ({ default: module.YamlEditor })));
 
 type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm; context: ContextForm };
-const scheduleLimitLabels = { maxPerChannel: "Maximum schedules per channel", minIntervalMinutes: "Minimum interval (minutes)" } as const;
-type ScheduleLimitKey = keyof typeof scheduleLimitLabels;
-const scheduleLimitKeys = Object.keys(scheduleLimitLabels) as ScheduleLimitKey[];
-interface ScheduleLimitForm { basic: boolean; present: boolean; value?: number | string; defaultValue: number }
-interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string; limits: Record<ScheduleLimitKey, ScheduleLimitForm> }; defaults: Fields & { compaction: CompactionForm }; channels: (Fields & { key: string; respondToRootMessages: RootMessageForm })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
+const limitLabels = {
+  schedules: { maxPerChannel: "Maximum schedules per channel", minIntervalMinutes: "Minimum interval (minutes)" },
+  dreams: { maxConversations: "Conversations read per review", forgetAfterDays: "Days before an unused entry is a candidate for forgetting" },
+} as const;
+type ScheduleLimitKey = keyof typeof limitLabels.schedules;
+type DreamLimitKey = keyof typeof limitLabels.dreams;
+interface IntegerLimitForm { basic: boolean; present: boolean; value?: number | string; defaultValue: number }
+interface Form { schedules: { basic: boolean; present: boolean; timezone?: string; defaultTimezone: string; limits: Record<ScheduleLimitKey, IntegerLimitForm> }; dreams: Record<DreamLimitKey, IntegerLimitForm>; defaults: Fields & { compaction: CompactionForm }; channels: (Fields & { key: string; respondToRootMessages: RootMessageForm })[]; connectors: ConnectorForm[]; recentConversationDefaults: Record<string, unknown>; contextDefaults: Record<string, number> }
 interface Edit { path: string[]; value?: unknown; remove?: boolean; yaml?: string; create?: boolean }
 interface Snapshot { text: string; revision: string }
 interface Saved { saved: boolean; applied: boolean; revision: string; warnings: string[] }
@@ -49,6 +52,20 @@ function Field({ label, value, fallback, onChange, choices, multiline, inputMode
     </select> : multiline ? <textarea className={inputClass} rows={3} aria-label={label} disabled={value === undefined} value={value ?? ""} placeholder={fallback} onChange={(e) => onChange(e.target.value)} />
       : <input className={inputClass} inputMode={inputMode} aria-label={label} disabled={value === undefined} value={value ?? ""} placeholder={fallback} onChange={(e) => onChange(e.target.value)} />}
     <p className="break-words text-xs text-muted-foreground">{value === undefined ? "Inherited / unset" : "Explicit value — uncheck to return to inheritance"}{fallback !== undefined ? ": " + fallback : ""}</p>
+  </div>;
+}
+
+function IntegerLimitFields<K extends string>({ limits, labels, change }: {
+  limits: Record<K, IntegerLimitForm>; labels: Record<K, string>; change: (key: K, value?: string) => void;
+}) {
+  return <div className="grid gap-3 sm:grid-cols-2">
+    {(Object.keys(labels) as K[]).map((key) => {
+      const limit = limits[key];
+      const label = labels[key];
+      return limit.basic ? <Field key={key} label={label} value={limit.present ? String(limit.value) : undefined}
+        fallback={String(limit.defaultValue)} inputMode="numeric" onChange={(value) => change(key, value)} />
+        : <p key={key} className="break-words rounded-md border p-3 text-sm"><strong>{label}:</strong> Use Raw YAML to edit this reference or unsupported YAML shape. Basic settings requires a block mapping with a literal number.</p>;
+    })}
   </div>;
 }
 
@@ -94,11 +111,15 @@ export function ConfigAdmin({ active }: { active: boolean }) {
         if (value === undefined) throw new Error("Compaction background fraction must be a finite number strictly between 0 and 1, such as 0.5. Uncheck the override to restore the default.");
         return { ...edit, value };
       }
-      const limit = edit.path.length === 2 && edit.path[0] === "schedules" ? scheduleLimitKeys.find(key => key === edit.path[1]) : undefined;
-      if (limit && !edit.remove) {
+      const [group, key] = edit.path;
+      const label = edit.path.length === 2 && (group === "schedules" || group === "dreams")
+        ? Object.entries(limitLabels[group]).find(([name]) => name === key)?.[1] : undefined;
+      if (label && !edit.remove) {
+        // Leave the input editable while the operator replaces its contents. An empty nightly limit removes the key when drafting.
+        if (group === "dreams" && edit.value === "") return { path: edit.path, remove: true };
         const value = typeof edit.value === "string" && /^\d+$/.test(edit.value) ? Number(edit.value) : NaN;
         if (!Number.isSafeInteger(value) || value <= 0) {
-          throw new Error(scheduleLimitLabels[limit] + " must be a positive safe integer (1 to " + Number.MAX_SAFE_INTEGER + "). Uncheck the override to use the default.");
+          throw new Error(label + " must be a positive safe integer (1 to " + Number.MAX_SAFE_INTEGER + "). Uncheck the override to use the default.");
         }
         return { ...edit, value };
       }
@@ -151,12 +172,14 @@ export function ConfigAdmin({ active }: { active: boolean }) {
       : path[0] === "schedules" ? { ...previous, schedules: { ...previous.schedules, timezone: value, present: value !== undefined } }
       : { ...previous, channels: previous.channels.map((c) => c.key === path[1] ? { ...c, [path[2]!]: value } : c) }));
   }
-  function changeScheduleLimit(key: ScheduleLimitKey, value?: string) {
+  function changeLimit(...[group, key, value]: ["schedules", ScheduleLimitKey, string?] | ["dreams", DreamLimitKey, string?]) {
     setMessage(""); setError("");
-    const path = ["schedules", key];
-    setEdits((previous) => [...previous.filter((e) => e.path[0] !== "schedules" || e.path[1] !== key), { path, ...(value === undefined ? { remove: true } : { value }) }]);
-    setForm((previous) => previous && { ...previous, schedules: { ...previous.schedules, limits: { ...previous.schedules.limits,
-      [key]: { ...previous.schedules.limits[key], present: value !== undefined, value } } } });
+    const path = [group, key];
+    setEdits((previous) => [...previous.filter((e) => e.path[0] !== group || e.path[1] !== key), { path, ...(value === undefined ? { remove: true } : { value }) }]);
+    const update = (field: IntegerLimitForm) => ({ ...field, present: value !== undefined, value });
+    setForm((previous) => previous && (group === "schedules" ? { ...previous, schedules: { ...previous.schedules,
+      limits: { ...previous.schedules.limits, [key]: update(previous.schedules.limits[key]) } } }
+      : { ...previous, dreams: { ...previous.dreams, [key]: update(previous.dreams[key]) } }));
   }
   function changeCompaction(value?: string) {
     setMessage(""); setError("");
@@ -251,15 +274,13 @@ export function ConfigAdmin({ active }: { active: boolean }) {
               : <p className="break-words text-sm">Scheduling timezone{form.schedules.timezone !== undefined ? ": " + form.schedules.timezone : ""} uses a reference, alias, or unsupported YAML shape. Edit schedules explicitly in Raw YAML; use a block mapping with a literal timezone to enable this control.</p>}
             <p className="text-xs text-muted-foreground">Unset uses the built-in default: UTC. Enter a runtime-supported timezone, such as UTC or Australia/Sydney.</p>
             <p className="text-sm text-muted-foreground">The minimum interval applies to recurring runs. Restart the harness after changing either scheduling limit.</p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {scheduleLimitKeys.map((key) => {
-                const limit = form.schedules.limits[key];
-                const label = scheduleLimitLabels[key];
-                return limit.basic ? <Field key={key} label={label} value={limit.present ? String(limit.value) : undefined}
-                  fallback={String(limit.defaultValue)} inputMode="numeric" onChange={(value) => changeScheduleLimit(key, value)} />
-                  : <p key={key} className="break-words rounded-md border p-3 text-sm"><strong>{label}:</strong> Use Raw YAML to edit this reference or unsupported YAML shape. Basic settings requires a block mapping with a literal number.</p>;
-              })}
-            </div>
+            <IntegerLimitFields limits={form.schedules.limits} labels={limitLabels.schedules} change={(key, value) => changeLimit("schedules", key, value)} />
+          </section>
+          <section aria-label="Nightly memory review" className="space-y-3">
+            <h2 className="font-semibold">Nightly memory review</h2>
+            <p className="text-sm text-muted-foreground">The built-in defaults are 8 recent conversations per review and 90 unused days. The days threshold only makes an entry a candidate for forgetting; it does not delete the entry.</p>
+            <p className="text-sm text-muted-foreground">Clear the value or uncheck its override to use the default. Restart the harness after saving a change to either limit.</p>
+            <IntegerLimitFields limits={form.dreams} labels={limitLabels.dreams} change={(key, value) => changeLimit("dreams", key, value)} />
           </section>
           <h2 className="font-semibold">Global defaults</h2>
           <div className="grid gap-3 sm:grid-cols-2">

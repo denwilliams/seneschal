@@ -33,6 +33,10 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
       maxPerChannel: { basic: true, present: false, defaultValue: 20 },
       minIntervalMinutes: { basic: true, present: true, value: 9, defaultValue: 5 },
     } },
+    dreams: {
+      maxConversations: { basic: true, present: false, defaultValue: 8 },
+      forgetAfterDays: { basic: true, present: true, value: 120, defaultValue: 90 },
+    },
     contextDefaults: { threadBackfill: 50, channelBackfill: 0, dmBackfill: 20 },
     recentConversationDefaults: { enabled: true, debounceSeconds: 60, maxThreads: 10, model: "deepseek-flash", maxTranscriptChars: 8000 },
   } }));
