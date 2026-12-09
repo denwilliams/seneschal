@@ -13,10 +13,10 @@ import { buildExecArgs, buildRunArgs } from "./sandbox.ts";
 import { SandboxSchema } from "../config/schema.ts";
 import { useRealSha256 } from "./fixtures/real-sha256.ts";
 
-const version = "1.27.4";
+const version = "1.27.5";
 const pins = [
-  { arch: "amd64", sha: "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840" },
-  { arch: "arm64", sha: "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92" },
+  { arch: "amd64", sha: "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" },
+  { arch: "arm64", sha: "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb" },
 ];
 
 // Run the actual installer offline, tracing downloaded/verified/extracted inputs.
@@ -175,7 +175,7 @@ set -eu
 printf '%s\\n' "go $*" >> '${f.trace}'
 case "$1" in
   version) printf 'go version go${version} linux/arm64\\n' ;;
-  test) [ -f main_test.go ] && [ -f go.mod ] ;;
+  test) [ -f main_test.go ] && grep -Fxq 'go ${version}' go.mod ;;
   build) printf '#!/bin/sh\\nprintf "bundled Go works\\\\n"\\n' > "$3"; chmod +x "$3" ;;
   *) exit 1 ;;
 esac
