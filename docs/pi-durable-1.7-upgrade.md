@@ -52,7 +52,8 @@ that an interrupted job waits for an explicit decision. It then closes/reopens
 again and verifies request deduplication. Existing crash, streaming, tool, abort,
 wait-cancellation, job, subagent and factory tests cover current-version behavior.
 
-Run on Node 24.22.0 (the CI runtime):
+Historical validation used Node 24.22.0 (the CI runtime at the time). To rerun,
+use the current CI pin in `.node-version`:
 
 ```sh
 npm ci

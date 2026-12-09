@@ -31,7 +31,8 @@ three HTML pages, CSS, SVG and `.nojekyll`. No recursive repo/doc copying.
 
 ## Build, preview, validate
 
-From the repository root, on Node 22.19+ (Node 24 LTS recommended):
+From the repository root, use the patched Node 24 LTS release in [`.node-version`](../.node-version)
+(22.19+ is a compatibility floor, not a security recommendation):
 
 ```sh
 node website/build.mjs
