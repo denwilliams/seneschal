@@ -29,7 +29,10 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
   // remount the raw editor; keep checking CSP when the stylesheet is reused.
   await page.route("**/api/v1/config", (route) => route.fulfill({ json: {
     defaults: { compaction: { basic: true, present: false, defaultFraction: 0.5 }, recentConversations: { basic: true, values: {}, unsupported: [] }, context: { basic: true, values: {}, unsupported: [] } }, channels: [{ key: "general", respondToRootMessages: { basic: true, value: true }, recentConversations: { basic: true, values: {}, unsupported: [] }, context: { basic: true, values: {}, unsupported: [] } }], connectors: [],
-    schedules: { basic: true, present: false, defaultTimezone: "UTC" },
+    schedules: { basic: true, present: false, defaultTimezone: "UTC", limits: {
+      maxPerChannel: { basic: true, present: false, defaultValue: 20 },
+      minIntervalMinutes: { basic: true, present: true, value: 9, defaultValue: 5 },
+    } },
     contextDefaults: { threadBackfill: 50, channelBackfill: 0, dmBackfill: 20 },
     recentConversationDefaults: { enabled: true, debounceSeconds: 60, maxThreads: 10, model: "deepseek-flash", maxTranscriptChars: 8000 },
   } }));
@@ -40,6 +43,8 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
   await expect(page.getByRole("region", { name: "Global compaction settings", exact: true })).toContainText("built-in default: 0.5");
   await expect(page.getByRole("region", { name: "Scheduling defaults", exact: true })).toContainText("built-in default: UTC");
   await expect(page.getByLabel("Default scheduling timezone", { exact: true })).toHaveAttribute("placeholder", "UTC");
+  await expect(page.getByLabel("Maximum schedules per channel", { exact: true })).toHaveAttribute("placeholder", "20");
+  await expect(page.getByLabel("Minimum interval (minutes)", { exact: true })).toHaveValue("9");
   await expect(page.getByRole("region", { name: "Default history backfill", exact: true })).toContainText("Inherited built-in default: 0");
   await expect(page.getByLabel("Default channel backfill explicit override", { exact: true })).not.toBeChecked();
   await expect(page.getByRole("region", { name: "Default recent conversations", exact: true })).toContainText("Inherited built-in default: 60");

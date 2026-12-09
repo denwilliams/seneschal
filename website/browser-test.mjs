@@ -68,8 +68,7 @@ try {
       await page.locator('#companion-send').scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(folder, `companion-${name}.png`) });
       await page.goto(base + 'features.html#admin');
-      await page.locator('#admin').scrollIntoViewIfNeeded();
-      await page.screenshot({ path: resolve(folder, `admin-${name}.png`) });
+      await page.locator('#admin').screenshot({ path: resolve(folder, `admin-${name}.png`) });
       await page.goto(base + 'features.html#factory');
       await page.locator('#factory').scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(folder, `factory-${name}.png`) });
