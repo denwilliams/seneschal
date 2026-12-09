@@ -4143,7 +4143,7 @@ Build the sandbox image first (it ships `git`, `gh`, `acli`, `linear`, `go`, `go
 Atlassian ACLI and [schpet's Linear CLI](https://github.com/schpet/linear-cli)
 for Linux amd64/arm64, pinned and SHA-256-verified at build time. Credentials
 are supplied only at runtime; installing a CLI does not authorize its use.
-Both images also include Go **1.27.4** on PATH, SHA-256-pinned for amd64/arm64,
+Both images also include Go **1.27.5** on PATH, SHA-256-pinned for amd64/arm64,
 with `GOTOOLCHAIN=local` to avoid automatic toolchain downloads. Pure-Go
 builds/tests work without installing a compiler; cgo requires a custom image.
 See [bundled Go behavior, upgrades, and offline smoke tests](docs/bundled-go.md)
