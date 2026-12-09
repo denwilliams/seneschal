@@ -57,6 +57,7 @@ public final class ConversationModel {
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var historyGeneration = 0
     @ObservationIgnored private var deliveries: [String: Task<Void, Never>] = [:]
 
     public init(channelId: String, threadKey: String, api: HarnessAPI, timing: ConversationTiming = ConversationTiming(), initialDraft: String = "", isMain: Bool? = nil,
@@ -82,7 +83,7 @@ public final class ConversationModel {
 
     public func stop() {
         streamTask?.cancel(); streamTask = nil
-        refreshTask?.cancel(); refreshTask = nil; refreshQueued = false
+        cancelScheduledRefresh()
         connection = .idle
         spokenReplies?.setEnabled(false)
         // The preview is only meaningful while the stream is attached.
@@ -112,11 +113,14 @@ public final class ConversationModel {
             } catch let error as HarnessError { failure = error.userMessage
             } catch { failure = error.localizedDescription }
             if Task.isCancelled { return }
-            // Whatever was streaming when the connection dropped is unknowable from here. History decides.
+            // Discard reads from the old stream, even when the caller owns the task and cannot be cancelled here.
+            historyGeneration += 1
+            cancelScheduledRefresh()
+            isLoadingOlder = false
             state = ConversationState()
             spokenReplies?.resetConnection()
-            onTreeChanged()
             connection = .reconnecting(failure)
+            onTreeChanged()
             attempt += 1
             try? await Task.sleep(for: timing.reconnectDelay(attempt))
         }
@@ -154,10 +158,25 @@ public final class ConversationModel {
 
     // MARK: History
 
+    private var canReadHistory: Bool {
+        // Wait for hello to request a fresh baseline, but keep supporting standalone reads while idle.
+        if case .reconnecting = connection { return false }
+        return !invalidated
+    }
+
+    private func isCurrentHistoryRead(_ generation: Int) -> Bool {
+        canReadHistory && generation == historyGeneration && !Task.isCancelled
+    }
+
+    private func cancelScheduledRefresh() {
+        refreshTask?.cancel(); refreshTask = nil; refreshQueued = false
+    }
+
     /// Ask for the newest page. Requests made while one is in flight collapse into a single follow-up read.
     public func requestRefresh() { requestRefresh(forSpeech: nil) }
 
     private func requestRefresh(forSpeech completionID: UUID?) {
+        guard canReadHistory else { return }
         if refreshTask != nil { refreshQueued = true; return }
         refreshTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -172,31 +191,37 @@ public final class ConversationModel {
     }
 
     public func refresh() async {
-        guard !invalidated else { return }
+        guard canReadHistory, !Task.isCancelled else { return }
+        let generation = historyGeneration
         let speech = spokenReplies
         let speechEpoch = speech?.epoch
         let speechCompletion = speech?.completionID
         do {
             let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
-            if Task.isCancelled || invalidated { return }
+            guard isCurrentHistoryRead(generation) else { return }
             state.applyNewest(page)
             if let speech, let speechEpoch, spokenReplies === speech {
                 speech.receive(page, epoch: speechEpoch, completionID: speechCompletion)
             }
             loadError = nil
-        } catch let error as HarnessError { loadError = error
         } catch is CancellationError {
-        } catch { loadError = .transport(error.localizedDescription) }
+        } catch {
+            guard isCurrentHistoryRead(generation) else { return }
+            loadError = (error as? HarnessError) ?? .transport(error.localizedDescription)
+        }
     }
 
     public func loadOlder() async {
-        guard !invalidated else { return }
-        guard let cursor = state.olderCursor, !isLoadingOlder else { return }
+        guard canReadHistory, !Task.isCancelled, let cursor = state.olderCursor, !isLoadingOlder else { return }
+        let generation = historyGeneration
         isLoadingOlder = true
-        defer { isLoadingOlder = false }
+        defer { if generation == historyGeneration { isLoadingOlder = false } }
         do {
-            state.applyOlder(try await api.transcript(channelId: channelId, threadKey: threadKey, before: cursor, limit: nil))
-        } catch let error as HarnessError { loadError = error
+            let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: cursor, limit: nil)
+            guard isCurrentHistoryRead(generation) else { return }
+            state.applyOlder(page)
+        } catch let error as HarnessError {
+            if isCurrentHistoryRead(generation) { loadError = error }
         } catch {}
     }
 
