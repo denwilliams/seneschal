@@ -12,7 +12,7 @@
 # Pinned, not a floating `24` tag: a stale cached tag can be older than the harness supports. We track the current
 # Node LTS (24); the hard minimum is Node >= 22.19 (built-in SQLite with the lock timeout option).
 # Keep this pin in sync with .node-version (CI) and Dockerfile.sandbox. See README.md for rollout guidance.
-ARG NODE_VERSION=24.23.0
+ARG NODE_VERSION=24.24.0
 
 FROM debian:bookworm-slim AS service-clis
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \

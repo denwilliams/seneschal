@@ -10,7 +10,7 @@ const pin = read(".node-version").trim();
 test("the CI pin is an exact patched Node 24 release and all Docker Node stages use it", () => {
   assert.match(pin, /^24\.\d+\.\d+$/, "use an exact Node 24 version, not a floating tag or range");
   const minor = Number(pin.split(".")[1]);
-  assert.ok(minor >= 23, `Node ${pin} is below the 24.23.0 baseline for issue #58`);
+  assert.ok(minor >= 24, `Node ${pin} is below the 24.24.0 security baseline for issue #70`);
   for (const file of ["Dockerfile.harness", "Dockerfile.sandbox"]) {
     assert.deepEqual([...read(file).matchAll(/^ARG\s+NODE_VERSION=(\S+)$/gm)].map((m) => m[1]), [pin], file);
     const bases = [...read(file).matchAll(/^FROM\s+(?:--platform=\S+\s+)?(?:docker\.io\/library\/)?node:(\S+)/gim)];
