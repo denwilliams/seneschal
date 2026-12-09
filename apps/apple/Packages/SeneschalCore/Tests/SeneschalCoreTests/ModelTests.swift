@@ -1,6 +1,23 @@
 import XCTest
 @testable import SeneschalCore
 
+/// A one-shot response gate that deliberately ignores cancellation, like a read already returning a result.
+private actor TranscriptReadGate {
+    private var open = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !open else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        open = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
 @MainActor
 final class ConversationModelTests: XCTestCase {
     private func model(_ api: StubAPI, draft: String = "") -> ConversationModel {
@@ -46,6 +63,79 @@ final class ConversationModelTests: XCTestCase {
         XCTAssertEqual(model.state.entries.filter { $0.role == .assistant }.map(\.text), ["The whole answer"])
         XCTAssertTrue(api.sendAttempts.isEmpty, "reconnecting must not resend or start anything")
         model.stop()
+    }
+
+    func testInFlightRefreshCannotRestoreTranscriptWhileReconnecting() async {
+        let api = StubAPI(), stale = TranscriptReadGate()
+        api.sendHello = false
+        api.entries = [entry(1, .assistant, "Synthetic pre-disconnect history")]
+        api.beforeTranscriptReturns = { read in if read == 2 { await stale.wait() } }
+        let model = model(api)
+        model.start()
+        defer { model.stop() }
+        await waitUntil("initial stream") { api.eventsOpened == 1 }
+        api.emit(ConsoleEvent(type: .hello))
+        await waitUntil("initial baseline") { model.state.loadedOnce }
+
+        // A caller-owned refresh has no link to the model's scheduled refresh task.
+        let refresh = Task { await model.refresh() }
+        await waitUntil("old page captured") { api.transcriptReads == 2 }
+        api.dropStream()
+        await waitUntil("reopened stream without hello") { api.eventsOpened == 2 }
+        if case .reconnecting = model.connection {} else { XCTFail("expected reconnecting before hello") }
+        XCTAssertTrue(model.state.entries.isEmpty)
+        XCTAssertFalse(model.state.loadedOnce)
+
+        await stale.release()
+        await refresh.value
+        XCTAssertTrue(model.state.entries.isEmpty, "the old page must not repopulate cleared history")
+        XCTAssertFalse(model.state.loadedOnce)
+
+        await model.refresh()
+        XCTAssertEqual(api.transcriptReads, 2, "a new read must wait for the replacement stream's hello")
+        XCTAssertTrue(model.state.entries.isEmpty)
+        XCTAssertFalse(model.state.loadedOnce)
+
+        api.entries = [entry(2, .assistant, "Synthetic replacement baseline")]
+        api.emit(ConsoleEvent(type: .hello))
+        await waitUntil("replacement baseline") { model.state.entries.map(\.entryId) == [2] }
+        XCTAssertTrue(model.state.loadedOnce)
+    }
+
+    func testReconnectBaselineDoesNotWaitForStaleScheduledReadOrReuseOldPagination() async {
+        let api = StubAPI(), older = TranscriptReadGate(), scheduled = TranscriptReadGate()
+        api.sendHello = false
+        api.pageSize = 1
+        api.entries = [entry(1, .assistant, "Synthetic older entry"), entry(2, .assistant, "Synthetic newest entry")]
+        api.beforeTranscriptReturns = { read in
+            if read == 2 { await older.wait() }
+            if read == 3 { await scheduled.wait() }
+        }
+        let model = model(api)
+        model.start()
+        defer { model.stop() }
+        await waitUntil("initial stream") { api.eventsOpened == 1 }
+        api.emit(ConsoleEvent(type: .hello))
+        await waitUntil("initial cursor") { model.state.olderCursor == 2 }
+
+        let pagination = Task { await model.loadOlder() }
+        await waitUntil("older page captured") { api.transcriptReads == 2 }
+        model.requestRefresh()
+        await waitUntil("scheduled page captured") { api.transcriptReads == 3 }
+        model.requestRefresh() // leave a follow-up queued on the connection that drops
+        api.dropStream()
+        await waitUntil("replacement stream") { api.eventsOpened == 2 }
+
+        api.entries = [entry(3, .assistant, "Synthetic replacement baseline")]
+        api.emit(ConsoleEvent(type: .hello))
+        await waitUntil("fresh baseline while old reads are held") { model.state.entries.map(\.entryId) == [3] }
+        XCTAssertFalse(model.isLoadingOlder)
+
+        await older.release()
+        await pagination.value
+        XCTAssertEqual(model.state.entries.map(\.entryId), [3], "an old cursor cannot add entries to the new baseline")
+        XCTAssertNil(model.state.olderCursor)
+        await scheduled.release()
     }
 
     func testServerClosingTheStreamIsFollowedByAReconnect() async {

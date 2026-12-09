@@ -19,6 +19,8 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
     var transcriptError: HarnessError?
     var transcriptTitle: ThreadTitle?
     var transcriptCanRename: Bool?
+    /// Set before the first read to suspend selected responses after capturing their page.
+    var beforeTranscriptReturns: (@Sendable (_ read: Int) async -> Void)?
     /// Called for each send attempt, before the stub admits it. Throw to fail the attempt.
     var onSend: (@Sendable (_ attempt: Int, _ key: String) throws -> Void)?
     /// When true the stub admits the message and then throws: the request reached the server, the answer was lost.
@@ -57,14 +59,17 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
     func tree() async throws -> TreeResponse { locked { _treeReads += 1; return _tree } }
 
     func transcript(channelId: String, threadKey: String, before: Int?, limit: Int?) async throws -> TranscriptResponse {
-        locked { _transcriptReads += 1 }
-        if let transcriptError { throw transcriptError }
-        return locked {
+        let (read, response): (Int, Result<TranscriptResponse, HarnessError>) = locked {
+            _transcriptReads += 1
+            if let transcriptError { return (_transcriptReads, .failure(transcriptError)) }
             let eligible = before.map { cursor in _entries.filter { $0.entryId < cursor } } ?? _entries
             let page = Array(eligible.suffix(pageSize))
             let more = eligible.count > page.count
-            return TranscriptResponse(channelId: channelId, threadKey: threadKey, running: _running, entries: page, nextBefore: more ? page.first?.entryId : nil, title: transcriptTitle, canRename: transcriptCanRename)
+            let result = TranscriptResponse(channelId: channelId, threadKey: threadKey, running: _running, entries: page, nextBefore: more ? page.first?.entryId : nil, title: transcriptTitle, canRename: transcriptCanRename)
+            return (_transcriptReads, .success(result))
         }
+        await beforeTranscriptReturns?(read)
+        return try response.get()
     }
 
     struct RenameCall: Equatable { var channelId: String; var threadKey: String; var title: String; var revision: Int }
