@@ -640,7 +640,7 @@ house — are in **[RECIPES.md](RECIPES.md)**, each with what it is like to use.
 ## Quick start
 
 **Node runtime policy:** install the patched **Node 24 LTS** release in [`.node-version`](.node-version)
-(currently **24.23.0**) or a newer security-patched 24.x release. Docker and CI use the exact pin.
+(currently **24.24.0**) or a newer security-patched 24.x release. Docker and CI use the exact pin.
 **Node >=22.19.0** is only the compatibility floor (built-in `node:sqlite`), not a security
 recommendation; the harness refuses to start on anything older. Verify the runtime in use with
 `node --version`. See [Node runtime security and rollout](docs/security/node-runtime.md) for how to
