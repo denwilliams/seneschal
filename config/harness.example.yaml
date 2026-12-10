@@ -771,7 +771,7 @@ channels:
     #   open-home:
     #     description: Open the home page in the QA browser and remember that it was checked
     #     phases:
-    #       - { name: open, kind: exec, command: playwright, args: [open, "http://localhost:8123"] }
+    #       - { name: open, kind: exec, command: playwright, args: [open, "--config=/app/.playwright/cli.config.json", "http://localhost:8123"] }
     #       - { name: remember, kind: state, op: set, path: /qa/last-open, value: "${phases.open.result}" }
     exec:
       commands:
@@ -781,18 +781,20 @@ channels:
             interact with the page, and capture screenshots or PDFs.
           command: /app/node_modules/.bin/playwright-cli
           # Keep browser state in QA's named session rather than using a
-          # process-global default session. The image config selects its
-          # bundled Chromium (including on arm64) for every CLI invocation.
+          # process-global default session. Only `open` starts a browser, with
+          # the image config selecting the bundled Chromium on both arches.
           args: [-s=harness-qa]
+          # Read the global defaults from the image, not the harness user's home.
           env:
             PWTEST_CLI_GLOBAL_CONFIG: /app
           timeoutSeconds: 60
           maxOutputBytes: 200000
           # Deliberately no `**`: browser automation gets only the commands
-          # QA needs. In particular, no eval/run-code, config/profile loading,
-          # file upload/drop, state-load, attach, or global session controls.
+          # QA needs. No eval/run-code, arbitrary config/profile loading, file
+          # upload/drop, state-load, attach, or global session controls. Pin
+          # open to the image config so a workspace config cannot override it.
           allowArgs:
-            - [open, "*"]
+            - [open, "--config=/app/.playwright/cli.config.json", "*"]
             - [goto, "*"]
             - [close]
             - [reload]

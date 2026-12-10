@@ -107,8 +107,10 @@ test("the QA Playwright example is a named, narrowly allowlisted exec command", 
   assert.ok(qa?.requires.binaries.includes("playwright-cli"));
   assert.equal(playwright?.command, "/app/node_modules/.bin/playwright-cli");
   assert.deepEqual(playwright?.args, ["-s=harness-qa"]);
-  assert.equal(playwright?.env.PWTEST_CLI_GLOBAL_CONFIG, "/app");
-  assert.ok(playwright?.allowArgs.some((pattern) => pattern.join(" ") === "open *"));
+  assert.equal(playwright?.env?.PWTEST_CLI_GLOBAL_CONFIG, "/app");
+  assert.deepEqual(playwright?.allowArgs.filter(([command]) => command === "open"), [
+    ["open", "--config=/app/.playwright/cli.config.json", "*"],
+  ]);
   assert.ok(playwright?.allowArgs.some((pattern) => pattern.join(" ") === "screenshot"));
   assert.ok(playwright?.allowArgs.every((pattern) => !pattern.includes("**")));
   for (const denied of ["eval", "run-code", "upload", "drop", "state-load", "attach", "close-all", "kill-all"]) {

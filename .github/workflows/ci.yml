@@ -61,6 +61,8 @@ jobs:
       - name: Install the browser
         run: npx playwright install --with-deps chromium
         working-directory: web/console2
+      - name: Verify installed Chrome and Headless Shell versions
+        run: node scripts/check-playwright-chromium.mjs console
       - name: Browser tests against the mock API
         run: npm run e2e
         working-directory: web/console2

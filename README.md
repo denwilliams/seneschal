@@ -4036,18 +4036,33 @@ This uses the per-channel `exec` model, not the shared tool bin: Playwright is a
 reviewed, image-owned dependency, rather than a script authored by one channel
 for another to run. Its policy deliberately enumerates ordinary browser actions
 (open/goto, page inspection, clicks, typing, screenshots and PDFs) and omits
-`**`, `eval`, `run-code`, config/profile loading, file upload/drop, storage
-state loading, browser attachment and global session controls. Keep that list
-narrow when extending it. The command also has a fixed `-s=harness-qa` session
-rather than using the CLI's process-global default, and a read-only image global
-config that selects bundled Chromium.
+`**`, `eval`, `run-code`, arbitrary config/profile loading, file upload/drop,
+storage state loading, browser attachment and global session controls. Keep
+that list narrow when extending it. The command uses the fixed `-s=harness-qa`
+session and sets `PWTEST_CLI_GLOBAL_CONFIG: /app` in its `env` so Playwright
+reads global defaults from the image, not the harness user's home. It allows
+`open` only with the literal `--config=/app/.playwright/cli.config.json` option
+so Playwright does not select a workspace config. Both settings are required:
+the read-only image file pins the browser but does not erase merged home defaults.
 
 `exec` runs in the harness container, not a channel's Docker `bash` sandbox.
 Browser navigation is therefore a real network-capable QA action; do not enable
-it for an untrusted channel or use it to browse with personal credentials. A
-normal image rebuild is needed after merging because Chromium is downloaded
-while `Dockerfile.harness` builds. The example declares `playwright-cli` in
-`requires`, so a misbuilt image fails loudly before serving QA.
+it for an untrusted channel or use it to browse with personal credentials.
+The example declares `playwright-cli` in `requires`, so a missing CLI fails
+loudly before serving QA.
+
+For the Chromium security update (#76), keep QA disabled until you rebuild the
+harness image, redeploy it and recreate/restart the installed harness container
+so existing browser sessions stop. A restart of the old image alone does not
+apply the fix. In the mounted QA config, keep or restore
+`PWTEST_CLI_GLOBAL_CONFIG: /app` under `exec.commands.playwright.env` and copy
+the updated `open` allowlist entry. Update any QA jobs that call `open` to
+include the same literal config option.
+Check the effective configured executable in the replacement container with
+`docker compose exec --user node harness node scripts/check-playwright-chromium.mjs harness`.
+It should report Chrome for Testing `160.0.8195.19` for this release; then try
+`open` and `snapshot` against a benign local QA fixture before re-enabling normal
+QA traffic. This does not change the separate Camoufox/Firefox install.
 
 ### On `bash`
 
