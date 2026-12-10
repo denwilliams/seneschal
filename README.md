@@ -4039,9 +4039,11 @@ for another to run. Its policy deliberately enumerates ordinary browser actions
 `**`, `eval`, `run-code`, arbitrary config/profile loading, file upload/drop,
 storage state loading, browser attachment and global session controls. Keep
 that list narrow when extending it. The command uses the fixed `-s=harness-qa`
-session and allows `open` only with the literal
-`--config=/app/.playwright/cli.config.json` option. This read-only image config
-pins the bundled browser without allowing a workspace config to replace it.
+session and sets `PWTEST_CLI_GLOBAL_CONFIG: /app` in its `env` so Playwright
+reads global defaults from the image, not the harness user's home. It allows
+`open` only with the literal `--config=/app/.playwright/cli.config.json` option
+so Playwright does not select a workspace config. Both settings are required:
+the read-only image file pins the browser but does not erase merged home defaults.
 
 `exec` runs in the harness container, not a channel's Docker `bash` sandbox.
 Browser navigation is therefore a real network-capable QA action; do not enable
@@ -4052,9 +4054,10 @@ loudly before serving QA.
 For the Chromium security update (#76), keep QA disabled until you rebuild the
 harness image, redeploy it and recreate/restart the installed harness container
 so existing browser sessions stop. A restart of the old image alone does not
-apply the fix. Copy the updated QA `open` allowlist entry to your mounted config
-and update any QA jobs that call `open` to include the same literal config
-option; `PWTEST_CLI_GLOBAL_CONFIG` alone does not prevent workspace overrides.
+apply the fix. In the mounted QA config, keep or restore
+`PWTEST_CLI_GLOBAL_CONFIG: /app` under `exec.commands.playwright.env` and copy
+the updated `open` allowlist entry. Update any QA jobs that call `open` to
+include the same literal config option.
 Check the effective configured executable in the replacement container with
 `docker compose exec --user node harness node scripts/check-playwright-chromium.mjs harness`.
 It should report Chrome for Testing `160.0.8195.19` for this release; then try

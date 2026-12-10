@@ -107,6 +107,7 @@ test("the QA Playwright example is a named, narrowly allowlisted exec command", 
   assert.ok(qa?.requires.binaries.includes("playwright-cli"));
   assert.equal(playwright?.command, "/app/node_modules/.bin/playwright-cli");
   assert.deepEqual(playwright?.args, ["-s=harness-qa"]);
+  assert.equal(playwright?.env?.PWTEST_CLI_GLOBAL_CONFIG, "/app");
   assert.deepEqual(playwright?.allowArgs.filter(([command]) => command === "open"), [
     ["open", "--config=/app/.playwright/cli.config.json", "*"],
   ]);
