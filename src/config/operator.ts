@@ -118,7 +118,7 @@ function nodeAtStringPath(doc: Document, path: string[]): unknown {
 
 const limitSchemas = {
   schedules: HarnessConfigSchema.shape.schedules.unwrap().pick({ maxPerChannel: true, minIntervalMinutes: true }),
-  dreams: HarnessConfigSchema.shape.dreams.unwrap().pick({ maxConversations: true, forgetAfterDays: true }),
+  dreams: HarnessConfigSchema.shape.dreams.unwrap().pick({ maxConversations: true, forgetAfterDays: true, keepTranscripts: true }),
 };
 const scheduleLimitDefaults = limitSchemas.schedules.parse({});
 const dreamLimitDefaults = limitSchemas.dreams.parse({});
@@ -223,7 +223,7 @@ function inspectConfigDraft(text: string) {
   const scheduleLimits = integerLimitFields(text, raw, doc, "schedules", scheduleLimitDefaults);
   const dreamLimits = integerLimitFields(text, raw, doc, "dreams", dreamLimitDefaults);
   const form = {
-    dreams: { maxConversations: dreamLimits.maxConversations.form, forgetAfterDays: dreamLimits.forgetAfterDays.form },
+    dreams: { maxConversations: dreamLimits.maxConversations.form, forgetAfterDays: dreamLimits.forgetAfterDays.form, keepTranscripts: dreamLimits.keepTranscripts.form },
     connectors: Object.entries(record(raw.connectors) ? raw.connectors : {}).map(([key, value]) => {
       const data = record(value) ? value : {};
       const node = nodeAtStringPath(doc, ["connectors", key]);
@@ -317,7 +317,8 @@ export function patchOperatorConfig(text: string, edits: OperatorEdit[]): string
         const name = `${limitGroup}.${limitKey}`;
         if (edit.remove && !limit.form.present && (limit.form.basic || limitGroup === "schedules")) continue;
         if (!edit.remove && !(typeof edit.value === "number" && limitSchemas[limitGroup].safeParse({ [limitKey]: edit.value }).success)) {
-          throw new OperatorConfigError(422, `${name} requires a numeric positive safe integer (1 to ${Number.MAX_SAFE_INTEGER}).`);
+          const nonnegative = name === "dreams.keepTranscripts";
+          throw new OperatorConfigError(422, `${name} requires a numeric ${nonnegative ? "non-negative" : "positive"} safe integer (${nonnegative ? 0 : 1} to ${Number.MAX_SAFE_INTEGER}).`);
         }
         if (limit.form.basic) {
           try {
