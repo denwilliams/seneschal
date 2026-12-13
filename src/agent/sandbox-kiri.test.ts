@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mockCli, until } from "./sandbox-cli.testing.ts";
 import { test, type TestContext } from "node:test";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -39,7 +40,7 @@ function tree(t: TestContext) {
     env: { TOKEN: "private-value", SLACK_BOT_TOKEN: "never-forward" } } };
 }
 
-test("Kiri full/override configuration is explicit and keeps Docker defaults", (t) => {
+test("Kiri full/override configuration is explicit and keeps Docker defaults", async (t) => {
   const f = tree(t);
   assert.equal(SandboxSchema.parse({}).mode, "host");
   assert.deepEqual(SandboxOverrideSchema.parse({ mode: "kiri" }), { mode: "kiri" });
@@ -59,58 +60,58 @@ test("Kiri full/override configuration is explicit and keeps Docker defaults", (
   assert.notEqual(containerNameFor("C1", "a-b", "kiri"), containerNameFor("C1-a", "b", "kiri"));
 });
 
-test("Kiri verifies the server component, not Docker's compatibility version, and explains missing prerequisites", () => {
-  assert.equal(kiriUnavailableReason((args) => {
+test("Kiri verifies the server component, not Docker's compatibility version, and explains missing prerequisites", async () => {
+  assert.equal(await kiriUnavailableReason((args) => {
     assert.deepEqual(args, ["version", "--format", "{{json .Server}}"]); return JSON.stringify(version);
   }), undefined);
   for (const raw of ["invalid", "{}", "null", JSON.stringify({ Components: [{ Name: "Engine", Version: "27.5.1" }] }),
     ...["0.2.0", "0.1.99", "0.2.1-dev", "garbage"].map((Version) => JSON.stringify({ Components: [{ Name: "Kiri", Version }] }))]) {
-    assert.match(kiriUnavailableReason(() => raw)!, /Kiri.*0.2.1/);
+    assert.match((await kiriUnavailableReason(() => raw))!, /Kiri.*0.2.1/);
   }
   for (const error of ["spawnSync kiri ENOENT", "Kiri isn't running", "no docker CLI found", "ETIMEDOUT"]) {
-    assert.match(kiriUnavailableReason(() => { throw new Error(error); })!, /harness PATH.*setup.*kiri daemon.*no Docker-context or host fallback/);
+    assert.match((await kiriUnavailableReason(() => { throw new Error(error); }))!, /harness PATH.*setup.*kiri daemon.*no Docker-context or host fallback/);
   }
 });
 
-test("Kiri accepts source-derived omitted ExecIDs without treating them as an empty list; Docker stays strict", () => {
+test("Kiri accepts source-derived omitted ExecIDs without treating them as an empty list; Docker stays strict", async () => {
   const call = () => JSON.stringify([info()]);
-  const inspected = kiriRuntime(call).inspect("name")!;
+  const inspected = (await kiriRuntime(call).inspect("name"))!;
   assert.equal(inspected.ExecIDs, undefined);
   assert.equal(kiriRuntime(call).conservativeRecovery, true);
-  assert.throws(() => dockerRuntime(call).inspect("name"), /Invalid Docker/);
+  await assert.rejects(async () => dockerRuntime(call).inspect("name"), /Invalid Docker/);
   for (const ExecIDs of [null, [], ["pending"]]) {
-    assert.deepEqual(kiriRuntime(() => JSON.stringify([{ ...info(), ExecIDs }])).inspect("name")!.ExecIDs, ExecIDs);
+    assert.deepEqual((await kiriRuntime(() => JSON.stringify([{ ...info(), ExecIDs }])).inspect("name"))!.ExecIDs, ExecIDs);
   }
   const malformed: unknown[] = [[], [info(), info()], {}, null, [null], [{ ...info(), Id: "" }], [{ ...info(), Id: "--option" }], [{ ...info(), Config: [] }],
     [{ ...info(), Config: { Labels: [] } }], [{ ...info(), Config: { Labels: { owner: 1 } } }], [{ ...info(), State: { Running: "true" } }],
     [{ ...info(), ExecIDs: "missing" }], [{ ...info(), ExecIDs: [1] }]];
-  for (const raw of malformed) assert.throws(() => kiriRuntime(() => JSON.stringify(raw)).inspect("n"), /Invalid Kiri/);
-  assert.throws(() => kiriRuntime(() => "bad JSON").inspect("n"));
-  assert.equal(kiriRuntime(() => { throw new Error("No such container: n"); }).inspect("n"), undefined);
-  assert.throws(() => kiriRuntime(() => { throw new Error("service unavailable"); }).inspect("n"), /service unavailable/);
+  for (const raw of malformed) await assert.rejects(async () => kiriRuntime(() => JSON.stringify(raw)).inspect("n"), /Invalid Kiri/);
+  await assert.rejects(async () => kiriRuntime(() => "bad JSON").inspect("n"));
+  assert.equal(await kiriRuntime(() => { throw new Error("No such container: n"); }).inspect("n"), undefined);
+  await assert.rejects(async () => kiriRuntime(() => { throw new Error("service unavailable"); }).inspect("n"), /service unavailable/);
 });
 
-test("Kiri fixed process table is parsed separately; malformed, background and pending activity fail closed", () => {
+test("Kiri fixed process table is parsed separately; malformed, background and pending activity fail closed", async () => {
   const runtime = kiriRuntime((args) => { assert.deepEqual(args, ["top", info().Id]); return top; });
-  assert.equal(runtime.quiescent(info()), true);
-  assert.equal(runtime.quiescent({ ...info(), ExecIDs: ["pending"] }), false);
+  assert.equal(await runtime.quiescent(info()), true);
+  assert.equal(await runtime.quiescent({ ...info(), ExecIDs: ["pending"] }), false);
   for (const table of ["", "PID\n900", top + "root  901  900  0  09:00  ?  00:00:00  server\n", top.split("\n")[0]!, top.replace("900", "bad")]) {
-    assert.equal(kiriRuntime(() => table).quiescent(info()), false);
+    assert.equal(await kiriRuntime(() => table).quiescent(info()), false);
   }
-  assert.throws(() => kiriRuntime(() => { throw new Error("top unavailable"); }).quiescent(info()), /unavailable/);
+  await assert.rejects(async () => kiriRuntime(() => { throw new Error("top unavailable"); }).quiescent(info()), /unavailable/);
 });
 
-test("Kiri image config comes from digest-verified save, restoring missing Labels/Volumes safeguards", () => {
+test("Kiri image config comes from digest-verified save, restoring missing Labels/Volumes safeguards", async () => {
   const raw = JSON.stringify({ config: { Labels: { "harness.dockerfile-sha": "expected" } } }), id = digest(raw);
   const call: DockerCall = (args) => { assert.deepEqual(args, ["image", "inspect", "image"]); return JSON.stringify([{ Id: id, Config: {} }]); };
-  assert.deepEqual(inspectKiriImage("image", call, (requested) => { assert.equal(requested, id); return raw; }), { id, labels: { "harness.dockerfile-sha": "expected" } });
+  assert.deepEqual(await inspectKiriImage("image", call, (requested) => { assert.equal(requested, id); return raw; }), { id, labels: { "harness.dockerfile-sha": "expected" } });
   for (const config of [{ Volumes: { "/repos": {} } }, { Volumes: [] }, { Labels: [] }]) {
     const raw = JSON.stringify({ config }), id = digest(raw);
-    assert.throws(() => inspectKiriImage("image", () => JSON.stringify([{ Id: id }]), () => raw), /VOLUME|Invalid Kiri image config/);
+    await assert.rejects(async () => inspectKiriImage("image", () => JSON.stringify([{ Id: id }]), () => raw), /VOLUME|Invalid Kiri image config/);
   }
   const id2 = `sha256:${"b".repeat(64)}`;
-  assert.throws(() => inspectKiriImage("image", () => JSON.stringify([{ Id: id2 }]), () => raw), /digest mismatch/);
-  assert.throws(() => inspectKiriImage("image", () => JSON.stringify([{ Id: "bad" }]), () => raw), /identity/);
+  await assert.rejects(async () => inspectKiriImage("image", () => JSON.stringify([{ Id: id2 }]), () => raw), /digest mismatch/);
+  await assert.rejects(async () => inspectKiriImage("image", () => JSON.stringify([{ Id: "bad" }]), () => raw), /identity/);
 });
 
 function lifecycleFixture(t: TestContext) {
@@ -135,32 +136,32 @@ function lifecycleFixture(t: TestContext) {
 }
 
 test("Kiri lifecycle reuses, starts, cancels, removes and namespaces owned state", async (t) => {
-  const f = lifecycleFixture(t); await f.ensure(); f.manager.finish(f.name);
+  const f = lifecycleFixture(t); await f.ensure(); await f.manager.finish(f.name);
   assert.equal(f.labels()[BACKEND_LABEL], "kiri"); assert.equal(f.manager.root, join(f.data, "sandboxes/kiri"));
-  await f.ensure(); f.manager.finish(f.name); assert.ok(!f.calls.some((a) => a[0] === "rm"));
-  f.manager.cancel(f.name); assert.equal(f.running(), false); await f.ensure(); assert.equal(f.running(), true);
-  f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
+  await f.ensure(); await f.manager.finish(f.name); assert.ok(!f.calls.some((a) => a[0] === "rm"));
+  await f.manager.cancel(f.name); assert.equal(f.running(), false); await f.ensure(); assert.equal(f.running(), true);
+  await f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
   assert.ok(f.calls.some((a) => a.join(" ") === `stop --time 0 ${info().Id}`));
 });
 
 test("Kiri unknown process output and foreign ownership never permit cleanup/adoption", async (t) => {
-  const f = lifecycleFixture(t); await f.ensure(); f.table("unexpected"); f.manager.finish(f.name); f.advance(); await f.manager.sweep();
+  const f = lifecycleFixture(t); await f.ensure(); f.table("unexpected"); await f.manager.finish(f.name); f.advance(); await f.manager.sweep();
   assert.equal(f.present(), true); await assert.rejects(f.ensure("v2"), /active processes/);
   f.labels()[OWNER_LABEL] = "foreign";
-  await assert.rejects(f.ensure(), /another installation/); assert.throws(() => f.manager.cancel(f.name), /unowned/);
+  await assert.rejects(f.ensure(), /another installation/); await assert.rejects(async () => f.manager.cancel(f.name), /unowned/);
 });
 
 for (const interrupted of [true, false]) test(`Kiri protects ${interrupted ? "crash-interrupted" : "lost-client"} pending execs across successful later commands`, async (t) => {
-  const f = lifecycleFixture(t); await f.ensure(); if (!interrupted) f.manager.finish(f.name, true);
+  const f = lifecycleFixture(t); await f.ensure(); if (!interrupted) await f.manager.finish(f.name, true);
   const restart = new SandboxLifecycle(f.data, () => assert.fail(), Date.now, kiriRuntime(f.call));
   f.advance(); await restart.sweep(); assert.equal(f.present(), true);
   await assert.rejects(f.ensure("v2"), /active processes/);
-  await f.ensure(); f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
-  f.manager.cancel(f.name); await f.ensure("v2"); f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
+  await f.ensure(); await f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
+  await f.manager.cancel(f.name); await f.ensure("v2"); await f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
 });
 
 test("Kiri background completion starts a fresh idle clock", async (t) => {
-  const f = lifecycleFixture(t); await f.ensure(); f.table(top + "root 901 900 0 09:00 ? 00:00:00 service\n"); f.manager.finish(f.name);
+  const f = lifecycleFixture(t); await f.ensure(); f.table(top + "root 901 900 0 09:00 ? 00:00:00 service\n"); await f.manager.finish(f.name);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
   f.table(top); await f.manager.sweep(); assert.equal(f.present(), true);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
@@ -171,7 +172,7 @@ function adapterFixture(t: TestContext, reuse = true) {
   let rawConfig = JSON.stringify({ config: { Labels: { fixture: f.data } } });
   const calls: string[][] = [];
   t.mock.method(SandboxLifecycle.prototype, "start", () => {});
-  t.mock.method(childProcess, "execFileSync", (exe: string, args: string[], options: { env?: Record<string, string> }) => {
+  mockCli(t, (exe: string, args: string[], options: { env?: Record<string, string> }) => {
     if (exe === "tar") { assert.equal(args[2], `blobs/sha256/${digest(rawConfig).slice(7)}`); return rawConfig; }
     assert.equal(exe, "kiri", "never Docker/context or host bash"); calls.push(args);
     switch (args[0]) {
@@ -201,7 +202,7 @@ function adapterFixture(t: TestContext, reuse = true) {
     return c;
   });
   syncBuiltinESMExports(); startSandboxCleanup(f.data);
-  t.after(() => { stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.after(async () => { await stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports(); });
   const operations = createContainerBashOperations({ ...f.opts, config: { ...f.opts.config, reuse } });
   return { ...f, calls, children, operations, autoComplete: () => { autoComplete = true; }, present: () => present, running: () => running };
 }
@@ -210,7 +211,7 @@ for (const reuse of [true, false]) test(`Kiri real adapter dispatch and descenda
   const f = adapterFixture(t, reuse), signal = new AbortController();
   let output = "";
   const result = f.operations.exec("sleep 600 & wait", f.workspace, { signal: signal.signal, onData: (d) => { output += d.toString(); } });
-  await new Promise((r) => setImmediate(r));
+  await until(() => f.children.length > 0);
   assert.equal(f.children.length, 1, output); signal.abort();
   assert.deepEqual(await result, { exitCode: 137 }); assert.equal(f.running(), false); assert.equal(f.present(), reuse);
   assert.equal(f.calls.some((c) => c[0] === "rm"), !reuse);
@@ -219,13 +220,13 @@ for (const reuse of [true, false]) test(`Kiri real adapter dispatch and descenda
 test("Kiri successful commands reuse prepared container; builds use workspace and OCI labels", async (t) => {
   const f = adapterFixture(t);
   const file = join(f.data, "channels/C1/Dockerfile"); writeFileSync(file, "FROM debian:bookworm-slim\n");
-  assert.equal(ensureChannelImage(file, f.workspace, "test-image", "kiri"), true);
-  assert.equal(ensureChannelImage(file, f.workspace, "test-image", "kiri"), false);
+  assert.equal(await ensureChannelImage(file, f.workspace, "test-image", "kiri"), true);
+  assert.equal(await ensureChannelImage(file, f.workspace, "test-image", "kiri"), false);
   assert.equal(f.calls.find((c) => c[0] === "build")!.at(-1), f.workspace);
   for (let i = 0; i < 2; i++) {
     let output = "";
     const result = f.operations.exec("true", f.workspace, { onData: (d) => { output += d.toString(); } });
-    await new Promise((r) => setImmediate(r));
+    await until(() => f.children.length > i);
     assert.ok(f.children[i], output); f.children[i]!.emit("close", 0);
     assert.deepEqual(await result, { exitCode: 0 });
   }
@@ -237,14 +238,14 @@ test("Kiri successful commands reuse prepared container; builds use workspace an
 
 test("Kiri unavailable runtime fails before dispatch with actionable error and no fallback", async (t) => {
   const f = tree(t); let output = "";
-  t.mock.method(childProcess, "execFileSync", (exe: string) => { assert.equal(exe, "kiri"); throw new Error("ENOENT"); });
+  mockCli(t, (exe: string) => { assert.equal(exe, "kiri"); throw new Error("ENOENT"); });
   t.mock.method(childProcess, "spawn", () => assert.fail("must not dispatch"));
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const result = await createContainerBashOperations(f.opts).exec("true", f.workspace, { onData: (d) => { output += d.toString(); } });
   assert.equal(result.exitCode, 127); assert.match(output, /harness PATH.*kiri daemon/); assert.match(output, /no host fallback/);
 });
 
-test("Kiri channel Dockerfiles and workspace isolation use the shared main/subagent container path", () => {
+test("Kiri channel Dockerfiles and workspace isolation use the shared main/subagent container path", async () => {
   const f = workspaceFixture({ channels: { C1: { sandbox: { mode: "kiri" } } } });
   try {
     const c = f.resolve("C1"); writeFileSync(join(c.paths.root, "Dockerfile"), "FROM debian:bookworm-slim\n");
@@ -292,13 +293,14 @@ test("Kiri failed stop confirmation never permits removal", async (t) => {
   const f = lifecycleFixture(t); await f.ensure();
   const runtime = kiriRuntime((args) => args[0] === "stop" ? "" : f.call(args));
   const manager = new SandboxLifecycle(f.data, () => assert.fail(), Date.now, runtime);
-  assert.throws(() => manager.discard(f.name), /still running/);
+  await assert.rejects(async () => manager.discard(f.name), /still running/);
   assert.equal(f.present(), true); assert.ok(!f.calls.some((args) => args[0] === "rm"));
 });
 
 for (const failure of ["nonzero", "spawn-error"] as const) test(`Kiri ${failure} exec persists conservative uncertainty`, async (t) => {
   const f = adapterFixture(t);
   const result = f.operations.exec("false", f.workspace, { onData: () => {} });
+  await until(() => f.children.length > 0);
   assert.equal(f.children.length, 1);
   if (failure === "spawn-error") f.children[0]!.emit("error", new Error("CLI unavailable"));
   else f.children[0]!.emit("close", 1);

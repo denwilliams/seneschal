@@ -29,7 +29,7 @@ import type { ResolvedChannel } from "../workspace/resolve.ts";
  */
 
 const image = process.env.HARNESS_SANDBOX_TEST_IMAGE ?? "seneschal-sandbox:latest";
-const live = dockerAvailable() && sandboxImageExists(image);
+const live = await dockerAvailable() && await sandboxImageExists(image);
 
 function make(config: unknown) {
   const f = workspaceFixture(config);
@@ -61,7 +61,7 @@ function make(config: unknown) {
   };
 
   const cleanup = () => {
-    stopAllSandboxes();
+    void stopAllSandboxes();
     for (const name of containers) {
       try {
         execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" });

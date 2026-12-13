@@ -45,11 +45,11 @@ test("reuses owned matching containers across manager restart, retaining workspa
   try {
     const workspace = join(f.data, "channels/C1/workspace");
     mkdirSync(workspace, { recursive: true }); writeFileSync(join(workspace, "durable"), "keep");
-    await f.ensure(); f.manager.finish(f.name);
+    await f.ensure(); await f.manager.finish(f.name);
     const restart = new SandboxLifecycle(f.data, f.docker, () => 20_000);
     assert.equal(restart.owner, f.manager.owner);
     await restart.withLease(f.name, async () => restart.ensure(f.name, "v1", 10, () => assert.fail("must reuse")));
-    restart.finish(f.name);
+    await restart.finish(f.name);
     f.advance(40_000); await f.manager.sweep();
     assert.equal(f.present(), false);
     assert.equal(readFileSync(join(workspace, "durable"), "utf8"), "keep");
@@ -59,7 +59,7 @@ test("reuses owned matching containers across manager restart, retaining workspa
 test("24h configurable retention and shutdown do not remove a container", async () => {
   const f = fixture();
   try {
-    await f.ensure("v1", 86_400); f.manager.finish(f.name); f.manager.start(); f.manager.stop();
+    await f.ensure("v1", 86_400); await f.manager.finish(f.name); f.manager.start(); f.manager.stop(); await f.manager.sweep();
     assert.equal(f.present(), true);
     f.advance(86_399_000); await f.manager.sweep(); assert.equal(f.present(), true);
     f.advance(1_000); await f.manager.sweep(); assert.equal(f.present(), false);
@@ -73,7 +73,7 @@ test("creation/exec lease excludes concurrent exec and GC, including a second ma
     const gate = new Promise<void>((r) => { release = r; });
     let secondEntered = false;
     const first = f.manager.withLease(f.name, async () => {
-      f.manager.ensure(f.name, "v1", 1, f.create); f.manager.finish(f.name); await gate;
+      await f.manager.ensure(f.name, "v1", 1, f.create); await f.manager.finish(f.name); await gate;
     });
     const other = new SandboxLifecycle(f.data, f.docker);
     const second = other.withLease(f.name, async () => { secondEntered = true; });
@@ -86,7 +86,7 @@ test("creation/exec lease excludes concurrent exec and GC, including a second ma
 test("background processes and ExecIDs protect activity after lost harness/CLI", async () => {
   const f = fixture();
   try {
-    await f.ensure(); f.busy(true); f.manager.finish(f.name); f.advance(100_000);
+    await f.ensure(); f.busy(true); await f.manager.finish(f.name); f.advance(100_000);
     const restart = new SandboxLifecycle(f.data, f.docker, () => 200_000);
     await restart.sweep(); assert.equal(f.present(), true);
     f.busy(false); f.execs(["still-starting"]); await restart.sweep(); assert.equal(f.present(), true);
@@ -112,7 +112,7 @@ test("ownership collision and daemon errors never cause adoption/deletion", asyn
     await assert.rejects(f.ensure(), /another installation/);
     f.advance(100_000); await f.manager.sweep(); assert.equal(f.present(), true);
     const broken = new SandboxLifecycle(f.data, () => { throw new Error("daemon offline"); });
-    assert.throws(() => broken.ensure("harness-C2-t", "v1", 10, () => assert.fail()), /daemon offline/);
+    await assert.rejects(async () => broken.ensure("harness-C2-t", "v1", 10, () => assert.fail()), /daemon offline/);
     assert.equal(f.calls.filter((c) => c[0] === "rm").length, 0);
   } finally { f.close(); }
 });
@@ -121,8 +121,8 @@ test("cancellation stops all in-container processes, then starts the same contai
   const f = fixture();
   try {
     await f.ensure(); f.busy(true); f.execs(["exec"]);
-    f.manager.cancel(f.name); assert.equal(f.running(), false); assert.equal(f.present(), true);
-    f.manager.finish(f.name);
+    await f.manager.cancel(f.name); assert.equal(f.running(), false); assert.equal(f.present(), true);
+    await f.manager.finish(f.name);
     await f.ensure(); assert.equal(f.running(), true);
     assert.equal(f.calls.filter((c) => c[0] === "rm").length, 0);
   } finally { f.close(); }
@@ -141,7 +141,7 @@ test("a dead host PID lease is recovered, while aborted wait never enters", asyn
 test("one-shot discard removes descendants and metadata, without changing ownership scope", async () => {
   const f = fixture();
   try {
-    await f.ensure(); f.busy(true); f.manager.discard(f.name);
+    await f.ensure(); f.busy(true); await f.manager.discard(f.name);
     assert.equal(f.present(), false); assert.equal(existsSync(join(f.manager.root, `${f.name}.json`)), false);
   } finally { f.close(); }
 });
@@ -158,11 +158,11 @@ test("PID reuse and a crashed stale-lease reaper are recovered", async () => {
 });
 
 
-test("malformed Docker inspection cannot be treated as a missing container", () => {
+test("malformed Docker inspection cannot be treated as a missing container", async () => {
   const f = fixture();
   try {
     const broken = new SandboxLifecycle(f.data, () => "[]");
-    assert.throws(() => broken.ensure(f.name, "v1", 10, () => assert.fail()), /Invalid Docker/);
+    await assert.rejects(async () => broken.ensure(f.name, "v1", 10, () => assert.fail()), /Invalid Docker/);
   } finally { f.close(); }
 });
 
@@ -201,7 +201,7 @@ test("relocated workspace mount cannot reuse a stale active container", async ()
   try {
     const oldMount = sandboxFingerprint({ workspace: "/old/data/channels/C1/workspace", mount: "src=/old/data/channels/C1/workspace,dst=/workspace" });
     const newMount = sandboxFingerprint({ workspace: "/new/data/channels/C1/workspace", mount: "src=/new/data/channels/C1/workspace,dst=/workspace" });
-    await f.ensure(oldMount); f.manager.finish(f.name);
+    await f.ensure(oldMount); await f.manager.finish(f.name);
     const restarted = new SandboxLifecycle(f.data, f.docker);
     f.busy(true);
     await assert.rejects(restarted.withLease(f.name, async () => restarted.ensure(f.name, newMount, 10, f.create)), /active processes/);

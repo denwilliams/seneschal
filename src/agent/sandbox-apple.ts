@@ -21,9 +21,9 @@ export function appleHostProblem(platform = process.platform, arch = process.arc
   return undefined;
 }
 
-export function appleAvailable(call: DockerCall = appleCall): boolean {
+export async function appleAvailable(call: DockerCall = appleCall): Promise<boolean> {
   try {
-    const status = JSON.parse(call(["system", "status", "--format", "json"])) as {
+    const status = JSON.parse(await call(["system", "status", "--format", "json"])) as {
       status: string; client?: { version: string }; server?: { version: string };
     };
     // These JSON schemas and capabilities were checked against 1.6.1. Unknown
@@ -44,10 +44,10 @@ interface AppleImage {
 }
 
 /** Parse the supported native image only, never recursively accept unrelated labels. */
-export function inspectAppleImage(image: string, call: DockerCall = appleCall): {
+export async function inspectAppleImage(image: string, call: DockerCall = appleCall): Promise<{
   reference: string; labels: Record<string, string>;
-} {
-  const info = (JSON.parse(call(["image", "inspect", image])) as AppleImage[])[0];
+}> {
+  const info = (JSON.parse(await call(["image", "inspect", image])) as AppleImage[])[0];
   const digest = info?.configuration?.descriptor?.digest;
   const name = info?.configuration?.name;
   const variant = info?.variants?.find((v) => v.platform?.os === "linux" && v.platform.architecture === "arm64");
@@ -68,15 +68,15 @@ export function inspectAppleImage(image: string, call: DockerCall = appleCall): 
  * digest-qualified alias before run, then inspect it to catch a retag/build
  * racing between source inspection and tag. Never pull a local build remotely.
  */
-export function pinAppleImage(image: string, call: DockerCall = appleCall): string {
-  const expected = inspectAppleImage(image, call).reference;
+export async function pinAppleImage(image: string, call: DockerCall = appleCall): Promise<string> {
+  const expected = (await inspectAppleImage(image, call)).reference;
   try {
-    const pinned = inspectAppleImage(expected, call).reference;
+    const pinned = (await inspectAppleImage(expected, call)).reference;
     if (pinned !== expected) throw new Error("Apple image digest alias does not match its content");
   } catch (err) {
     if (!/image not found:/i.test(String(err))) throw err;
-    call(["image", "tag", image, expected]);
-    if (inspectAppleImage(expected, call).reference !== expected) {
+    await call(["image", "tag", image, expected]);
+    if ((await inspectAppleImage(expected, call)).reference !== expected) {
       throw new Error("Apple image changed while creating its digest alias; retry after image builds finish");
     }
   }

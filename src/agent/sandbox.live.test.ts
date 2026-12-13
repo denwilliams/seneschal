@@ -10,7 +10,7 @@ import { buildRunArgs, dockerAvailable, sandboxImageExists, createDockerBashOper
 import { SandboxLifecycle } from "./sandbox-lifecycle.ts";
 
 const image = process.env.HARNESS_SANDBOX_TEST_IMAGE ?? "seneschal-sandbox:latest";
-const liveDocker = dockerAvailable() && sandboxImageExists(image);
+const liveDocker = await dockerAvailable() && await sandboxImageExists(image);
 
 test("a real sandbox has a writable host workspace and no extra mounts", { skip: !liveDocker }, () => {
   const root = mkdtempSync(join(tmpdir(), "harness-sandbox-"));
@@ -78,8 +78,8 @@ test("real Docker thread lifecycle: repos/restart/timeout/cancel/config/GC/one-s
 
     // Normal harness shutdown does not remove a persistent container; another
     // process (with a newly loaded manager) adopts exactly the same container.
-    stopAllSandboxes();
-    const script = `import {createDockerBashOperations,stopAllSandboxes} from ${JSON.stringify(new URL("./sandbox.ts", import.meta.url).href)}; const opts=${JSON.stringify(opts)}; const r=await createDockerBashOperations(opts).exec("cat /repos/clone/state", opts.workspace, {onData:d=>process.stdout.write(d)}); stopAllSandboxes(); if(r.exitCode!==0) process.exit(1);`;
+    await stopAllSandboxes();
+    const script = `import {createDockerBashOperations,stopAllSandboxes} from ${JSON.stringify(new URL("./sandbox.ts", import.meta.url).href)}; const opts=${JSON.stringify(opts)}; const r=await createDockerBashOperations(opts).exec("cat /repos/clone/state", opts.workspace, {onData:d=>process.stdout.write(d)}); await stopAllSandboxes(); if(r.exitCode!==0) process.exit(1);`;
     const resumed = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { encoding: "utf8" });
     assert.match(resumed, /clone-state/); assert.equal(inspect().Id, firstId);
     startSandboxCleanup(dataDir);
@@ -102,7 +102,7 @@ test("real Docker thread lifecycle: repos/restart/timeout/cancel/config/GC/one-s
     await future.sweep(); assert.equal(inspect().Id, firstId, "background service prevents cleanup");
     result = await run("true", { ...opts.config, memory: "256m" });
     assert.equal(result.exitCode, 127); assert.match(result.output, /active processes/);
-    future.cancel(name);
+    await future.cancel(name);
     result = await run("test ! -e /repos/clone", { ...opts.config, memory: "256m" });
     assert.equal(result.exitCode, 0, result.output); assert.notEqual(inspect().Id, firstId);
 
@@ -128,7 +128,7 @@ test("real Docker thread lifecycle: repos/restart/timeout/cancel/config/GC/one-s
     assert.throws(() => inspect(), /No such object/i);
     assert.equal(readFileSync(join(workspace, "output"), "utf8").trim(), "durable");
   } finally {
-    stopAllSandboxes();
+    await stopAllSandboxes();
     for (const container of [name, sibling, readonly]) {
       try { execFileSync("docker", ["rm", "-f", container], { stdio: "ignore" }); } catch { /* gone */ }
     }

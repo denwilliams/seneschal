@@ -57,7 +57,7 @@ export class SandboxLifecycle {
   readonly root: string;
   readonly owner: string;
   private timer?: NodeJS.Timeout;
-  private sweepRunning = false;
+  private sweeping?: Promise<void>;
 
   private readonly runtime: LifecycleRuntime;
   private readonly now: () => number;
@@ -123,6 +123,9 @@ export class SandboxLifecycle {
         const raw = readFileSync(path, "utf8");
         const lease = JSON.parse(raw) as { pid: number; identity: string };
         if (!Number.isInteger(lease.pid) || lease.pid <= 0 || !lease.identity) return undefined;
+        // Our own lease (another command or the sweep in this process) is the
+        // common case while waiting; do not spawn ps for it every 50 ms.
+        if (lease.pid === process.pid && lease.identity === currentIdentity) return undefined;
         try {
           process.kill(lease.pid, 0);
           const identity = processIdentity(lease.pid);
@@ -150,7 +153,7 @@ export class SandboxLifecycle {
     }
   }
 
-  inspect(name: string): ContainerInfo | undefined {
+  inspect(name: string): Promise<ContainerInfo | undefined> {
     return this.runtime.inspect(name);
   }
 
@@ -165,21 +168,22 @@ export class SandboxLifecycle {
    * orphaned children/background services after the CLI or harness has exited.
    * Only our one idle PID 1 is safe; unknown processes fail closed.
    */
-  quiescent(name: string, info = this.inspect(name)): boolean {
+  async quiescent(name: string, known?: ContainerInfo): Promise<boolean> {
+    const info = known ?? await this.inspect(name);
     if (!info) return true;
     return this.runtime.quiescent(info);
   }
 
   /** Must run under withLease. A collision is never adopted or removed. */
-  ensure(name: string, fingerprint: string, idleSeconds: number, create: (labels: Record<string, string>) => void): void {
+  async ensure(name: string, fingerprint: string, idleSeconds: number, create: (labels: Record<string, string>) => void | Promise<void>): Promise<void> {
     const prior = this.read(name);
-    let info = this.inspect(name);
+    let info = await this.inspect(name);
     if (info && !this.owned(info)) throw new Error(`Sandbox name ${name} belongs to another installation or legacy container; remove/rename it manually`);
     const unfinished = info && (prior?.readyContainerId !== (info.identity ?? info.Id) || prior.fingerprint !== fingerprint);
     if (info && (info.Config.Labels?.[CONFIG_LABEL] !== fingerprint || unfinished)) {
-      if ((this.runtime.conservativeRecovery && (prior?.inFlight || prior?.uncertain) && info.State.Running) || !this.quiescent(name, info)) throw new Error(`Sandbox ${name} has active processes and changed image/config or incomplete initialization; stop them before replacement`);
-      if (info.State.Running) this.runtime.stop(info);
-      this.runtime.remove(info);
+      if ((this.runtime.conservativeRecovery && (prior?.inFlight || prior?.uncertain) && info.State.Running) || !await this.quiescent(name, info)) throw new Error(`Sandbox ${name} has active processes and changed image/config or incomplete initialization; stop them before replacement`);
+      if (info.State.Running) await this.runtime.stop(info);
+      await this.runtime.remove(info);
       info = undefined;
     }
     // Absence of readyContainerId is a durable preparation phase. A crash
@@ -192,8 +196,8 @@ export class SandboxLifecycle {
     this.write(record);
     if (!info) {
       try {
-        create(this.labels(fingerprint));
-        const created = this.inspect(name);
+        await create(this.labels(fingerprint));
+        const created = await this.inspect(name);
         if (!created || !this.owned(created) || created.Config.Labels?.[CONFIG_LABEL] !== fingerprint) {
           throw new Error("Sandbox initialization did not produce a matching owned container");
         }
@@ -204,53 +208,58 @@ export class SandboxLifecycle {
       catch (error) {
         // Setup failed before any agent command. Remove only our quiescent
         // partial creation, so a later call never adopts an unprepared /repos.
-        const partial = this.inspect(name);
-        if (partial && this.owned(partial) && this.quiescent(name, partial)) this.discard(name);
+        const partial = await this.inspect(name);
+        if (partial && this.owned(partial) && await this.quiescent(name, partial)) await this.discard(name);
         throw error;
       }
     }
-    else if (!info.State.Running) this.runtime.start(info);
+    else if (!info.State.Running) await this.runtime.start(info);
   }
 
   /** Completion only marks idle when the runtime proves no children remain.
    * Apple/Kiri cannot enumerate pending execs: retain crash/lost-client uncertainty
    * across later commands until a whole-container stop is confirmed.
    */
-  finish(name: string, executionUncertain = false): void {
+  async finish(name: string, executionUncertain = false): Promise<void> {
     const record = this.read(name);
     if (!record) return;
-    const info = this.inspect(name);
+    const info = await this.inspect(name);
     const uncertain = !!(this.runtime.conservativeRecovery && info?.State.Running && (record.uncertain || executionUncertain));
-    this.write({ ...record, uncertain, inFlight: false, lastUsed: this.now(), active: uncertain || !this.quiescent(name, info) });
+    this.write({ ...record, uncertain, inFlight: false, lastUsed: this.now(), active: uncertain || !await this.quiescent(name, info) });
   }
 
   /** Cancel the whole thread's process tree, not just the docker CLI. The
    * container (including its writable layer) remains available for restart.
    */
-  cancel(name: string): void {
-    const info = this.inspect(name);
+  async cancel(name: string): Promise<void> {
+    const info = await this.inspect(name);
     if (!info) return;
     if (!this.owned(info)) throw new Error("Refusing to stop an unowned sandbox");
-    this.runtime.stop(info);
-    if (this.inspect(name)?.State.Running) throw new Error("Sandbox is still running after cancellation");
+    await this.runtime.stop(info);
+    if ((await this.inspect(name))?.State.Running) throw new Error("Sandbox is still running after cancellation");
   }
 
   /** One-shot completion deliberately tears down all its descendants. */
-  discard(name: string): void {
-    this.cancel(name);
-    const info = this.inspect(name);
+  async discard(name: string): Promise<void> {
+    await this.cancel(name);
+    const info = await this.inspect(name);
     if (info) {
       if (!this.owned(info)) throw new Error("Refusing to remove an unowned sandbox");
-      this.runtime.remove(info);
+      await this.runtime.remove(info);
     }
     const path = this.path(name, "json");
     if (existsSync(path)) unlinkSync(path);
   }
 
-  async sweep(): Promise<void> {
-    if (this.sweepRunning) return;
-    this.sweepRunning = true;
-    try {
+  /** A second caller joins the sweep already in flight, so awaiting it always
+   * means no sweep of this manager is still touching containers.
+   */
+  sweep(): Promise<void> {
+    return this.sweeping ??= this.sweepOnce().finally(() => { this.sweeping = undefined; });
+  }
+
+  private async sweepOnce(): Promise<void> {
+    {
       for (const file of readdirSync(this.root)) {
         if (!/^harness-[a-zA-Z0-9_.-]+\.json$/.test(file)) continue;
         const name = file.slice(0, -5);
@@ -259,10 +268,10 @@ export class SandboxLifecycle {
         try {
           const record = this.read(name);
           if (!record) continue;
-          const info = this.inspect(name);
+          const info = await this.inspect(name);
           if (info && (!this.owned(info) || info.Config.Labels?.[CONFIG_LABEL] !== record.fingerprint)) continue;
           if (this.runtime.conservativeRecovery && (record.inFlight || record.uncertain) && info?.State.Running) continue;
-          if (!this.quiescent(name, info)) continue;
+          if (!await this.quiescent(name, info)) continue;
           if (record.active) {
             // A restart recovered an interrupted command. Start its idle clock
             // now, not before the command finished while we were offline.
@@ -271,15 +280,15 @@ export class SandboxLifecycle {
           }
           if (this.now() - record.lastUsed < record.idleSeconds * 1000) continue;
           if (info) {
-            if (info.State.Running) this.runtime.stop(info);
-            this.runtime.remove(info); // no force: a failed stop cannot delete a running container
+            if (info.State.Running) await this.runtime.stop(info);
+            await this.runtime.remove(info); // no force: a failed stop cannot delete a running container
           }
           unlinkSync(this.path(name, "json"));
           logger.info(`removed idle sandbox ${name}`);
         } catch (err) { logger.warn(`sandbox cleanup deferred for ${name}`, err); }
         finally { release(); }
       }
-    } finally { this.sweepRunning = false; }
+    }
   }
 
   start(): void {

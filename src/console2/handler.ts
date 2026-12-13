@@ -232,7 +232,19 @@ export interface Console2Context {
  * Handle one console2 request. The caller has already checked the Host header and the method (GET or HEAD). A failure in
  * building a response is a 500 that says so (and is logged), not the web server's catch-all "Not found".
  */
+/** A console answer that takes this long is worth a log line saying which endpoint and where the time went. */
+export const SLOW_REQUEST_MS = 1_000;
+
+/** Names the endpoint and timings only: never the channel, thread, query or anything from the response. */
+export function slowRequestWarning(page: string, method: string, totalMs: number, authorizeMs: number): string | undefined {
+  // The event stream is open for a minute by design, and a static file is not the harness's work.
+  if (page === "events" || page === "app" || !(totalMs >= SLOW_REQUEST_MS)) return undefined;
+  return `console2 ${page}: slow ${method} took ${Math.round(totalMs)} ms (${Math.round(authorizeMs)} ms checking access, ${Math.round(totalMs - authorizeMs)} ms building the answer)`;
+}
+
 export async function handleConsole2(route: Console2Route, req: IncomingMessage, res: ServerResponse, ctx: Console2Context, query: URLSearchParams): Promise<void> {
+  const began = performance.now();
+  let authorized = began;
   try {
     if (route.page === "admin" || route.page === "secrets") {
       if (!isConsoleOperator(ctx.source, ctx.identity)) return sendJson(res, 403, { error: "Operator capability required. Configure webConsole.operatorEmails with verified Access accounts; console access alone is not administration." });
@@ -240,6 +252,7 @@ export async function handleConsole2(route: Console2Route, req: IncomingMessage,
       const original = ctx.source;
       ctx = { ...ctx, streamSource: () => authorizedSource(original, ctx.identity) };
       const source = await authorizedSource(original, ctx.identity);
+      authorized = performance.now();
       const channelId = route.page === "action" ? route.target.channelId : "channelId" in route ? route.channelId : undefined;
       if (channelId && !findChannel(source, channelId)) return sendJson(res, 404, { error: "Not found" });
       ctx = { ...ctx, source };
@@ -258,6 +271,9 @@ export async function handleConsole2(route: Console2Route, req: IncomingMessage,
     logger.warn(`console2 ${route.page}: request failed`); // Upstream errors may contain private metadata.
     if (!res.headersSent) sendJson(res, 500, { error: "The console could not read that. See the harness log." });
     else res.destroy();
+  } finally {
+    const slow = slowRequestWarning(route.page, req.method ?? "GET", performance.now() - began, authorized - began);
+    if (slow) logger.warn(slow);
   }
 }
 

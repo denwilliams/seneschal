@@ -63,7 +63,7 @@ export async function sandboxStatus(dataDir: string, channelId: string, threadKe
       let raw: string | undefined, error: unknown;
       try { raw = await inspect(mode, name); } catch (err) { error = err; }
       const call = () => { if (error) throw error; return raw!; };
-      const info = (mode === "docker" ? dockerRuntime(call) : mode === "kiri" ? kiriRuntime(call) : appleRuntime(call)).inspect(name);
+      const info = await (mode === "docker" ? dockerRuntime(call) : mode === "kiri" ? kiriRuntime(call) : appleRuntime(call)).inspect(name);
       const checkedAt = new Date(now).toISOString();
       if (!info) return { state: "absent", detail: "No container found for this thread on the selected backend.", checkedAt };
       const ownerPath = mode === "docker" ? join(dataDir, "sandboxes", "installation-id") : join(dataDir, "sandboxes", mode, "installation-id");

@@ -13,7 +13,7 @@ import { containerBackendAvailable, containerNameFor, createContainerBashOperati
 test("Apple-host sandbox smoke: mounts, isolation, reuse, one-shots and cancellation", {
   skip: process.env.HARNESS_TEST_APPLE_CONTAINER !== "1", timeout: 1_000_000,
 }, async (t) => {
-  assert.ok(containerBackendAvailable("macos-container"), "native macOS 26+/Apple Silicon and running container 1.6.1+ (1.x) required");
+  assert.ok(await containerBackendAvailable("macos-container"), "native macOS 26+/Apple Silicon and running container 1.6.1+ (1.x) required");
   const data = mkdtempSync(join(tmpdir(), "harness-apple-live-"));
   const workspace = join(data, "channels/C1/workspace"), skills = join(data, "channels/C1/skills");
   mkdirSync(workspace, { recursive: true }); mkdirSync(skills, { recursive: true }); chmodSync(skills, 0o777);
@@ -22,15 +22,15 @@ test("Apple-host sandbox smoke: mounts, isolation, reuse, one-shots and cancella
   const file = join(data, "channels/C1/Dockerfile");
   writeFileSync(file, "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash util-linux && mkdir -m 1777 /repos && rm -rf /var/lib/apt/lists/*\n");
   const cli = (args: string[]) => execFileSync("container", args, { encoding: "utf8", timeout: 60_000 });
-  t.after(() => {
-    stopAllSandboxes();
+  t.after(async () => {
+    await stopAllSandboxes();
     try { cli(["stop", "--time", "0", name]); } catch { /* may already be stopped */ }
     try { cli(["delete", name]); } finally {
-      try { cli(["image", "delete", inspectAppleImage(image).reference]); } catch { /* alias may not have been created */ }
+      try { cli(["image", "delete", (await inspectAppleImage(image)).reference]); } catch { /* alias may not have been created */ }
       try { cli(["image", "delete", image]); } finally { rmSync(data, { recursive: true, force: true }); }
     }
   });
-  ensureChannelImage(file, workspace, image, "macos-container");
+  await ensureChannelImage(file, workspace, image, "macos-container");
   const config = SandboxSchema.parse({ mode: "macos-container", image, readOnlyRoot: true, pidsLimit: null, user: "0", memory: "1g" });
   const opts = { config, workspace, dataDir: data, channelId, threadKey, env: { APPLE_SMOKE_SECRET: "name-only-test" },
     mounts: [{ hostPath: skills, containerPath: "/skills/channel", readOnly: true }] };
