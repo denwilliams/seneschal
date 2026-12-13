@@ -1,7 +1,7 @@
 # The Xcode project is generated from this file: `xcodegen generate` (brew install xcodegen). It is not committed.
 name: Seneschal
 options:
-  bundleIdPrefix: dev.seneschal
+  bundleIdPrefix: dev.denw
   deploymentTarget:
     macOS: "14.0"
     iOS: "17.0"
@@ -11,11 +11,13 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    # Ad hoc for local and CI testing; no Developer ID or provisioning.
-    CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_IDENTITY: "-"
-    DEVELOPMENT_TEAM: ""
+    # Signing lives in Config/Signing.xcconfig (ad hoc by default; a local file adds the team).
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    INFOPLIST_KEY_CFBundleDisplayName: Seneschal
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 packages:
   SeneschalCore:
     path: Packages/SeneschalCore
@@ -29,14 +31,14 @@ targets:
   SeneschalMac:
     type: application
     platform: macOS
-    sources: [SharedUI, Speech, macOS]
+    sources: [SharedUI, Speech, Resources, macOS]
     dependencies:
       - package: SeneschalCore
       - package: FluidAudio
     settings:
       base:
         PRODUCT_NAME: Seneschal
-        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.mac
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
@@ -46,14 +48,14 @@ targets:
   SeneschalPhone:
     type: application
     platform: iOS
-    sources: [SharedUI, Speech, iOS]
+    sources: [SharedUI, Speech, Resources, iOS]
     dependencies:
       - package: SeneschalCore
       - package: FluidAudio
     settings:
       base:
         PRODUCT_NAME: Seneschal
-        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.phone
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: iOS/Info.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -67,7 +69,7 @@ targets:
       - target: SeneschalMac
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.seneschal.companion.mac.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: SeneschalMac
 schemes:

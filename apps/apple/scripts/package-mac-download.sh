@@ -58,7 +58,7 @@ app="$work/extracted/Seneschal.app"
 plist="$app/Contents/Info.plist"
 binary="$app/Contents/MacOS/Seneschal"
 [[ -f "$plist" && -x "$binary" ]] || fail 'Missing app Info.plist or executable'
-[[ $(plist_value "$plist" CFBundleIdentifier) == dev.seneschal.companion.mac &&
+[[ $(plist_value "$plist" CFBundleIdentifier) == dev.denw.seneschal &&
    $(plist_value "$plist" CFBundlePackageType) == APPL &&
    $(plist_value "$plist" CFBundleExecutable) == Seneschal ]] || fail 'Unexpected app identity'
 [[ -n $(plist_value "$plist" NSMicrophoneUsageDescription) &&

@@ -1,0 +1,56 @@
+name: TestFlight
+# Builds the companion apps and uploads them to App Store Connect. Runs only for changes that
+# reach main (and by hand), never for pull requests, so the signing secrets are never offered
+# to code from a fork.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/apple/**'
+      - '!apps/apple/MockHarness/**'
+      - '!apps/apple/UITests/**'
+      - '!apps/apple/**/*.md'
+      - '.github/workflows/testflight.yml'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Which app to upload
+        type: choice
+        options: [all, ios, mac]
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+jobs:
+  upload:
+    name: Archive and upload
+    # A manual run from any other branch stops here, before a secret is read.
+    if: github.ref == 'refs/heads/main' && github.repository == 'denwilliams/seneschal'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Use the newest released Xcode on the runner
+        run: |
+          newest="$(ls /Applications | grep -E '^Xcode_[0-9.]+\.app$' | sort -V | tail -1)"
+          sudo xcode-select -s "/Applications/$newest"
+          xcodebuild -version
+      - name: Install the project generator
+        run: brew install xcodegen
+      - name: Archive, sign and upload
+        working-directory: apps/apple
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          scripts/testflight.sh "$PLATFORM"

@@ -1,0 +1,10 @@
+// Signing defaults. With no local file, builds are signed ad hoc for local use.
+// For a signed or TestFlight build, copy Signing.local.xcconfig.example to
+// Signing.local.xcconfig (not committed) and put your team ID there.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+// One bundle ID for both platforms, so the Mac and iPhone apps share one App Store Connect record.
+APP_BUNDLE_ID = dev.denw.seneschal
+
+#include? "Signing.local.xcconfig"
