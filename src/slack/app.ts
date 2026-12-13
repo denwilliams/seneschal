@@ -4320,7 +4320,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     this.dreamer.stop();
     this.digester.stop();
     this.topicUsageIndicator.stop();
-    stopAllSandboxes();
+    await stopAllSandboxes();
     await this.pool.disposeAll();
     await this.runtimes.closeAll();
     await this.app.stop();

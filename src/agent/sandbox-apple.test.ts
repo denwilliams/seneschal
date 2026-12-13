@@ -5,6 +5,7 @@ import os, { tmpdir } from "node:os";
 import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
+import { mockCli, until } from "./sandbox-cli.testing.ts";
 import { test, type TestContext } from "node:test";
 import { SandboxSchema, SandboxOverrideSchema } from "../config/schema.ts";
 import { workspaceFixture } from "../workspace/fixture.ts";
@@ -34,7 +35,7 @@ function tree(t: TestContext) {
 }
 const values = (args: string[], flag: string) => args.filter((_, i) => args[i - 1] === flag);
 
-test("Apple is opt-in; Docker/host defaults and full/override schema agree", () => {
+test("Apple is opt-in; Docker/host defaults and full/override schema agree", async () => {
   assert.equal(SandboxSchema.parse({}).mode, "host");
   assert.equal(SandboxSchema.parse({ mode: "docker" }).pidsLimit, 256);
   assert.equal(SandboxSchema.parse({ mode: "docker" }).readOnlyRoot, false);
@@ -47,7 +48,7 @@ test("Apple is opt-in; Docker/host defaults and full/override schema agree", () 
   assert.match(describeSandbox(config), /Apple container.*no PID limit.*lost on stop/);
 });
 
-test("native platform and client/server versions are checked, not just CLI existence", () => {
+test("native platform and client/server versions are checked, not just CLI existence", async () => {
   assert.equal(appleHostProblem("darwin", "arm64", "25.0.0", false), undefined);
   for (const [platform, arch, release, docker] of [["linux", "arm64", "6.1", false], ["darwin", "x64", "25.0", false],
     ["darwin", "arm64", "24.0", false], ["darwin", "arm64", "25.0", true]] as const) {
@@ -57,13 +58,13 @@ test("native platform and client/server versions are checked, not just CLI exist
     assert.deepEqual(args, ["system", "status", "--format", "json"]);
     return JSON.stringify({ status: running, client: { version }, server: { version: server } });
   };
-  assert.equal(appleAvailable(status("1.6.1")), true);
-  assert.equal(appleAvailable(status("1.7.0")), true);
+  assert.equal(await appleAvailable(status("1.6.1")), true);
+  assert.equal(await appleAvailable(status("1.7.0")), true);
   for (const call of [status("1.6.0"), status("1.6.1", "1.5.0"), status("2.0.0"), status("1.6.1", "1.6.1", "not running"),
-    (() => { throw new Error("daemon unavailable"); }) as DockerCall]) assert.equal(appleAvailable(call), false);
+    (() => { throw new Error("daemon unavailable"); }) as DockerCall]) assert.equal(await appleAvailable(call), false);
 });
 
-test("Apple create/run use native network, mount, resource and immutable security launcher semantics", (t) => {
+test("Apple create/run use native network, mount, resource and immutable security launcher semantics", async (t) => {
   const f = tree(t);
   const args = buildCreateArgs(f.opts, "harness-apple-test", { managed: "yes" });
   assert.deepEqual(values(args, "--network"), ["none"]);
@@ -93,7 +94,7 @@ test("Apple create/run use native network, mount, resource and immutable securit
   assert.throws(() => buildCreateArgs({ ...f.opts, config: { ...config, pidsLimit: 256 } }, "n"), /pidsLimit/);
 });
 
-test("Apple mounts cannot escape the data directory or inject mount options", (t) => {
+test("Apple mounts cannot escape the data directory or inject mount options", async (t) => {
   const f = tree(t);
   const alias = join(f.data, "escape"); symlinkSync(tmpdir(), alias);
   for (const source of [alias, tmpdir(), f.data]) {
@@ -104,7 +105,7 @@ test("Apple mounts cannot escape the data directory or inject mount options", (t
   assert.throws(() => buildCreateArgs({ ...f.opts, workspace: comma }, "n"), /comma/);
 });
 
-test("Apple names respect 63-character limit and keep stable channel/thread tuple identities", () => {
+test("Apple names respect 63-character limit and keep stable channel/thread tuple identities", async () => {
   const name = containerNameFor("C1", "x".repeat(1000), "macos-container");
   assert.ok(name.length <= 63);
   assert.equal(name, containerNameFor("C1", "x".repeat(1000), "macos-container"));
@@ -113,17 +114,17 @@ test("Apple names respect 63-character limit and keep stable channel/thread tupl
   assert.throws(() => containerNameFor("C1", "", "macos-container"), /stable/);
 });
 
-test("Apple image inspection pins the native digest, ignores unrelated labels, rejects unsafe image env", () => {
-  const result = inspectAppleImage("sandbox:latest", () => JSON.stringify(imageInfo({ fingerprint: "wanted" })));
+test("Apple image inspection pins the native digest, ignores unrelated labels, rejects unsafe image env", async () => {
+  const result = await inspectAppleImage("sandbox:latest", () => JSON.stringify(imageInfo({ fingerprint: "wanted" })));
   assert.equal(result.reference, `docker.io/library/sandbox@${digest}`);
   assert.deepEqual(result.labels, { fingerprint: "wanted" });
-  assert.throws(() => inspectAppleImage("x", () => JSON.stringify(imageInfo({}, ["LD_PRELOAD=/workspace/evil"]))), /LD_\*/);
-  assert.throws(() => inspectAppleImage("x", () => "[]"), /Invalid Apple image/);
+  await assert.rejects(async () => inspectAppleImage("x", () => JSON.stringify(imageInfo({}, ["LD_PRELOAD=/workspace/evil"]))), /LD_\*/);
+  await assert.rejects(async () => inspectAppleImage("x", () => "[]"), /Invalid Apple image/);
   const wrong = imageInfo(); wrong[0]!.variants[0]!.platform.architecture = "amd64";
-  assert.throws(() => inspectAppleImage("x", () => JSON.stringify(wrong)), /linux\/arm64/);
+  await assert.rejects(async () => inspectAppleImage("x", () => JSON.stringify(wrong)), /linux\/arm64/);
 });
 
-test("Apple digest aliases are registered locally and verified against retag races", () => {
+test("Apple digest aliases are registered locally and verified against retag races", async () => {
   let alias = false; const calls: string[][] = [];
   const call: DockerCall = (args) => {
     calls.push(args);
@@ -131,19 +132,19 @@ test("Apple digest aliases are registered locally and verified against retag rac
     if (args[2]?.includes("@") && !alias) throw new Error("image not found: alias");
     return JSON.stringify(imageInfo());
   };
-  assert.equal(pinAppleImage("sandbox:latest", call), `docker.io/library/sandbox@${digest}`);
+  assert.equal(await pinAppleImage("sandbox:latest", call), `docker.io/library/sandbox@${digest}`);
   assert.ok(calls.some((args) => args[1] === "tag" && args[2] === "sandbox:latest"));
   const racing: DockerCall = (args) => {
     const info = imageInfo();
     if (args[2]?.includes("@")) info[0]!.configuration.descriptor.digest = `sha256:${"b".repeat(64)}`;
     return JSON.stringify(info);
   };
-  assert.throws(() => pinAppleImage("sandbox:latest", racing), /digest alias does not match/);
+  await assert.rejects(async () => pinAppleImage("sandbox:latest", racing), /digest alias does not match/);
 });
 
 test("unsupported Apple protections fail before any runtime or host dispatch", async (t) => {
   const f = tree(t); let output = "";
-  t.mock.method(childProcess, "execFileSync", () => assert.fail("must fail before CLI invocation"));
+  mockCli(t, () => assert.fail("must fail before CLI invocation"));
   t.mock.method(childProcess, "spawn", () => assert.fail("must never fall back to host/Docker"));
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const operations = createContainerBashOperations({ ...f.opts, config: { ...config, pidsLimit: 256 } });
@@ -151,26 +152,26 @@ test("unsupported Apple protections fail before any runtime or host dispatch", a
   assert.match(output, /pidsLimit: null/); assert.match(output, /no host fallback/);
 });
 
-test("Apple Dockerfile builds retain workspace-only context, labels and change-based rebuilds", (t) => {
+test("Apple Dockerfile builds retain workspace-only context, labels and change-based rebuilds", async (t) => {
   const f = tree(t), file = join(f.data, "channels/C1/Dockerfile");
   const text = "FROM debian:bookworm-slim\n"; writeFileSync(file, text);
   let labels = { "harness.dockerfile-sha": dockerfileFingerprint(text) };
   const calls: string[][] = [];
-  t.mock.method(childProcess, "execFileSync", (exe: string, args: string[]) => {
+  mockCli(t, (exe: string, args: string[]) => {
     assert.equal(exe, "container"); calls.push(args);
     if (args[0] === "image") return JSON.stringify(imageInfo(labels));
     assert.equal(args[0], "build");
     labels = { "harness.dockerfile-sha": args[args.indexOf("--label") + 1]!.split("=")[1]! }; return "";
   });
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.equal(ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), false);
+  assert.equal(await ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), false);
   writeFileSync(file, text + "RUN true\n");
-  assert.equal(ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), true);
+  assert.equal(await ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), true);
   const args = calls.find((args) => args[0] === "build")!;
   assert.equal(args.at(-1), f.workspace); assert.notEqual(args.at(-1), join(f.data, "channels/C1"));
   assert.deepEqual(values(args, "--file"), [file]);
   assert.deepEqual(values(args, "--platform"), ["linux/arm64"]);
-  assert.equal(ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), false);
+  assert.equal(await ensureChannelImage(file, f.workspace, "sandbox", "macos-container"), false);
 });
 
 function runtimeFixture(t: TestContext) {
@@ -198,11 +199,11 @@ function runtimeFixture(t: TestContext) {
 }
 
 test("Apple runtime lifecycle reuses prepared containers, protects background work, cancels whole VM and expires idle", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.manager.finish(f.name);
+  const f = runtimeFixture(t); await f.ensure(); await f.manager.finish(f.name);
   await f.ensure(); assert.equal(f.calls.filter((a) => a[0] === "delete").length, 0);
-  f.count(2); f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
-  f.manager.cancel(f.name); assert.equal(f.running(), false); f.manager.finish(f.name);
-  await f.ensure(); assert.equal(f.running(), true); f.count(1); f.manager.finish(f.name);
+  f.count(2); await f.manager.finish(f.name); f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
+  await f.manager.cancel(f.name); assert.equal(f.running(), false); await f.manager.finish(f.name);
+  await f.ensure(); assert.equal(f.running(), true); f.count(1); await f.manager.finish(f.name);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
   assert.ok(f.calls.some((a) => a.join(" ") === `stop --time 0 ${f.name}`));
   assert.ok(f.calls.some((a) => a[0] === "delete"));
@@ -210,22 +211,22 @@ test("Apple runtime lifecycle reuses prepared containers, protects background wo
 });
 
 test("Apple completed background processes eventually become eligible for idle cleanup", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.count(2); f.manager.finish(f.name);
+  const f = runtimeFixture(t); await f.ensure(); f.count(2); await f.manager.finish(f.name);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
   f.count(1); await f.manager.sweep(); assert.equal(f.present(), true, "new idle clock after background completion");
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
 });
 
 test("Apple unsuccessful exec uncertainty persists until the container is stopped", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.manager.finish(f.name, true);
+  const f = runtimeFixture(t); await f.ensure(); await f.manager.finish(f.name, true);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
   await assert.rejects(f.ensure("v2"), /active processes/);
-  f.manager.cancel(f.name); await f.ensure("v2"); f.manager.finish(f.name);
+  await f.manager.cancel(f.name); await f.ensure("v2"); await f.manager.finish(f.name);
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), false);
 });
 
 test("Apple lifecycle namespaces records, leases, labels and cleanup separately from Docker", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.manager.finish(f.name);
+  const f = runtimeFixture(t); await f.ensure(); await f.manager.finish(f.name);
   assert.equal(f.labels()[BACKEND_LABEL], "macos-container");
   const record = JSON.parse(readFileSync(join(f.manager.root, `${f.name}.json`), "utf8"));
   assert.equal(record.backend, "macos-container");
@@ -233,46 +234,46 @@ test("Apple lifecycle namespaces records, leases, labels and cleanup separately 
   assert.notEqual(f.manager.root, docker.root); await docker.sweep();
   const restart = new SandboxLifecycle(f.data, () => assert.fail(), Date.now, appleRuntime(f.call));
   await restart.withLease(f.name, async () => restart.ensure(f.name, "v1", 10, () => assert.fail("must reuse across restart")));
-  f.manager.finish(f.name);
+  await f.manager.finish(f.name);
 });
 
 test("Apple restart uncertainty survives later commands and requires confirmed stop before replacement/cleanup", async (t) => {
   const f = runtimeFixture(t); await f.ensure(); // simulate lost harness before finish
   f.advance(); await f.manager.sweep(); assert.equal(f.present(), true);
   await assert.rejects(f.ensure("v2"), /active processes/);
-  await f.ensure(); f.manager.finish(f.name); f.advance(); await f.manager.sweep();
+  await f.ensure(); await f.manager.finish(f.name); f.advance(); await f.manager.sweep();
   assert.equal(f.present(), true, "successful later command cannot prove no old pending exec exists");
-  f.manager.cancel(f.name); await f.ensure("v2"); f.manager.finish(f.name);
+  await f.manager.cancel(f.name); await f.ensure("v2"); await f.manager.finish(f.name);
   assert.equal(f.labels()[CONFIG_LABEL], "v2");
 });
 
 test("Apple unknown stats and ownership collisions never permit deletion", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.count(); f.manager.finish(f.name); f.advance();
+  const f = runtimeFixture(t); await f.ensure(); f.count(); await f.manager.finish(f.name); f.advance();
   await f.manager.sweep(); assert.equal(f.present(), true);
   f.labels()[OWNER_LABEL] = "foreign";
   await assert.rejects(f.ensure(), /another installation/);
-  assert.throws(() => f.manager.cancel(f.name), /unowned/);
+  await assert.rejects(async () => f.manager.cancel(f.name), /unowned/);
   const runtime = appleRuntime(() => { throw new Error("service unavailable"); });
-  assert.throws(() => runtime.inspect(f.name), /service unavailable/);
-  assert.throws(() => appleRuntime(() => "[]").inspect(f.name), /Invalid Apple/);
+  await assert.rejects(async () => runtime.inspect(f.name), /service unavailable/);
+  await assert.rejects(async () => appleRuntime(() => "[]").inspect(f.name), /Invalid Apple/);
 });
 
 test("Apple creation date prevents adoption of a different same-name container with copied labels", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.manager.finish(f.name); f.date();
+  const f = runtimeFixture(t); await f.ensure(); await f.manager.finish(f.name); f.date();
   let recreated = false;
   await f.manager.withLease(f.name, async () => f.manager.ensure(f.name, "v1", 10, (labels) => { recreated = true; f.create(labels); }));
   assert.equal(recreated, true); assert.ok(f.calls.some((a) => a[0] === "delete"));
 });
 
 test("Apple per-creation nonce prevents same-second name replacement from inheriting readiness", async (t) => {
-  const f = runtimeFixture(t); await f.ensure(); f.manager.finish(f.name);
+  const f = runtimeFixture(t); await f.ensure(); await f.manager.finish(f.name);
   f.labels()[INSTANCE_LABEL] = "00000000-0000-0000-0000-000000000000";
   await f.ensure();
   assert.ok(f.calls.some((a) => a[0] === "delete"));
   assert.notEqual(f.labels()[INSTANCE_LABEL], "00000000-0000-0000-0000-000000000000");
 });
 
-test("Apple channel Dockerfiles, skill locations and jail aliases use current container workspace lifecycle", () => {
+test("Apple channel Dockerfiles, skill locations and jail aliases use current container workspace lifecycle", async () => {
   const f = workspaceFixture({ channels: { C1: { sandbox: { mode: "macos-container", readOnlyRoot: true, pidsLimit: null }, share: { skillCollections: ["team"] } } } });
   try {
     f.addCollectionSkill("team", "skill"); const first = f.resolve("C1");
@@ -296,7 +297,7 @@ function adapterFixture(t: TestContext, reuse: boolean) {
   t.mock.method(SandboxLifecycle.prototype, "start", () => {});
   let running = false, present = false, labels: Record<string, string> = {}, name = "";
   const calls: { exe: string; args: string[] }[] = [];
-  t.mock.method(childProcess, "execFileSync", (exe: string, args: string[]) => {
+  mockCli(t, (exe: string, args: string[]) => {
     assert.equal(exe, "container", "must never call Docker or host bash"); calls.push({ exe, args });
     switch (args[0]) {
       case "system": return JSON.stringify({ status: "running", client: { version: "1.6.1" }, server: { version: "1.6.1" } });
@@ -325,8 +326,8 @@ function adapterFixture(t: TestContext, reuse: boolean) {
     const c = child(); children.push(c); return c;
   });
   syncBuiltinESMExports(); startSandboxCleanup(f.data);
-  t.after(() => {
-    stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports();
+  t.after(async () => {
+    await stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports();
     Object.defineProperty(process, "platform", platform); Object.defineProperty(process, "arch", arch);
   });
   const operations = createContainerBashOperations({ ...f.opts, config: { ...config, reuse } });
@@ -337,6 +338,7 @@ for (const reuse of [true, false]) {
   test(`Apple adapter selects container exec and cancels all descendants (reuse=${reuse})`, async (t) => {
     const f = adapterFixture(t, reuse); const signal = new AbortController();
     const result = f.operations.exec("sleep forever", f.workspace, { signal: signal.signal, onData: () => {} });
+    await until(() => f.spawn.mock.callCount() > 0);
     assert.equal(f.spawn.mock.callCount(), 1); signal.abort();
     assert.deepEqual(await result, { exitCode: 137 });
     assert.equal(f.running(), false); assert.equal(f.present(), reuse);
@@ -347,10 +349,12 @@ for (const reuse of [true, false]) {
 
 test("Apple adapter reuses successful thread commands and honours per-command timeout seconds", async (t) => {
   const f = adapterFixture(t, true);
-  const first = f.operations.exec("true", f.workspace, { onData: () => {} }); f.children[0]!.emit("close", 0);
+  const first = f.operations.exec("true", f.workspace, { onData: () => {} });
+  await until(() => f.children.length > 0); f.children[0]!.emit("close", 0);
   assert.deepEqual(await first, { exitCode: 0 });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const second = f.operations.exec("sleep forever", f.workspace, { timeout: 30, onData: () => {} });
+  await until(() => f.children.length > 1);
   assert.equal(f.calls.filter((c) => c.args[0] === "run").length, 1);
   t.mock.timers.tick(29_999); assert.equal(f.running(), true);
   t.mock.timers.tick(1); assert.deepEqual(await second, { exitCode: 137 }); assert.equal(f.running(), false);

@@ -19,7 +19,7 @@ import { containerNameFor, createContainerBashOperations, ensureChannelImage, st
 test("live Kiri: main/factory bash, isolation, reuse, start/stop and one-shot removal", {
   skip: process.env.HARNESS_TEST_KIRI !== "1", timeout: 1_000_000,
 }, async () => {
-  assert.equal(kiriUnavailableReason(), undefined);
+  assert.equal(await kiriUnavailableReason(), undefined);
   const data = mkdtempSync(join(tmpdir(), "harness-kiri-live-")), id = `live-${randomUUID()}`;
   const image = `harness-kiri-live-${randomUUID()}:latest`, thread = "123.456", name = containerNameFor(id, thread, "kiri");
   const cli = (args: string[]) => execFileSync("kiri", args, { encoding: "utf8", timeout: 60_000 });
@@ -37,7 +37,7 @@ test("live Kiri: main/factory bash, isolation, reuse, start/stop and one-shot re
   const runtimes = new ChannelRuntimes({ modelRuntime });
   startSandboxCleanup(data);
   try {
-    ensureChannelImage(file, channel.paths.workspace, image, "kiri");
+    await ensureChannelImage(file, channel.paths.workspace, image, "kiri");
     const session = await createThreadSession({ channel, threadKey: thread, harnessName: "Smoke", slackChannelLabel: "#smoke", botUserId: "UBOT", modelRuntime, runtimes, initialUserId: "U1" });
     try {
       faux.setResponses([
@@ -72,7 +72,7 @@ printf reused > /repos/reused` }, { id: "main" }), { stopReason: "toolUse" }),
     const remaining = cli(["ps", "-a", "--filter", `name=${name}`, "--format", "{{.Names}}"]);
     assert.deepEqual(remaining.trim().split("\n"), [name], "one-shot was removed");
   } finally {
-    await runtimes.closeAll(); stopAllSandboxes();
+    await runtimes.closeAll(); await stopAllSandboxes();
     try { cli(["stop", "--time", "0", name]); } catch { /* not created */ }
     try { cli(["rm", name]); } catch { /* not created */ }
     try { cli(["image", "rm", image]); } finally { rmSync(data, { recursive: true, force: true }); }

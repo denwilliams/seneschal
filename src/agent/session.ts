@@ -413,7 +413,9 @@ export async function buildThreadToolSet(
       })
     : undefined;
   if (wantsBash) {
-    warnIfUnavailable(channel.ref.name ?? channel.ref.id, channel.sandbox, channel.channelDockerfile);
+    // A background check: the warning must not hold a session open, or the loop, while a CLI answers.
+    void warnIfUnavailable(channel.ref.name ?? channel.ref.id, channel.sandbox, channel.channelDockerfile)
+      .catch((err) => logger.warn(`sandbox availability check failed for ${channel.ref.id}`, err));
   }
 
   const execTools = channel.tools.includes("exec")

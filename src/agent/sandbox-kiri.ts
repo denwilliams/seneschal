@@ -1,19 +1,16 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { kiriCall, type DockerCall } from "./sandbox-runtime.ts";
+import { kiriCall, runCli, type DockerCall } from "./sandbox-runtime.ts";
 
-const probe: DockerCall = (args) => execFileSync("kiri", args, {
-  encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5_000,
-});
+const probe: DockerCall = (args) => runCli("kiri", args, { timeout: 5_000 });
 const setup = "Install Kiri 0.2.1+ with its Docker CLI, expose kiri on the harness PATH, open Kiri once to finish setup, and start Kiri (or run kiri daemon). Verify kiri version and kiri info as the harness user; no Docker-context or host fallback is used.";
 
 /** Verify the server's Kiri component, not Docker's compatibility version. */
-export function kiriUnavailableReason(call: DockerCall = probe): string | undefined {
+export async function kiriUnavailableReason(call: DockerCall = probe): Promise<string | undefined> {
   try {
-    const server = JSON.parse(call(["version", "--format", "{{json .Server}}"]));
+    const server = JSON.parse(await call(["version", "--format", "{{json .Server}}"]));
     const component = Array.isArray(server?.Components) ? server.Components.find((c: { Name?: string }) => c?.Name === "Kiri") : undefined;
     const match = typeof component?.Version === "string" && /^(\d+)\.(\d+)\.(\d+)$/.exec(component.Version);
     if (match && (Number(match[1]) > 0 || Number(match[2]) > 2 || (Number(match[2]) === 2 && Number(match[3]) >= 1))) return undefined;
@@ -29,24 +26,22 @@ const configs = new Map<string, { Labels?: Record<string, string>; Volumes?: Rec
  * OCI config from its documented Docker save archive, not absence-as-empty.
  * No archive paths are extracted to the host filesystem.
  */
-function savedConfig(id: string): string {
+async function savedConfig(id: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "harness-kiri-image-"));
   try {
     const archive = join(dir, "image.tar");
-    kiriCall(["image", "save", "--output", archive, id]);
-    return execFileSync("tar", ["-xOf", archive, `blobs/sha256/${id.slice(7)}`], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
-    });
+    await kiriCall(["image", "save", "--output", archive, id]);
+    return await runCli("tar", ["-xOf", archive, `blobs/sha256/${id.slice(7)}`], { maxBuffer: 4 * 1024 * 1024 });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-export function inspectKiriImage(image: string, call: DockerCall = kiriCall, load = savedConfig) {
-  const list = JSON.parse(call(["image", "inspect", image]));
+export async function inspectKiriImage(image: string, call: DockerCall = kiriCall, load: (id: string) => string | Promise<string> = savedConfig) {
+  const list = JSON.parse(await call(["image", "inspect", image]));
   const id = Array.isArray(list) && list.length === 1 ? list[0]?.Id : undefined;
   if (typeof id !== "string" || !/^sha256:[0-9a-f]{64}$/.test(id)) throw new Error("Invalid Kiri image identity");
   let config = configs.get(id);
   if (!config) {
-    const raw = load(id);
+    const raw = await load(id);
     if (`sha256:${createHash("sha256").update(raw).digest("hex")}` !== id) throw new Error("Kiri image config digest mismatch");
     config = JSON.parse(raw)?.config;
     if (!config || typeof config !== "object" || Array.isArray(config) ||

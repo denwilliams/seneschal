@@ -8,7 +8,7 @@ import { SandboxSchema } from "../config/schema.ts";
 import { buildCreateArgs, repositoryStorageScript, containerNameFor, createDockerBashOperations, dockerAvailable, sandboxImageExists, startSandboxCleanup, stopAllSandboxes } from "./sandbox.ts";
 
 const image = process.env.HARNESS_SANDBOX_TEST_IMAGE ?? "seneschal-sandbox:latest";
-const liveDocker = dockerAvailable() && sandboxImageExists(image);
+const liveDocker = await dockerAvailable() && await sandboxImageExists(image);
 if (process.env.HARNESS_REQUIRE_DOCKER_TESTS === "1" && !liveDocker) {
   throw new Error(`Required live Docker initialization tests need Docker and image ${image}`);
 }
@@ -33,7 +33,7 @@ function fixture(suffix: string) {
     return { ...result, output };
   };
   const close = () => {
-    stopAllSandboxes();
+    void stopAllSandboxes();
     try { execFileSync("docker", ["rm", "-f", name], { stdio: "ignore" }); } catch { /* gone */ }
     try { execFileSync("docker", ["image", "rm", tag], { stdio: "ignore" }); } catch { /* not built */ }
     rmSync(root, { recursive: true, force: true });

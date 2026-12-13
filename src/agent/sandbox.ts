@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -8,7 +8,7 @@ import { SandboxLifecycle, dockerCall, sandboxFingerprint } from "./sandbox-life
 import { CONTAINER_GLOBAL_BIN } from "../workspace/collections.ts";
 import { logger } from "../util/log.ts";
 import { canonicalLocation } from "../workspace/portable-paths.ts";
-import { appleCall, appleRuntime, kiriCall, kiriRuntime, type ContainerBackend } from "./sandbox-runtime.ts";
+import { appleCall, appleRuntime, kiriCall, kiriRuntime, runCli, type ContainerBackend } from "./sandbox-runtime.ts";
 import { APPLE_LAUNCHER, appleAvailable, appleConfigProblem, appleHostProblem, inspectAppleImage, pinAppleImage } from "./sandbox-apple.ts";
 import { inspectKiriImage, kiriUnavailableReason } from "./sandbox-kiri.ts";
 export { appleConfigProblem, appleHostProblem } from "./sandbox-apple.ts";
@@ -25,8 +25,8 @@ function backendCall(mode: SandboxConfig["mode"]) {
   return mode === "macos-container" ? appleCall : mode === "kiri" ? kiriCall : dockerCall;
 }
 
-export function containerBackendAvailable(mode: SandboxConfig["mode"]): boolean {
-  return mode === "macos-container" ? !appleHostProblem() && appleAvailable() : mode === "kiri" ? !kiriUnavailableReason() : dockerAvailable();
+export async function containerBackendAvailable(mode: SandboxConfig["mode"]): Promise<boolean> {
+  return mode === "macos-container" ? !appleHostProblem() && await appleAvailable() : mode === "kiri" ? !await kiriUnavailableReason() : await dockerAvailable();
 }
 
 function mountSource(opts: DockerSandboxOptions, target: string): string {
@@ -264,7 +264,7 @@ const HOST_ONLY = new Set([
 
 /** Managers survive session eviction; their records survive process restart. */
 const lifecycles = new Map<string, SandboxLifecycle>();
-const cancellations = new Set<() => void>();
+const cancellations = new Set<() => Promise<void>>();
 let shuttingDown = false;
 
 function sandboxLifecycle(dataDir: string, mode: ContainerBackend = "docker"): SandboxLifecycle {
@@ -308,12 +308,9 @@ export function containerNameFor(channelId: string, threadKey: string, mode: Con
   return `harness-${channel}-${thread}${suffix}`;
 }
 
-export function dockerAvailable(): boolean {
+export async function dockerAvailable(): Promise<boolean> {
   try {
-    execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], {
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    });
+    await runCli("docker", ["version", "--format", "{{.Server.Version}}"], { timeout: 5_000 });
     return true;
   } catch {
     return false;
@@ -363,15 +360,15 @@ export function buildImageArgs(
   ];
 }
 
-function imageFingerprint(tag: string, mode: ContainerBackend): string | undefined {
+async function imageFingerprint(tag: string, mode: ContainerBackend): Promise<string | undefined> {
   try {
-    if (mode === "macos-container") return inspectAppleImage(tag).labels[FINGERPRINT_LABEL];
-    if (mode === "kiri") return inspectKiriImage(tag).labels[FINGERPRINT_LABEL];
-    const out = execFileSync(
+    if (mode === "macos-container") return (await inspectAppleImage(tag)).labels[FINGERPRINT_LABEL];
+    if (mode === "kiri") return (await inspectKiriImage(tag)).labels[FINGERPRINT_LABEL];
+    const out = (await runCli(
       backendCommand(mode),
       ["image", "inspect", "-f", `{{index .Config.Labels "${FINGERPRINT_LABEL}"}}`, tag],
-      { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
-    ).trim();
+      { timeout: 10_000 },
+    )).trim();
     return out && out !== "<no value>" ? out : undefined;
   } catch {
     return undefined;
@@ -387,26 +384,36 @@ function imageFingerprint(tag: string, mode: ContainerBackend): string | undefin
  * Dockerfile COPYs will not trigger a rebuild on its own. Touch the Dockerfile
  * or delete the image to force one.
  */
-export function ensureChannelImage(dockerfile: string, context: string, tag: string, mode: ContainerBackend = "docker"): boolean {
+export async function ensureChannelImage(dockerfile: string, context: string, tag: string, mode: ContainerBackend = "docker"): Promise<boolean> {
+  // Builds no longer block the process, so two threads of one channel can ask
+  // at once. The second waits for the first and then finds the image current.
+  const key = `${mode}:${tag}`;
+  while (imageBuilds.has(key)) await imageBuilds.get(key)!.catch(() => {});
+  const work = buildChannelImage(dockerfile, context, tag, mode);
+  imageBuilds.set(key, work);
+  try { return await work; } finally { imageBuilds.delete(key); }
+}
+
+const imageBuilds = new Map<string, Promise<boolean>>();
+
+async function buildChannelImage(dockerfile: string, context: string, tag: string, mode: ContainerBackend): Promise<boolean> {
   const fingerprint = dockerfileFingerprint(readFileSync(dockerfile, "utf-8"));
-  if (imageFingerprint(tag, mode) === fingerprint) return false;
+  if (await imageFingerprint(tag, mode) === fingerprint) return false;
 
   logger.info(`building ${tag} from ${dockerfile}`);
   const args = buildImageArgs(dockerfile, context, tag, fingerprint);
   if (mode === "macos-container") args.splice(1, 0, "--platform", "linux/arm64");
-  execFileSync(backendCommand(mode), args, {
-    stdio: ["ignore", "ignore", "pipe"],
-    // A first build installs packages over a slow home connection; a
-    // per-command timeout would be the wrong budget entirely.
-    timeout: 900_000,
-  });
+  // A first build installs packages over a slow home connection; a
+  // per-command timeout would be the wrong budget entirely. It runs in the
+  // background: a build must never hold up Slack or the other sessions.
+  await runCli(backendCommand(mode), args, { timeout: 900_000, maxBuffer: 64 * 1024 * 1024 });
   logger.info(`built ${tag}`);
   return true;
 }
 
-export function sandboxImageExists(image: string, mode: ContainerBackend = "docker"): boolean {
+export async function sandboxImageExists(image: string, mode: ContainerBackend = "docker"): Promise<boolean> {
   try {
-    execFileSync(backendCommand(mode), ["image", "inspect", image], { stdio: "ignore", timeout: 10_000 });
+    await runCli(backendCommand(mode), ["image", "inspect", image], { timeout: 10_000 });
     return true;
   } catch {
     return false;
@@ -546,10 +553,10 @@ export function buildRunArgs(
   ];
 }
 
-function resolvedImage(image: string, mode: ContainerBackend): string {
+async function resolvedImage(image: string, mode: ContainerBackend): Promise<string> {
   if (mode === "macos-container") return pinAppleImage(image);
-  if (mode === "kiri") return inspectKiriImage(image).id;
-  const info = (JSON.parse(backendCall(mode)(["image", "inspect", image])) as {
+  if (mode === "kiri") return (await inspectKiriImage(image)).id;
+  const info = (JSON.parse(await backendCall(mode)(["image", "inspect", image])) as {
     Id: string; Config: { Volumes?: Record<string, unknown> | null };
   }[])[0];
   if (!info) throw new Error(`Image ${image} is missing`);
@@ -611,17 +618,17 @@ done < /proc/self/status
     "/bin/sh", "-c", security + repositoryStorageScript(opts.config.readOnlyRoot)];
 }
 
-function prepareRepositoryStorage(opts: DockerSandboxOptions, name: string): void {
+async function prepareRepositoryStorage(opts: DockerSandboxOptions, name: string): Promise<void> {
   if (opts.config.readOnlyRoot) return; // Docker supplies mode-1777 tmpfs; no root exec.
   const call = backendCall(opts.config.mode);
-  const owner = call(["exec", "--user", "0", name, "/bin/sh", "-c",
-    repositoryStorageScript(false, "prepare")]).trim();
+  const owner = (await call(["exec", "--user", "0", name, "/bin/sh", "-c",
+    repositoryStorageScript(false, "prepare")])).trim();
   // Never accept usernames, groups, signs, extra output or CLI options from
   // image tools. UID -1 (UINT32_MAX) is not a valid Linux inode owner.
   if (!/^(0|[1-9][0-9]*)$/.test(owner) || Number(owner) >= 4_294_967_295) {
     throw new Error("Sandbox /repos owner discovery did not return a valid numeric UID");
   }
-  call(["exec", "--user", owner, name, "/bin/sh", "-c",
+  await call(["exec", "--user", owner, name, "/bin/sh", "-c",
     repositoryStorageScript(false, "chmod")]);
 }
 
@@ -662,10 +669,10 @@ export function createContainerBashOperations(opts: DockerSandboxOptions): BashO
         if (mode === "macos-container") {
           const problem = appleConfigProblem(config, env) ?? appleHostProblem();
           if (problem) throw new Error(problem);
-          if (!appleAvailable()) throw new Error("Apple container 1.6.1+ (1.x) client/server required; install it and run container system start");
+          if (!await appleAvailable()) throw new Error("Apple container 1.6.1+ (1.x) client/server required; install it and run container system start");
         }
         if (mode === "kiri") {
-          const problem = kiriUnavailableReason();
+          const problem = await kiriUnavailableReason();
           if (problem) throw new Error(problem);
         }
         lifecycle = sandboxLifecycle(opts.dataDir, mode);
@@ -674,80 +681,84 @@ export function createContainerBashOperations(opts: DockerSandboxOptions): BashO
           : `${name}-${randomUUID()}`;
         return await lifecycle.withLease(leaseName, async () => {
           if (shuttingDown) throw new Error("Harness is shutting down");
-          if (opts.dockerfile) ensureChannelImage(opts.dockerfile, opts.workspace, config.image, mode);
-          const imageId = resolvedImage(config.image, mode);
+          if (opts.dockerfile) await ensureChannelImage(opts.dockerfile, opts.workspace, config.image, mode);
+          const imageId = await resolvedImage(config.image, mode);
           const commandName = leaseName;
           let args: string[];
           const imageOpts = { ...opts, config: { ...config, image: imageId } };
-          const create = (container: string, labels: Record<string, string>) => {
-            call(buildCreateArgs(imageOpts, container, labels), { ...process.env, ...containerEnv });
+          const create = async (container: string, labels: Record<string, string>) => {
+            await call(buildCreateArgs(imageOpts, container, labels), { ...process.env, ...containerEnv });
             // Trusted setup only for a new container; no agent code, channel
             // environment or added capabilities. /repos stays container-local.
-            prepareRepositoryStorage(opts, container);
+            await prepareRepositoryStorage(opts, container);
             // Verify writability as the actual configured user before the
             // lifecycle commits readyContainerId, not merely as root.
-            call(repositoryStorageArgs(opts, container));
+            await call(repositoryStorageArgs(opts, container));
           };
           const fingerprint = sandboxFingerprint({ version: 2, workspace: canonicalLocation(opts.workspace), ...(mode !== "docker" ? { backend: mode } : {}), imageId, args: buildCreateArgs(imageOpts, name) });
           if (config.reuse) {
-            lifecycle!.ensure(name, fingerprint, config.idleSeconds, (labels) => create(name, labels));
+            await lifecycle!.ensure(name, fingerprint, config.idleSeconds, (labels) => create(name, labels));
             args = buildExecArgs(opts, name, command, cwd);
           } else {
-            // Create synchronously before exec: cancellation cannot merely kill
-            // a docker-run client while the daemon is still creating a container.
-            lifecycle!.ensure(commandName, fingerprint, config.idleSeconds, (labels) => create(commandName, labels));
+            // Create fully before exec: cancellation cannot merely kill a
+            // docker-run client while the daemon is still creating a container.
+            await lifecycle!.ensure(commandName, fingerprint, config.idleSeconds, (labels) => create(commandName, labels));
             args = buildExecArgs(opts, commandName, command, cwd);
           }
           let executionUncertain = mode !== "docker";
+          // The stop of a cancelled command is awaited before the lifecycle
+          // records the outcome, as it was when the stop ran synchronously.
+          let stopping: Promise<void> | undefined;
           try {
             // Never privileged on reuse. Reject path/mount redirects introduced
             // by earlier commands rather than following them or repairing them.
-            call(repositoryStorageArgs(opts, commandName));
+            await call(repositoryStorageArgs(opts, commandName));
+            if (options.signal?.aborted || shuttingDown) throw new Error("Sandbox command cancelled before start");
             return await new Promise<{ exitCode: number | null }>((resolveResult) => {
               const child = spawn(backendCommand(mode), args, { env: { ...process.env, ...containerEnv },
                 stdio: ["ignore", "pipe", "pipe"] });
               let killed = false;
               let settled = false;
-              const kill = () => {
-                if (killed || settled) return;
+              const kill = (): Promise<void> => {
+                if (killed || settled) return stopping ?? Promise.resolve();
                 killed = true;
-                try {
-                  lifecycle!.cancel(commandName);
-                } catch (err) {
+                stopping = lifecycle!.cancel(commandName).catch((err) => {
                   // Keep Docker-derived activity protection; CLI termination is
                   // never evidence that an in-container command has stopped.
                   options.onData(Buffer.from(`sandbox cancellation could not be confirmed: ${String(err)}\n`));
-                }
-                child.kill("SIGKILL");
+                }).then(() => { child.kill("SIGKILL"); });
+                return stopping;
               };
+              const abort = () => { void kill(); };
               cancellations.add(kill);
-              const timer = setTimeout(kill, timeout);
+              const timer = setTimeout(abort, timeout);
               timer.unref();
               const done = (exitCode: number | null) => {
                 if (settled) return;
                 settled = true;
                 executionUncertain = mode !== "docker" && exitCode !== 0;
                 clearTimeout(timer);
-                options.signal?.removeEventListener("abort", kill);
+                options.signal?.removeEventListener("abort", abort);
                 cancellations.delete(kill);
                 if (killed) options.onData(Buffer.from(config.reuse
                   ? "\n[sandbox command cancelled; thread container retained]\n"
                   : "\n[sandbox command cancelled; one-shot container will be removed]\n"));
                 resolveResult({ exitCode: killed ? 137 : exitCode });
               };
-              options.signal?.addEventListener("abort", kill, { once: true });
-              if (options.signal?.aborted) kill();
+              options.signal?.addEventListener("abort", abort, { once: true });
+              if (options.signal?.aborted) abort();
               child.stdout?.on("data", (d: Buffer) => options.onData(d));
               child.stderr?.on("data", (d: Buffer) => options.onData(d));
               child.on("error", (err) => { options.onData(Buffer.from(`sandbox failed to start: ${err.message}\n`)); done(127); });
               child.on("close", done);
             });
           } finally {
+            await stopping;
             if (!config.reuse) {
-              try { lifecycle!.discard(commandName); }
+              try { await lifecycle!.discard(commandName); }
               catch (err) { logger.warn(`one-shot sandbox cleanup deferred for ${commandName}`, err); }
             } else {
-              try { lifecycle!.finish(name, executionUncertain); }
+              try { await lifecycle!.finish(name, executionUncertain); }
               catch (err) { logger.warn(`sandbox activity remains protected for ${name}`, err); }
             }
           }
@@ -763,10 +774,10 @@ export function createContainerBashOperations(opts: DockerSandboxOptions): BashO
 export const createDockerBashOperations = createContainerBashOperations;
 
 /** Stop background cleanup and cancel active commands, but retain containers. */
-export function stopAllSandboxes(): void {
+export async function stopAllSandboxes(): Promise<void> {
   shuttingDown = true;
-  for (const cancel of [...cancellations]) cancel();
   for (const lifecycle of lifecycles.values()) lifecycle.stop();
+  await Promise.all([...cancellations].map((cancel) => cancel()));
 }
 
 export function describeSandbox(config: SandboxConfig, dockerfile?: string): string {
@@ -779,23 +790,23 @@ export function describeSandbox(config: SandboxConfig, dockerfile?: string): str
   );
 }
 
-export function warnIfUnavailable(label: string, config: SandboxConfig, dockerfile?: string): void {
+export async function warnIfUnavailable(label: string, config: SandboxConfig, dockerfile?: string): Promise<void> {
   if (!isContainerMode(config.mode)) return;
   if (config.mode === "macos-container") {
     const problem = appleConfigProblem(config) ?? appleHostProblem();
     if (problem) { logger.warn(`${label}: ${problem}`); return; }
   }
   if (config.mode === "kiri") {
-    const problem = kiriUnavailableReason();
+    const problem = await kiriUnavailableReason();
     if (problem) { logger.warn(`${label}: ${problem}`); return; }
   }
-  if (!containerBackendAvailable(config.mode)) {
+  if (!await containerBackendAvailable(config.mode)) {
     logger.warn(
       `${label}: sandbox.mode is "${config.mode}" but ${backendCommand(config.mode)} is not available/compatible. bash commands will fail.`,
     );
     return;
   }
-  if (sandboxImageExists(config.image, config.mode)) return;
+  if (await sandboxImageExists(config.image, config.mode)) return;
 
   // Not a warning when the channel owns a Dockerfile: the image is supposed to
   // be absent until the first command builds it.

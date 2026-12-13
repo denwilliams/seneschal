@@ -3801,6 +3801,17 @@ visible descendant RSS/process counts, cumulative direct async process starts,
 and attributed connector lifecycle events. See [the investigation and capture guide](docs/memory-investigation.md)
 for measurement scopes, a repeatable local experiment, and what remains unproven.
 
+For a harness that feels slow or logs Slack timeouts, two warnings are always on
+and need no setting. `event loop stalled: longest block N ms in the last 10 s`
+means the harness itself held its only thread for that long, so every Slack
+call, console request and session waited: timeouts logged next to it (Slack Web
+API calls, Socket Mode pongs) were caused inside the harness, not by the
+network. `console2 <endpoint>: slow GET took N ms (… checking access, …
+building the answer)` names a console or companion-app request that took over a
+second and where the time went. Neither line carries a channel, a thread or any
+content. Container CLI calls (`docker`, `container`, `kiri`) run in the
+background and do not stall the loop.
+
 ## How isolation is enforced
 
 - **Filesystem.** Every file-touching tool call is resolved to an absolute real

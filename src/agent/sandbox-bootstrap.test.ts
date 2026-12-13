@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mockCli } from "./sandbox-cli.testing.ts";
 import { test, type TestContext } from "node:test";
 import { SandboxSchema } from "../config/schema.ts";
 import { SandboxLifecycle } from "./sandbox-lifecycle.ts";
@@ -16,12 +17,12 @@ function fixture(t: TestContext, owner = "1000\n", readOnlyRoot = false, reuse =
   mkdirSync(workspace, { recursive: true });
   let ready = false;
   t.mock.method(SandboxLifecycle.prototype, "start", () => {});
-  t.mock.method(SandboxLifecycle.prototype, "ensure", (_name: string, _fp: string, _idle: number, create: (labels: Record<string, string>) => void) => {
-    if (!ready || !reuse) { create({}); ready = true; }
+  t.mock.method(SandboxLifecycle.prototype, "ensure", async (_name: string, _fp: string, _idle: number, create: (labels: Record<string, string>) => Promise<void>) => {
+    if (!ready || !reuse) { await create({}); ready = true; }
   });
-  t.mock.method(SandboxLifecycle.prototype, "finish", () => {});
-  t.mock.method(SandboxLifecycle.prototype, "discard", () => {});
-  const docker = t.mock.method(childProcess, "execFileSync", (file: string, args: string[]) => {
+  t.mock.method(SandboxLifecycle.prototype, "finish", async () => {});
+  t.mock.method(SandboxLifecycle.prototype, "discard", async () => {});
+  const docker = mockCli(t, (file: string, args: string[]) => {
     assert.equal(file, "docker");
     if (args[0] === "image") return JSON.stringify([{ Id: "sha256:test", Config: {} }]);
     if (failOperation && args.at(-1) === repositoryStorageScript(false, failOperation)) throw new Error(`storage ${failOperation} failed`);
@@ -35,8 +36,8 @@ function fixture(t: TestContext, owner = "1000\n", readOnlyRoot = false, reuse =
   });
   syncBuiltinESMExports();
   startSandboxCleanup(root);
-  t.after(() => {
-    stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports();
+  t.after(async () => {
+    await stopAllSandboxes(); t.mock.restoreAll(); syncBuiltinESMExports();
     rmSync(root, { recursive: true, force: true });
   });
   const operations = createDockerBashOperations({
@@ -109,7 +110,7 @@ for (const owner of ["", "node", "1000:0", "--privileged", "-1", "01", "1000\n0"
   });
 }
 
-test("every mutation retains symlink, non-directory and mount-redirect guards", () => {
+test("every mutation retains symlink, non-directory and mount-redirect guards", async () => {
   for (const operation of ["prepare", "chmod", "validate"] as const) {
     const script = repositoryStorageScript(false, operation);
     assert.ok(script.includes("[ ! -L /repos ] || fail"));

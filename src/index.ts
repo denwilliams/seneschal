@@ -8,6 +8,7 @@ import type { HarnessConfig } from "./config/schema.ts";
 import { SecretAdmin } from "./config/managed-env.ts";
 import { boundedShutdown } from "./util/shutdown.ts";
 import { startMemoryDiagnostics } from "./util/memory-diagnostics.ts";
+import { watchEventLoop } from "./util/loop-stall.ts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { loadConfig, REPO_ROOT } from "./config/load.ts";
 import { initializeOpenBao, mainProcessSecret, applyOpenBaoProviderKeys } from "./config/openbao.ts";
@@ -35,6 +36,7 @@ function requireEnv(config: HarnessConfig, name: string): string {
 async function main(): Promise<void> {
   assertSupportedNode();
   const stopMemoryDiagnostics = startMemoryDiagnostics(process.env.HARNESS_MEMORY_SAMPLE_SECONDS);
+  watchEventLoop(); // Always on: one warning line per stalled 10 s window, nothing otherwise.
   const { config, dataDir, configPath } = loadConfig(process.env.HARNESS_CONFIG);
   const secrets = new SecretAdmin(process.env.HARNESS_MANAGED_ENV_FILE, process.env.HARNESS_ALLOW_RESTART === "1" ? () => { void shutdown("Admin restart"); } : undefined);
   secrets.assertOutsideData(dataDir);

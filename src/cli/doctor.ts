@@ -169,15 +169,15 @@ async function main(): Promise<void> {
           console.log(`      MISSING: ${err instanceof Error ? err.message : String(err)}`);
           failed = true;
         }
-        if (!containerBackendAvailable(sandbox.mode)) {
-          console.log(`      MISSING: ${sandbox.mode} is not available/compatible, so bash cannot run here${sandbox.mode === "macos-container" ? " (requires native macOS 26+, container 1.6.1+ 1.x client/server, and container system start)" : sandbox.mode === "kiri" ? `: ${kiriUnavailableReason()}` : ""}`);
+        if (!await containerBackendAvailable(sandbox.mode)) {
+          console.log(`      MISSING: ${sandbox.mode} is not available/compatible, so bash cannot run here${sandbox.mode === "macos-container" ? " (requires native macOS 26+, container 1.6.1+ 1.x client/server, and container system start)" : sandbox.mode === "kiri" ? `: ${await kiriUnavailableReason()}` : ""}`);
           failed = true;
         } else if (hasDockerfile) {
           console.log(
             `      image is built from ${dockerfile}` +
-              `${sandboxImageExists(sandbox.image, sandbox.mode) ? "" : " — on the first bash command"}`,
+              `${await sandboxImageExists(sandbox.image, sandbox.mode) ? "" : " — on the first bash command"}`,
           );
-        } else if (!sandboxImageExists(sandbox.image, sandbox.mode)) {
+        } else if (!await sandboxImageExists(sandbox.image, sandbox.mode)) {
           console.log(
             `      MISSING: image "${sandbox.image}" — build it, or drop a Dockerfile in ${paths.root}`,
           );
