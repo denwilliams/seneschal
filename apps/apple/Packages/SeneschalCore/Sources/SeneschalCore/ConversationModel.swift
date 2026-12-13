@@ -14,6 +14,9 @@ public struct ConversationTiming: Sendable {
     public var reconnectDelay: @Sendable (Int) -> Duration
     public var uncertainRetryDelay: @Sendable (Int) -> Duration
     public var maxUncertainRetries: Int
+    /// A stream that greeted us and stayed open at least this long ended as the harness means it to (it closes every
+    /// stream after a minute). It is reopened at once and without a notice. Anything shorter is a fault and backs off.
+    public var routineStreamLife: Duration = .seconds(5)
     // The server shares its busy snapshot for 1 second. Start after that TTL and stop after five seconds.
     var speechRecheckInterval: Duration = .milliseconds(1_100)
     var speechCompletionWindow: Duration = .seconds(5)
@@ -39,6 +42,9 @@ public final class ConversationModel {
     public private(set) var state: ConversationState
     public private(set) var connection: ConnectionStatus = .idle
     public private(set) var loadError: HarnessError?
+    /// Why the live connection is down, when that is worth telling the person. Nil during the harness's routine
+    /// once-a-minute stream renewal, which is not a problem and shows nothing.
+    public private(set) var reconnectNotice: String?
     public private(set) var isLoadingOlder = false
     /// Attached only by an explicitly opted-in foreground client; absent on iOS and background conversations.
     public var spokenReplies: SpokenRepliesModel? {
@@ -58,6 +64,8 @@ public final class ConversationModel {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var historyGeneration = 0
+    /// The stream was reopened: the next page read replaces what is on screen instead of merging into it.
+    @ObservationIgnored private var needsBaseline = false
     @ObservationIgnored private var deliveries: [String: Task<Void, Never>] = [:]
 
     public init(channelId: String, threadKey: String, api: HarnessAPI, timing: ConversationTiming = ConversationTiming(), initialDraft: String = "", isMain: Bool? = nil,
@@ -85,6 +93,7 @@ public final class ConversationModel {
         streamTask?.cancel(); streamTask = nil
         cancelScheduledRefresh()
         connection = .idle
+        reconnectNotice = nil
         spokenReplies?.setEnabled(false)
         // The preview is only meaningful while the stream is attached.
         state.connectionReset()
@@ -96,6 +105,7 @@ public final class ConversationModel {
         stop()
         for task in deliveries.values { task.cancel() }
         deliveries = [:]
+        needsBaseline = false
         state = ConversationState()
         composerText = ""; loadError = nil
     }
@@ -104,10 +114,13 @@ public final class ConversationModel {
         var attempt = 0
         while !Task.isCancelled {
             var failure = "The live connection closed."
+            let opened = ContinuousClock.now
+            var greeted = false
             do {
                 for try await event in api.events(channelId: channelId, threadKey: threadKey) {
                     if Task.isCancelled { return }
                     attempt = 0
+                    greeted = true
                     handle(event)
                 }
             } catch let error as HarnessError { failure = error.userMessage
@@ -117,10 +130,16 @@ public final class ConversationModel {
             historyGeneration += 1
             cancelScheduledRefresh()
             isLoadingOlder = false
-            state = ConversationState()
+            // What is on screen stays readable while the stream is reopened. Only the live preview is dropped now; the
+            // first page read on the new stream then replaces the history whole, so nothing from before can mix into it.
+            state.connectionReset()
+            needsBaseline = true
             spokenReplies?.resetConnection()
             connection = .reconnecting(failure)
+            let routine = greeted && ContinuousClock.now - opened >= timing.routineStreamLife
+            if !routine { reconnectNotice = failure }
             onTreeChanged()
+            if routine { continue }
             attempt += 1
             try? await Task.sleep(for: timing.reconnectDelay(attempt))
         }
@@ -131,6 +150,7 @@ public final class ConversationModel {
         case .hello:
             spokenReplies?.resetConnection()
             connection = .live
+            reconnectNotice = nil
             // (Re)attached: read the authoritative snapshot rather than trusting anything remembered from before.
             requestRefresh()
         case .thread:
@@ -199,6 +219,7 @@ public final class ConversationModel {
         do {
             let page = try await api.transcript(channelId: channelId, threadKey: threadKey, before: nil, limit: nil)
             guard isCurrentHistoryRead(generation) else { return }
+            if needsBaseline { needsBaseline = false; state.rebaseline() }
             state.applyNewest(page)
             if let speech, let speechEpoch, spokenReplies === speech {
                 speech.receive(page, epoch: speechEpoch, completionID: speechCompletion)
@@ -212,7 +233,7 @@ public final class ConversationModel {
     }
 
     public func loadOlder() async {
-        guard canReadHistory, !Task.isCancelled, let cursor = state.olderCursor, !isLoadingOlder else { return }
+        guard canReadHistory, !needsBaseline, !Task.isCancelled, let cursor = state.olderCursor, !isLoadingOlder else { return }
         let generation = historyGeneration
         isLoadingOlder = true
         defer { if generation == historyGeneration { isLoadingOlder = false } }

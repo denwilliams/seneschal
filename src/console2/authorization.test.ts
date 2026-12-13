@@ -9,7 +9,7 @@ import { ChannelActivityLog } from "../agent/activity.ts";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { ArtifactServer } from "../artifacts/server.ts";
 import { EventHub } from "./events.ts";
-import { authorizedSource, MEMBERSHIP_TTL_MS, SlackChannelAccess, type MembershipSlack } from "./authorization.ts";
+import { authorizedSource, MEMBERSHIP_REFRESH_MS, MEMBERSHIP_RETRY_MS, MEMBERSHIP_TTL_MS, SlackChannelAccess, type MembershipSlack } from "./authorization.ts";
 import { CompanionRefusal } from "./source.ts";
 import { fixture, roots, SECRET } from "./fixture.ts";
 
@@ -214,6 +214,92 @@ test("bounded evidence fails closed for missing scopes, unknown privacy, wrong w
   outage.fail(); outage.expire(); assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), false);
   const loop = evidence(); loop.slack.conversations.members = async () => ({ ok: true, members: [], response_metadata: { next_cursor: "repeat" } });
   assert.equal(await loop.policy.canRead("CPRIVATE", "UMEMBER"), false);
+});
+
+/** A Slack whose clock and failures the test drives, counting every call it receives. */
+function countedSlack() {
+  const state = { now: 0, failure: undefined as unknown, member: true, calls: { auth: 0, info: 0, users: 0, members: 0 } };
+  const answer = <T>(value: T): T => { if (state.failure) throw state.failure; return value; };
+  const slack: MembershipSlack = {
+    auth: { test: async () => { state.calls.auth++; return answer({ ok: true, team_id: "TTEST" }); } },
+    users: { info: async ({ user }) => { state.calls.users++; return answer({ ok: true, user: { id: user, team_id: "TTEST" } }); } },
+    conversations: {
+      info: async ({ channel }) => { state.calls.info++; return answer({ ok: true, channel: { id: channel, is_private: channel !== "CPUBLIC1", context_team_id: "TTEST" } }); },
+      members: async () => { state.calls.members++; return answer({ ok: true, members: state.member ? ["UMEMBER"] : [] }); },
+    },
+  };
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  return { state, policy: new SlackChannelAccess(slack, () => state.now), settle };
+}
+const timeout = () => Object.assign(new Error("The operation was aborted due to a timeout"), { name: "TimeoutError" });
+
+test("a grant is checked again from half its lifetime, so one failed Slack call does not hide the channel", async () => {
+  const s = countedSlack();
+  assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  s.state.now = MEMBERSHIP_REFRESH_MS - 1;
+  assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true); await s.settle();
+  assert.equal(s.state.calls.info, 1, "young evidence is not asked about again");
+
+  // Slack times out while the evidence is still valid: the grant stands, and the check waits before it is repeated.
+  s.state.now = MEMBERSHIP_REFRESH_MS; s.state.failure = timeout();
+  for (let i = 0; i < 20; i++) assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  await s.settle();
+  assert.equal(s.state.calls.info, 2, "twenty callers in the same moment cost one failed check");
+  s.state.now += MEMBERSHIP_RETRY_MS - 1;
+  assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true); await s.settle();
+  assert.equal(s.state.calls.info, 2, "no retry before the wait is over");
+
+  // Slack is back: the next check replaces the evidence before the old one runs out.
+  s.state.now += 1; s.state.failure = undefined;
+  assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true); await s.settle();
+  assert.equal(s.state.calls.info, 3);
+  s.state.now = MEMBERSHIP_TTL_MS + 1;
+  assert.equal(await s.policy.canRead("CPRIVATE", "UMEMBER"), true, "the newer evidence carries past the first deadline");
+  assert.ok(s.policy.validUntil("CPRIVATE", "UMEMBER")! > Date.now() + MEMBERSHIP_REFRESH_MS / 2);
+});
+
+test("an outage never extends a grant past its deadline, and a refusal found by the early check applies at once", async () => {
+  const outage = countedSlack();
+  assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  outage.state.failure = timeout();
+  for (outage.state.now = MEMBERSHIP_REFRESH_MS; outage.state.now < MEMBERSHIP_TTL_MS; outage.state.now += 1000) {
+    assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), true); await outage.settle();
+  }
+  assert.ok(outage.state.calls.info <= 1 + Math.ceil((MEMBERSHIP_TTL_MS - MEMBERSHIP_REFRESH_MS) / MEMBERSHIP_RETRY_MS), "retries are spaced out");
+  outage.state.now = MEMBERSHIP_TTL_MS;
+  assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), false, "expired evidence is never used");
+  const failedChecks = outage.state.calls.auth + outage.state.calls.info;
+  for (let i = 0; i < 20; i++) assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), false);
+  assert.equal(outage.state.calls.auth + outage.state.calls.info, failedChecks, "a denied poller does not hammer Slack during the outage");
+
+  const revoked = countedSlack();
+  assert.equal(await revoked.policy.canRead("CPRIVATE", "UMEMBER"), true);
+  revoked.state.member = false; revoked.state.now = MEMBERSHIP_REFRESH_MS;
+  assert.equal(await revoked.policy.canRead("CPRIVATE", "UMEMBER"), true, "the answer in hand stands while Slack is asked");
+  await revoked.settle();
+  assert.equal(await revoked.policy.canRead("CPRIVATE", "UMEMBER"), false, "removal is seen at the early check, not at expiry");
+});
+
+test("checks are shared: one round per channel however many ask, one workspace lookup, and a refusal from Slack is remembered", async () => {
+  const s = countedSlack();
+  const answers = await Promise.all(Array.from({ length: 30 }, (_, i) => s.policy.canRead(i % 2 ? "CPRIVATE" : "CPUBLIC1", "UMEMBER")));
+  assert.ok(answers.every(Boolean));
+  assert.deepEqual(s.state.calls, { auth: 1, info: 2, users: 1, members: 1 });
+
+  // A channel the bot cannot see is an answer, not an error to retry on every poll.
+  const hidden = countedSlack();
+  hidden.state.failure = Object.assign(new Error("An API error occurred: channel_not_found"), { code: "slack_webapi_platform_error", data: { ok: false, error: "channel_not_found" } });
+  for (let i = 0; i < 10; i++) { hidden.state.now += 1000; assert.equal(await hidden.policy.canRead("CGONE", "UMEMBER"), false); }
+  assert.equal(hidden.state.calls.auth + hidden.state.calls.info, 1);
+
+  // A rate limit waits as long as Slack asked.
+  const limited = countedSlack();
+  limited.state.failure = Object.assign(new Error("rate limited"), { code: "slack_webapi_rate_limited_error", retryAfter: 20 });
+  assert.equal(await limited.policy.canRead("CPUBLIC1"), false);
+  limited.state.failure = undefined; limited.state.now = 19_000;
+  assert.equal(await limited.policy.canRead("CPUBLIC1"), false);
+  limited.state.now = 20_000;
+  assert.equal(await limited.policy.canRead("CPUBLIC1"), true);
 });
 
 test("HTTP global SSE sees only viewer-visible changes; channel streams revoke and reconnect without leaking private deltas", async () => {

@@ -78,28 +78,26 @@ final class ConversationModelTests: XCTestCase {
         await waitUntil("initial baseline") { model.state.loadedOnce }
 
         // A caller-owned refresh has no link to the model's scheduled refresh task.
+        api.entries.append(entry(9, .assistant, "Synthetic entry only the old read saw"))
         let refresh = Task { await model.refresh() }
         await waitUntil("old page captured") { api.transcriptReads == 2 }
         api.dropStream()
         await waitUntil("reopened stream without hello") { api.eventsOpened == 2 }
         if case .reconnecting = model.connection {} else { XCTFail("expected reconnecting before hello") }
-        XCTAssertTrue(model.state.entries.isEmpty)
-        XCTAssertFalse(model.state.loadedOnce)
+        XCTAssertEqual(model.state.entries.map(\.entryId), [1], "what was on screen stays readable while the stream is reopened")
 
         await stale.release()
         await refresh.value
-        XCTAssertTrue(model.state.entries.isEmpty, "the old page must not repopulate cleared history")
-        XCTAssertFalse(model.state.loadedOnce)
+        XCTAssertEqual(model.state.entries.map(\.entryId), [1], "a page read on the old stream must not be applied")
 
         await model.refresh()
         XCTAssertEqual(api.transcriptReads, 2, "a new read must wait for the replacement stream's hello")
-        XCTAssertTrue(model.state.entries.isEmpty)
-        XCTAssertFalse(model.state.loadedOnce)
+        XCTAssertEqual(model.state.entries.map(\.entryId), [1])
 
         api.entries = [entry(2, .assistant, "Synthetic replacement baseline")]
         api.emit(ConsoleEvent(type: .hello))
         await waitUntil("replacement baseline") { model.state.entries.map(\.entryId) == [2] }
-        XCTAssertTrue(model.state.loadedOnce)
+        XCTAssertTrue(model.state.loadedOnce, "the new baseline replaces the old history; it is not merged into it")
     }
 
     func testReconnectBaselineDoesNotWaitForStaleScheduledReadOrReuseOldPagination() async {
@@ -147,6 +145,45 @@ final class ConversationModelTests: XCTestCase {
         await waitUntil("reopened") { api.eventsOpened >= 2 && model.connection == .live }
         model.stop()
         XCTAssertEqual(model.connection, .idle)
+    }
+
+    func testRoutineStreamRenewalIsQuietKeepsHistoryAndAnUnconfirmedMessage() async {
+        let api = StubAPI()
+        api.entries = [entry(1, .assistant, "Synthetic earlier reply")]
+        // The first send never gets an answer while the stream renews; the message must not vanish from the screen.
+        api.onSend = { attempt, _ in if attempt == 1 { throw HarnessError.transport("The request timed out.") } }
+        var timing = ConversationTiming(reconnectDelay: { _ in .seconds(60) }, uncertainRetryDelay: { _ in .seconds(60) })
+        timing.routineStreamLife = .zero
+        let model = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: timing)
+        model.start()
+        defer { model.stop() }
+        await waitUntil("live") { model.connection == .live && model.state.loadedOnce }
+        model.composerText = "hi"
+        let id = model.send()
+        await waitUntil("unconfirmed") { model.state.outgoing.first?.delivery == .uncertain }
+
+        // The harness closes every stream after a minute. That is not a fault: no backoff, no banner, nothing blanked.
+        api.dropStream()
+        await waitUntil("reopened at once") { api.eventsOpened == 2 && model.connection == .live }
+        XCTAssertNil(model.reconnectNotice)
+        await waitUntil("fresh baseline") { api.transcriptReads >= 2 }
+        await settle()
+        XCTAssertEqual(model.state.entries.map(\.entryId), [1])
+        XCTAssertEqual(model.state.outgoing.map(\.id), [id], "a message still being delivered survives the renewal")
+        XCTAssertEqual(model.composerText, "")
+    }
+
+    func testAStreamThatFailsStraightAwayBacksOffAndSaysWhy() async {
+        let api = StubAPI()
+        api.sendHello = false
+        let model = ConversationModel(channelId: "C1", threadKey: "main", api: api, timing: ConversationTiming(reconnectDelay: { _ in .seconds(60) }))
+        model.start()
+        defer { model.stop() }
+        await waitUntil("opened") { api.eventsOpened == 1 }
+        api.dropStream(error: HarnessError.transport("offline"))
+        await waitUntil("notice") { model.reconnectNotice != nil }
+        await settle()
+        XCTAssertEqual(api.eventsOpened, 1, "a stream that never worked is not reopened in a tight loop")
     }
 
     func testResyncDropsThePreviewAndRereads() async {

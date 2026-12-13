@@ -30,7 +30,7 @@ struct PhoneRootView: View {
                             NavigationLink(value: project.id) { ProjectRow(project: project) }
                         }
                     } footer: {
-                        Text(app.treeError == nil ? app.harnessName : "The harness is not reachable. Showing the last list.")
+                        Text(app.treeError == nil ? app.harnessName : (app.projects.isEmpty ? "The harness is not reachable. Trying again." : "The harness is not reachable. Showing the last list."))
                     }
                 }
                 .navigationTitle("Projects")

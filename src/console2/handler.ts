@@ -244,10 +244,14 @@ export async function handleConsole2(route: Console2Route, req: IncomingMessage,
       if (channelId && !findChannel(source, channelId)) return sendJson(res, 404, { error: "Not found" });
       ctx = { ...ctx, source };
       responseAuthorization.set(res, source.authorizationValid!);
-      // Slow reads/streams are not indefinite authorization. Reconnects must verify afresh.
-      const deadline = setTimeout(() => res.destroy(), Math.max(1, source.authorizationExpiresAt! - Date.now()));
-      deadline.unref();
-      res.once("close", () => clearTimeout(deadline));
+      // Slow reads/streams are not indefinite authorization. Reconnects must verify afresh. A write is different: it was
+      // authorized when it was admitted and its answer is a receipt, so cutting it off would not undo it. It would only
+      // leave the sender unable to tell whether a message that may take seconds to reach Slack was delivered.
+      if (req.method !== "POST") {
+        const deadline = setTimeout(() => res.destroy(), Math.max(1, source.authorizationExpiresAt! - Date.now()));
+        deadline.unref();
+        res.once("close", () => clearTimeout(deadline));
+      }
     }
     await respond(route, req, res, ctx, query);
   } catch (error) {

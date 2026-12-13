@@ -21,7 +21,7 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if case .reconnecting = model.connection {
+            if model.reconnectNotice != nil {
                 Banner(icon: "wifi.exclamationmark", text: "Reconnecting. History is re-read when the connection returns.")
             }
             content

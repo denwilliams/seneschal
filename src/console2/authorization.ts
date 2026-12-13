@@ -5,6 +5,10 @@ import { listChannels } from "./data.ts";
 
 /** Positive evidence is never used after this deadline, including during Slack outages. */
 export const MEMBERSHIP_TTL_MS = 60_000;
+/** A grant is checked again from this age on, in the background, so a new answer is usually in hand before the old one expires. */
+export const MEMBERSHIP_REFRESH_MS = 30_000;
+/** How long a check that got no answer from Slack waits before it is tried again. */
+export const MEMBERSHIP_RETRY_MS = 5_000;
 export interface ChannelAccess {
   /** Authenticated bot installation, not a client-supplied team/user/channel claim. */
   canRead(channelId: string, userId?: string): Promise<boolean>;
@@ -22,12 +26,36 @@ export interface MembershipSlack {
   users: { info(args: { user: string }): Promise<{ ok?: boolean; user?: { id?: string; team_id?: string; deleted?: boolean } }> };
 }
 
-/** One instance per bot installation. No stale-while-error, no bot-membership shortcut, no unbounded pagination. */
+/** Slack answered, and the answer is no. Anything else that throws (a timeout, a rate limit, a dropped connection) says nothing. */
+const TRANSIENT_PLATFORM_ERRORS = new Set(["internal_error", "fatal_error", "service_unavailable", "request_timeout", "ratelimited", "rate_limited"]);
+function slackRefused(error: unknown): boolean {
+  const failure = error as { code?: unknown; data?: { error?: unknown } } | null;
+  return failure?.code === "slack_webapi_platform_error" && typeof failure.data?.error === "string" && !TRANSIENT_PLATFORM_ERRORS.has(failure.data.error);
+}
+function retryAfterMs(error: unknown): number | undefined {
+  const seconds = (error as { retryAfter?: unknown } | null)?.retryAfter;
+  return typeof seconds === "number" && seconds > 0 ? Math.min(seconds * 1000, MEMBERSHIP_TTL_MS) : undefined;
+}
+
+type Verdict = "allowed" | "denied" | "unknown";
+
+/**
+ * One instance per bot installation. No stale-while-error past the deadline, no bot-membership shortcut, no unbounded pagination.
+ *
+ * Evidence is asked for again from half its lifetime on, while it is still valid, so one slow or failed Slack call does
+ * not hide every channel: the old answer serves until its own deadline and never a moment longer. Callers that ask
+ * while a check is in flight share it, and a check that got no answer is not repeated for a few seconds, so the
+ * console's polling cannot turn one Slack hiccup into a burst that Slack then rate limits.
+ */
 export class SlackChannelAccess implements ChannelAccess {
-  private cache = new Map<string, { until: number; allowed: boolean }>();
+  private cache = new Map<string, { until: number; refreshAt: number; allowed: boolean }>();
+  private pending = new Map<string, Promise<boolean>>();
+  private retryAt = new Map<string, number>();
+  private team?: { until: number; id: string };
+  private teamPending?: Promise<string | undefined>;
   private generation?: string;
   configuration(config: string): void {
-    if (this.generation !== config) { this.cache.clear(); this.generation = config; }
+    if (this.generation !== config) { this.cache.clear(); this.pending.clear(); this.retryAt.clear(); this.team = undefined; this.teamPending = undefined; this.generation = config; }
   }
   private readonly slack: MembershipSlack;
   private readonly now: () => number;
@@ -36,41 +64,94 @@ export class SlackChannelAccess implements ChannelAccess {
   async canRead(channelId: string, userId?: string): Promise<boolean> {
     // Cache keys include identity; workspace is isolated by the authenticated client instance.
     const key = `${channelId}:${userId ?? ""}`;
+    const now = this.now();
     const hit = this.cache.get(key);
-    if (hit && this.now() < hit.until) return hit.allowed;
+    const resting = now < (this.retryAt.get(key) ?? 0);
+    if (hit && now < hit.until) {
+      // Still inside its lifetime. Ask Slack again in the background once it is half spent; this answer stands meanwhile.
+      if (now >= hit.refreshAt && !resting) void this.verify(key, channelId, userId);
+      return hit.allowed;
+    }
+    if (resting) return false;
+    return this.verify(key, channelId, userId);
+  }
+
+  /** One Slack round per key at a time. Never rejects. */
+  private verify(key: string, channelId: string, userId: string | undefined): Promise<boolean> {
+    const running = this.pending.get(key);
+    if (running) return running;
     const started = this.now();
     const generation = this.generation;
-    let allowed = false;
+    const run = this.ask(channelId, userId).then(({ verdict, retryMs }) => {
+      if (generation !== this.generation) return false;
+      const now = this.now();
+      if (verdict === "unknown") {
+        // No answer is neither a grant nor a refusal: evidence that is still valid stands until its own deadline.
+        if (this.retryAt.size >= 10_000) this.retryAt.clear();
+        this.retryAt.set(key, now + (retryMs ?? MEMBERSHIP_RETRY_MS));
+        const hit = this.cache.get(key);
+        return !!hit && now < hit.until && hit.allowed;
+      }
+      this.retryAt.delete(key);
+      const until = started + MEMBERSHIP_TTL_MS;
+      if (now >= until) { this.cache.delete(key); return false; }
+      // Bounded memory; eviction only causes fresh verification.
+      if (this.cache.size >= 10_000) this.cache.clear();
+      const allowed = verdict === "allowed";
+      // A refusal is not asked about again before it expires; a grant is, from half its lifetime.
+      this.cache.set(key, { until, refreshAt: allowed ? started + MEMBERSHIP_REFRESH_MS : until, allowed });
+      return allowed;
+    }).finally(() => { if (this.pending.get(key) === run) this.pending.delete(key); });
+    this.pending.set(key, run);
+    return run;
+  }
+
+  /** The bot's own workspace, asked once for every channel checked in the same minute. A failure is never remembered. */
+  private workspace(): Promise<string | undefined> {
+    const started = this.now();
+    if (this.team && started < this.team.until) return Promise.resolve(this.team.id);
+    if (this.teamPending) return this.teamPending;
+    const generation = this.generation;
+    const run = this.slack.auth.test().then(auth => {
+      if (!auth.ok || !auth.team_id) return undefined;
+      if (generation === this.generation) this.team = { until: started + MEMBERSHIP_TTL_MS, id: auth.team_id };
+      return auth.team_id;
+    }).finally(() => { if (this.teamPending === run) this.teamPending = undefined; });
+    this.teamPending = run;
+    return run;
+  }
+
+  private async ask(channelId: string, userId: string | undefined): Promise<{ verdict: Verdict; retryMs?: number }> {
     try {
-      const auth = await this.slack.auth.test();
-      if (!auth.ok || !auth.team_id) return false;
+      const team = await this.workspace();
+      if (!team) return { verdict: "unknown" };
       const info = await this.slack.conversations.info({ channel: channelId });
       const channel = info.channel;
       if (!info.ok || channel?.id !== channelId || typeof channel.is_private !== "boolean"
         || channel.is_im || channel.is_mpim || channelId.startsWith("D")
-        || (channel.context_team_id && channel.context_team_id !== auth.team_id)) return false;
-      if (!channel.is_private) allowed = true;
-      else if (userId) {
-        const person = await this.slack.users.info({ user: userId });
-        if (!person.ok || person.user?.id !== userId || person.user.deleted || person.user.team_id !== auth.team_id) return false;
-        const cursors = new Set<string>();
-        let cursor: string | undefined;
-        do {
-          const page = await this.slack.conversations.members({ channel: channelId, limit: 200, ...(cursor ? { cursor } : {}) });
-          if (!page.ok || !Array.isArray(page.members)) return false;
-          if (page.members.includes(userId)) { allowed = true; break; }
-          cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-          if (cursor && (cursors.has(cursor) || cursors.size >= 1000)) return false;
-          if (cursor) cursors.add(cursor);
-        } while (cursor);
-      }
-    } catch { return false; } // Missing scopes, timeouts and API failures disclose nothing and never grant access.
-    const until = started + MEMBERSHIP_TTL_MS;
-    if (this.now() >= until || generation !== this.generation) return false;
-    // Bounded memory; eviction only causes fresh verification.
-    if (this.cache.size >= 10_000) this.cache.clear();
-    this.cache.set(key, { until, allowed });
-    return allowed;
+        || (channel.context_team_id && channel.context_team_id !== team)) return { verdict: "denied" };
+      if (!channel.is_private) return { verdict: "allowed" };
+      if (!userId) return { verdict: "denied" };
+      const person = await this.slack.users.info({ user: userId });
+      if (!person.ok || person.user?.id !== userId || person.user.deleted || person.user.team_id !== team) return { verdict: "denied" };
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await this.slack.conversations.members({ channel: channelId, limit: 200, ...(cursor ? { cursor } : {}) });
+        if (!page.ok || !Array.isArray(page.members)) return { verdict: "denied" };
+        if (page.members.includes(userId)) return { verdict: "allowed" };
+        cursor = page.response_metadata?.next_cursor?.trim() || undefined;
+        if (cursor && (cursors.has(cursor) || cursors.size >= 1000)) return { verdict: "denied" };
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      return { verdict: "denied" };
+    } catch (error) {
+      // Missing scopes, unknown channels and other answers from Slack are refusals. Timeouts and rate limits disclose
+      // nothing and never grant access; they are only asked about again a little later.
+      if (slackRefused(error)) return { verdict: "denied" };
+      const retryMs = retryAfterMs(error);
+      return { verdict: "unknown", ...(retryMs ? { retryMs } : {}) };
+    }
   }
 }
 
