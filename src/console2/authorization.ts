@@ -3,10 +3,15 @@ import type { AccessIdentity } from "../console/cloudflare-access.ts";
 import type { Console2Source } from "./source.ts";
 import { listChannels } from "./data.ts";
 
-/** Positive evidence is never used after this deadline, including during Slack outages. */
-export const MEMBERSHIP_TTL_MS = 60_000;
-/** A grant is checked again from this age on, in the background, so a new answer is usually in hand before the old one expires. */
-export const MEMBERSHIP_REFRESH_MS = 30_000;
+/**
+ * How long a grant lives unless `webConsole.membershipTtlSeconds` says otherwise. Positive evidence is never used after
+ * its deadline, including during Slack outages.
+ */
+export const MEMBERSHIP_TTL_MS = 3_600_000;
+/** A grant is checked again from half its lifetime on, in the background, so a new answer is usually in hand before the old one expires. */
+export const MEMBERSHIP_REFRESH_MS = MEMBERSHIP_TTL_MS / 2;
+/** A refusal is short-lived whatever the grant lifetime, so someone added to a channel sees it within a minute. */
+export const MEMBERSHIP_DENIAL_TTL_MS = 60_000;
 /** How long a check that got no answer from Slack waits before it is tried again. */
 export const MEMBERSHIP_RETRY_MS = 5_000;
 export interface ChannelAccess {
@@ -14,6 +19,8 @@ export interface ChannelAccess {
   canRead(channelId: string, userId?: string): Promise<boolean>;
   configuration?(config: string): void;
   validUntil?(channelId: string, userId?: string): number | undefined;
+  /** How long a grant lives, in milliseconds. */
+  lifetimeMs?(): number;
 }
 
 /** Small structural seam keeps tests synthetic and avoids token-bearing objects in diagnostics. */
@@ -43,7 +50,8 @@ type Verdict = "allowed" | "denied" | "unknown";
  * One instance per bot installation. No stale-while-error past the deadline, no bot-membership shortcut, no unbounded pagination.
  *
  * Evidence is asked for again from half its lifetime on, while it is still valid, so one slow or failed Slack call does
- * not hide every channel: the old answer serves until its own deadline and never a moment longer. Callers that ask
+ * not hide every channel: the old answer serves until its own deadline and never a moment longer. Someone removed
+ * from a private channel therefore keeps access for up to the grant lifetime (an hour by default). Callers that ask
  * while a check is in flight share it, and a check that got no answer is not repeated for a few seconds, so the
  * console's polling cannot turn one Slack hiccup into a burst that Slack then rate limits.
  */
@@ -59,7 +67,10 @@ export class SlackChannelAccess implements ChannelAccess {
   }
   private readonly slack: MembershipSlack;
   private readonly now: () => number;
-  constructor(slack: MembershipSlack, now = Date.now) { this.slack = slack; this.now = now; }
+  private readonly ttl: () => number;
+  /** `ttlMs` is read at every check, so a configuration reload takes effect without a new instance. */
+  constructor(slack: MembershipSlack, now = Date.now, ttlMs: () => number = () => MEMBERSHIP_TTL_MS) { this.slack = slack; this.now = now; this.ttl = ttlMs; }
+  lifetimeMs(): number { return this.ttl(); }
   validUntil(channelId: string, userId?: string): number | undefined { const until = this.cache.get(`${channelId}:${userId ?? ""}`)?.until; return until === undefined ? undefined : Date.now() + Math.max(0, until - this.now()); }
   async canRead(channelId: string, userId?: string): Promise<boolean> {
     // Cache keys include identity; workspace is isolated by the authenticated client instance.
@@ -93,13 +104,14 @@ export class SlackChannelAccess implements ChannelAccess {
         return !!hit && now < hit.until && hit.allowed;
       }
       this.retryAt.delete(key);
-      const until = started + MEMBERSHIP_TTL_MS;
+      const allowed = verdict === "allowed";
+      const ttl = this.ttl();
+      const until = started + (allowed ? ttl : Math.min(ttl, MEMBERSHIP_DENIAL_TTL_MS));
       if (now >= until) { this.cache.delete(key); return false; }
       // Bounded memory; eviction only causes fresh verification.
       if (this.cache.size >= 10_000) this.cache.clear();
-      const allowed = verdict === "allowed";
       // A refusal is not asked about again before it expires; a grant is, from half its lifetime.
-      this.cache.set(key, { until, refreshAt: allowed ? started + MEMBERSHIP_REFRESH_MS : until, allowed });
+      this.cache.set(key, { until, refreshAt: allowed ? started + ttl / 2 : until, allowed });
       return allowed;
     }).finally(() => { if (this.pending.get(key) === run) this.pending.delete(key); });
     this.pending.set(key, run);
@@ -114,7 +126,7 @@ export class SlackChannelAccess implements ChannelAccess {
     const generation = this.generation;
     const run = this.slack.auth.test().then(auth => {
       if (!auth.ok || !auth.team_id) return undefined;
-      if (generation === this.generation) this.team = { until: started + MEMBERSHIP_TTL_MS, id: auth.team_id };
+      if (generation === this.generation) this.team = { until: started + this.ttl(), id: auth.team_id };
       return auth.team_id;
     }).finally(() => { if (this.teamPending === run) this.teamPending = undefined; });
     this.teamPending = run;
@@ -176,8 +188,9 @@ export async function authorizedSource(source: Console2Source, identity?: Access
   const access = source.channelAccess;
   access?.configuration?.(initialRevision);
   const started = Date.now();
+  const ttl = access?.lifetimeMs?.() ?? MEMBERSHIP_TTL_MS;
   const visible = new Set<string>();
-  let expiresAt = started + MEMBERSHIP_TTL_MS;
+  let expiresAt = started + ttl;
   await Promise.all(listChannels(source).map(async channel => {
     if (channel.linkable && !channel.isDm && await access?.canRead(channel.id, userId)) {
       visible.add(channel.id);
@@ -185,7 +198,7 @@ export async function authorizedSource(source: Console2Source, identity?: Access
     }
   }));
   // A mapping/config reload while Slack was in flight invalidates this snapshot.
-  if (revision() !== initialRevision || mappedSlackUser(source, identity) !== userId || Date.now() - started >= MEMBERSHIP_TTL_MS) visible.clear();
+  if (revision() !== initialRevision || mappedSlackUser(source, identity) !== userId || Date.now() - started >= ttl) visible.clear();
   const valid = () => Date.now() < expiresAt && revision() === initialRevision;
   const permitted = (id: string) => valid() && visible.has(id);
   return { ...source, authorizationExpiresAt: expiresAt, authorizationValid: valid, visibleChannel: permitted, channels: () => source.channels().filter(c => permitted(c.id)),

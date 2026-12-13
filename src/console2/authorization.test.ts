@@ -9,7 +9,7 @@ import { ChannelActivityLog } from "../agent/activity.ts";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { ArtifactServer } from "../artifacts/server.ts";
 import { EventHub } from "./events.ts";
-import { authorizedSource, MEMBERSHIP_REFRESH_MS, MEMBERSHIP_RETRY_MS, MEMBERSHIP_TTL_MS, SlackChannelAccess, type MembershipSlack } from "./authorization.ts";
+import { authorizedSource, MEMBERSHIP_DENIAL_TTL_MS, MEMBERSHIP_REFRESH_MS, MEMBERSHIP_RETRY_MS, MEMBERSHIP_TTL_MS, SlackChannelAccess, type MembershipSlack } from "./authorization.ts";
 import { CompanionRefusal } from "./source.ts";
 import { fixture, roots, SECRET } from "./fixture.ts";
 
@@ -262,7 +262,7 @@ test("an outage never extends a grant past its deadline, and a refusal found by 
   const outage = countedSlack();
   assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), true);
   outage.state.failure = timeout();
-  for (outage.state.now = MEMBERSHIP_REFRESH_MS; outage.state.now < MEMBERSHIP_TTL_MS; outage.state.now += 1000) {
+  for (outage.state.now = MEMBERSHIP_REFRESH_MS; outage.state.now < MEMBERSHIP_TTL_MS; outage.state.now += MEMBERSHIP_RETRY_MS / 5) {
     assert.equal(await outage.policy.canRead("CPRIVATE", "UMEMBER"), true); await outage.settle();
   }
   assert.ok(outage.state.calls.info <= 1 + Math.ceil((MEMBERSHIP_TTL_MS - MEMBERSHIP_REFRESH_MS) / MEMBERSHIP_RETRY_MS), "retries are spaced out");
@@ -291,6 +291,19 @@ test("checks are shared: one round per channel however many ask, one workspace l
   hidden.state.failure = Object.assign(new Error("An API error occurred: channel_not_found"), { code: "slack_webapi_platform_error", data: { ok: false, error: "channel_not_found" } });
   for (let i = 0; i < 10; i++) { hidden.state.now += 1000; assert.equal(await hidden.policy.canRead("CGONE", "UMEMBER"), false); }
   assert.equal(hidden.state.calls.auth + hidden.state.calls.info, 1);
+  // A refusal is short-lived whatever the grant lifetime: someone added to a channel is not kept out for an hour.
+  hidden.state.failure = undefined; hidden.state.now = 1000 + MEMBERSHIP_DENIAL_TTL_MS;
+  assert.equal(await hidden.policy.canRead("CGONE", "UMEMBER"), true);
+
+  // The grant lifetime is the operator's to set, and is read at every check.
+  let ttl = 120_000;
+  const tuned = countedSlack();
+  const policy = new SlackChannelAccess({ auth: { test: async () => ({ ok: true, team_id: "TTEST" }) }, users: { info: async ({ user }) => ({ ok: true, user: { id: user, team_id: "TTEST" } }) },
+    conversations: { info: async ({ channel }) => ({ ok: true, channel: { id: channel, is_private: false } }), members: async () => ({ ok: true, members: [] }) } }, () => tuned.state.now, () => ttl);
+  assert.equal(policy.lifetimeMs(), 120_000);
+  assert.equal(await policy.canRead("CPUBLIC1"), true);
+  assert.equal(policy.validUntil("CPUBLIC1")! > Date.now() + 100_000, true);
+  ttl = 600_000; assert.equal(policy.lifetimeMs(), 600_000);
 
   // A rate limit waits as long as Slack asked.
   const limited = countedSlack();

@@ -109,7 +109,7 @@ Until the companion route below is turned on, no HTTP route accepts a message: t
 - Host allow-list (loopback, the bind host, the configured base URL host) and an Origin check.
 - Optional Cloudflare Access, verified by the harness on every request (`src/console/cloudflare-access.ts`).
 - The MCP endpoint has its own bearer token, unrelated to the app.
-- Shared APIs verify Slack privacy and human membership server-side for every channel, including listings, workflow metadata, writes, streams and artifact downloads. DMs are omitted. See [Private-channel access](private-channel-access.md) for scopes, identity mapping, migration, bounded 60-second evidence and outage behavior.
+- Shared APIs verify Slack privacy and human membership server-side for every channel, including listings, workflow metadata, writes, streams and artifact downloads. DMs are omitted. See [Private-channel access](private-channel-access.md) for scopes, identity mapping, migration, the configurable evidence lifetime (one hour by default) and outage behavior.
 - Private reads require verified Access identity and `companion.users` mapping even when sending is disabled. Full configuration/secret administration separately requires `webConsole.operatorEmails`; this never bypasses membership.
 - Native content/drafts are memory-only; denied reads, revocation, sign-out and account changes clear retained sensitive models and subscriptions. A dropped connection or a failed read keeps what is on screen and retries; with the harness unreachable for two minutes everything is cleared. Previously exported copies cannot be erased remotely.
 
