@@ -99,7 +99,34 @@ xcodebuild -project Seneschal.xcodeproj -scheme SeneschalMac -derivedDataPath bu
 xcodebuild -project Seneschal.xcodeproj -scheme SeneschalPhone -destination 'generic/platform=iOS Simulator' -derivedDataPath build build
 ```
 
-Local builds are signed ad hoc. No Developer ID certificate or provisioning is configured.
+Builds are signed ad hoc for local use unless you add a team. To sign with your own team, copy
+`Config/Signing.local.xcconfig.example` to `Config/Signing.local.xcconfig` (ignored by git) and put
+your team ID in it. Both apps use one bundle ID, `dev.denw.seneschal`, so they share one App
+Store Connect record.
+
+## TestFlight
+
+`.github/workflows/testflight.yml` archives both apps and uploads them to App Store Connect when a
+push to `main` changes the app sources, or when run by hand from the Actions tab. It never runs for
+pull requests. It needs four repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_TEAM_ID` | The ten character team ID (developer.apple.com, Membership details). |
+| `ASC_KEY_ID` | Key ID of an App Store Connect API key with the Admin role. |
+| `ASC_ISSUER_ID` | Issuer ID shown above the key list. |
+| `ASC_KEY_P8` | The whole contents of the downloaded `AuthKey_<id>.p8` file. |
+
+Before the first run, register the bundle ID and create the app record (iOS and macOS) in App Store
+Connect. No certificate or profile is stored anywhere: the archive is made without a team and the
+export step signs it with the team's cloud-managed distribution certificate. The build number is the
+UTC minute of the build; the version comes from `MARKETING_VERSION` in `project.yml`.
+
+The same script runs from a Mac: fill in `Config/testflight.local.env` from its example, then
+
+```bash
+scripts/testflight.sh all        # or ios, mac; add --no-upload to stop after the archive
+```
 
 ## Run against a harness
 

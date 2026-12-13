@@ -4,3 +4,6 @@ build/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+Config/*.local.xcconfig
+Config/*.local.env
+build-download/
