@@ -181,9 +181,25 @@ export function isConsoleOperator(source: Console2Source, identity?: AccessIdent
 }
 
 /** New snapshot per HTTP request / stream revalidation. Names configured without a Slack ID cannot be verified. */
+const revisions = new WeakMap<object, string>();
+
+/**
+ * A fingerprint of the whole configuration, worked out once per configuration object. A reload replaces the object, which
+ * is what invalidates a snapshot. Hashing it on every visibility check instead made one tree read cost a hash of the
+ * entire configuration per task in the history, on the main thread.
+ */
+export function configRevision(config: object): string {
+  let revision = revisions.get(config);
+  if (revision === undefined) {
+    revision = createHash("sha256").update(JSON.stringify(config)).digest("hex");
+    revisions.set(config, revision);
+  }
+  return revision;
+}
+
 export async function authorizedSource(source: Console2Source, identity?: AccessIdentity): Promise<Console2Source> {
   const userId = mappedSlackUser(source, identity);
-  const revision = () => createHash("sha256").update(JSON.stringify(source.config())).digest("hex");
+  const revision = () => configRevision(source.config());
   const initialRevision = revision();
   const access = source.channelAccess;
   access?.configuration?.(initialRevision);
@@ -199,7 +215,9 @@ export async function authorizedSource(source: Console2Source, identity?: Access
   }));
   // A mapping/config reload while Slack was in flight invalidates this snapshot.
   if (revision() !== initialRevision || mappedSlackUser(source, identity) !== userId || Date.now() - started >= ttl) visible.clear();
-  const valid = () => Date.now() < expiresAt && revision() === initialRevision;
+  // Asked once per channel and per task on every read, so it must stay cheap: see `configRevision`. The speaker's mapping
+  // is compared directly as well, so a change to it denies at once however the configuration was changed.
+  const valid = () => Date.now() < expiresAt && revision() === initialRevision && mappedSlackUser(source, identity) === userId;
   const permitted = (id: string) => valid() && visible.has(id);
   return { ...source, authorizationExpiresAt: expiresAt, authorizationValid: valid, visibleChannel: permitted, channels: () => source.channels().filter(c => permitted(c.id)),
     resolve: channel => permitted(channel.id) ? source.resolve(channel) : undefined,
