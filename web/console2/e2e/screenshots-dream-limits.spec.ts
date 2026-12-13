@@ -15,9 +15,11 @@ for (const theme of ["light", "dark"] as const) {
       await page.goto("./#/admin");
       await page.getByRole("button", { name: "Basic settings", exact: true }).click();
       const section = page.getByRole("region", { name: "Nightly memory review", exact: true });
-      const days = "Days before an unused entry is a candidate for forgetting";
-      await section.getByLabel(days + " explicit override", { exact: true }).check();
-      await section.getByLabel(days, { exact: true }).fill("120");
+      const transcripts = "Debug transcripts kept per channel";
+      if (theme === "dark") {
+        await section.getByLabel(transcripts + " explicit override", { exact: true }).check();
+        await section.getByLabel(transcripts, { exact: true }).fill("0");
+      }
       await section.getByRole("heading").click();
       await section.evaluate(el => el.scrollIntoView({ block: "start" }));
       await expect(section).toBeInViewport({ ratio: 1 });

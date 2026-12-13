@@ -13,7 +13,7 @@ const YamlEditor = lazy(() => import("@/components/YamlEditor").then((module) =>
 type Fields = { model?: string; thinkingLevel?: string; description?: string; preferences?: string; recentConversations: RecentForm; context: ContextForm };
 const limitLabels = {
   schedules: { maxPerChannel: "Maximum schedules per channel", minIntervalMinutes: "Minimum interval (minutes)" },
-  dreams: { maxConversations: "Conversations read per review", forgetAfterDays: "Days before an unused entry is a candidate for forgetting" },
+  dreams: { maxConversations: "Conversations read per review", forgetAfterDays: "Days before an unused entry is a candidate for forgetting", keepTranscripts: "Debug transcripts kept per channel" },
 } as const;
 type ScheduleLimitKey = keyof typeof limitLabels.schedules;
 type DreamLimitKey = keyof typeof limitLabels.dreams;
@@ -115,11 +115,13 @@ export function ConfigAdmin({ active }: { active: boolean }) {
       const label = edit.path.length === 2 && (group === "schedules" || group === "dreams")
         ? Object.entries(limitLabels[group]).find(([name]) => name === key)?.[1] : undefined;
       if (label && !edit.remove) {
-        // Leave the input editable while the operator replaces its contents. An empty nightly limit removes the key when drafting.
-        if (group === "dreams" && edit.value === "") return { path: edit.path, remove: true };
+        const nonnegative = group === "dreams" && key === "keepTranscripts";
+        // Preserve clear-to-reset for the two existing nightly review limits.
+        if (group === "dreams" && !nonnegative && edit.value === "") return { path: edit.path, remove: true };
         const value = typeof edit.value === "string" && /^\d+$/.test(edit.value) ? Number(edit.value) : NaN;
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          throw new Error(label + " must be a positive safe integer (1 to " + Number.MAX_SAFE_INTEGER + "). Uncheck the override to use the default.");
+        const min = nonnegative ? 0 : 1;
+        if (!Number.isSafeInteger(value) || value < min) {
+          throw new Error(`${label} must be a ${nonnegative ? "non-negative" : "positive"} safe integer (${min} to ${Number.MAX_SAFE_INTEGER}). Uncheck the override to use the default.`);
         }
         return { ...edit, value };
       }
@@ -279,7 +281,8 @@ export function ConfigAdmin({ active }: { active: boolean }) {
           <section aria-label="Nightly memory review" className="space-y-3">
             <h2 className="font-semibold">Nightly memory review</h2>
             <p className="text-sm text-muted-foreground">The built-in defaults are 8 recent conversations per review and 90 unused days. The days threshold only makes an entry a candidate for forgetting; it does not delete the entry.</p>
-            <p className="text-sm text-muted-foreground">Clear the value or uncheck its override to use the default. Restart the harness after saving a change to either limit.</p>
+            <p className="text-sm text-muted-foreground">Set transcript retention to 0 to stop writing new debug transcripts. This does not delete existing transcripts or disable the nightly review or its journal.</p>
+            <p className="text-sm text-muted-foreground">Uncheck an override to restore its built-in default. Restart the harness after saving changes to these limits.</p>
             <IntegerLimitFields limits={form.dreams} labels={limitLabels.dreams} change={(key, value) => changeLimit("dreams", key, value)} />
           </section>
           <h2 className="font-semibold">Global defaults</h2>

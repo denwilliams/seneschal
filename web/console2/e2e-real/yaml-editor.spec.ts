@@ -36,6 +36,7 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
     dreams: {
       maxConversations: { basic: true, present: false, defaultValue: 8 },
       forgetAfterDays: { basic: true, present: true, value: 120, defaultValue: 90 },
+      keepTranscripts: { basic: true, present: true, value: 0, defaultValue: 14 },
     },
     contextDefaults: { threadBackfill: 50, channelBackfill: 0, dmBackfill: 20 },
     recentConversationDefaults: { enabled: true, debounceSeconds: 60, maxThreads: 10, model: "deepseek-flash", maxTranscriptChars: 8000 },
@@ -49,6 +50,7 @@ test("the locally bundled YAML editor works under the real server's CSP", async 
   await expect(page.getByLabel("Default scheduling timezone", { exact: true })).toHaveAttribute("placeholder", "UTC");
   await expect(page.getByLabel("Maximum schedules per channel", { exact: true })).toHaveAttribute("placeholder", "20");
   await expect(page.getByLabel("Minimum interval (minutes)", { exact: true })).toHaveValue("9");
+  await expect(page.getByLabel("Debug transcripts kept per channel", { exact: true })).toHaveValue("0");
   await expect(page.getByRole("region", { name: "Default history backfill", exact: true })).toContainText("Inherited built-in default: 0");
   await expect(page.getByLabel("Default channel backfill explicit override", { exact: true })).not.toBeChecked();
   await expect(page.getByRole("region", { name: "Default recent conversations", exact: true })).toContainText("Inherited built-in default: 60");

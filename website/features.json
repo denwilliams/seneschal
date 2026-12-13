@@ -87,7 +87,7 @@
       {
         "id": "dreams",
         "title": "Nightly memory maintenance",
-        "description": "The dream pass revisits a channel’s conversations, consolidates repeated facts, captures missed learnings and archives forgotten entries. Journals and run logs make the pass inspectable. In the operator console’s Basic settings, set how many recent conversations it reads (default 8) and when unused entries become candidates for forgetting (default 90 days, not automatic deletion). Restart after changing either limit.",
+        "description": "The dream pass revisits a channel’s conversations, consolidates repeated facts, captures missed learnings and archives forgotten entries. In the operator console’s Basic settings, set how many recent conversations it reads (default 8), when unused entries become candidates for forgetting (default 90 days, not automatic deletion), and how many debug transcripts to keep per channel (default 14). Set retention to 0 to stop writing new debug transcripts without deleting existing ones or disabling the review or its journal. Restart after changing these limits.",
         "sources": [
           "src/agent/dream.ts",
           "src/agent/memory-store.ts",
