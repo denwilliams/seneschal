@@ -8,6 +8,9 @@ on:
       - 'scripts/install-harness-clis.sh'
       - 'scripts/smoke-harness-clis.sh'
       - 'scripts/smoke-node-runtime.mjs'
+      - 'scripts/check-playwright-chromium.mjs'
+      - 'scripts/playwright-qa.json'
+      - 'scripts/smoke-playwright-qa.sh'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
       - 'scripts/sandbox-clis/**'
@@ -34,6 +37,9 @@ on:
       - 'scripts/install-harness-clis.sh'
       - 'scripts/smoke-harness-clis.sh'
       - 'scripts/smoke-node-runtime.mjs'
+      - 'scripts/check-playwright-chromium.mjs'
+      - 'scripts/playwright-qa.json'
+      - 'scripts/smoke-playwright-qa.sh'
       - 'scripts/wrangler/package.json'
       - 'scripts/wrangler/package-lock.json'
       - 'scripts/sandbox-clis/**'
@@ -59,9 +65,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PRs smoke amd64 only; main also covers arm64 after merge.
+        # Verify the architecture-specific QA browser in PRs too.
         runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
         image: [harness, sandbox]
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"ubuntu-24.04-arm","image":"harness"}]' || '[]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -74,6 +81,11 @@ jobs:
         run: npm ci && npm run build
       - name: Build image (native architecture)
         run: docker build -f Dockerfile.${{ matrix.image }} -t bundled-cli-smoke .
+      - name: Smoke the selected QA browser as non-root, offline
+        if: matrix.image == 'harness'
+        run: |
+          docker run --rm -i --network none --user node --entrypoint /bin/sh \
+            bundled-cli-smoke -s < scripts/smoke-playwright-qa.sh
       - name: Smoke as non-root, offline, without credentials
         run: |
           user=sandbox

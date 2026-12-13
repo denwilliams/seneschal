@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
+// Let page.route intercept database requests before a service worker can claim
+// them. The real-server PWA suite tests the worker with registration enabled.
+test.use({ serviceWorkers: "block" });
+
 async function openWorkspace(page: Page) {
   await page.goto("./#/c/C0PROJECT?tab=files");
   const details = page.getByRole("button", { name: "Open details panel" });

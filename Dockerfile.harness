@@ -111,11 +111,11 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
-# An image-owned config forces the ARM-compatible bundled Chromium instead of
-# Playwright CLI's default Chrome channel (which Google does not ship for arm64).
-# The command policy below sets PWTEST_CLI_GLOBAL_CONFIG=/app to use this file.
-COPY scripts/playwright-qa.json ./.playwright/cli.config.json
-RUN playwright install --with-deps chromium \
+# Install only the independently locked browser, never the CLI's transitive
+# prerelease. Bind its architecture-specific executable into the QA config.
+COPY scripts/playwright-qa.json scripts/check-playwright-chromium.mjs ./scripts/
+RUN node node_modules/playwright/cli.js install --with-deps --no-shell chromium \
+ && node scripts/check-playwright-chromium.mjs configure-harness \
  && chmod -R a+rX /ms-playwright
 # The skills the harness ships with. Read from disk at runtime rather than
 # compiled in, and read-only to every channel — without them the agent still
