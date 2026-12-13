@@ -417,7 +417,7 @@ final class SpokenRepliesTests: XCTestCase {
         XCTAssertEqual(output.texts.count, 1, "revocation cannot resurrect pending output")
     }
 
-    func testStreamDropClearsPrivateTranscriptAndResetsSpeechBeforeReconnect() async {
+    func testStreamDropKeepsTheTranscriptReadableAndResetsSpeechBeforeReconnect() async {
         let api = StubAPI(), output = StubSpeechOutput()
         api.entries = [entry(1, .assistant, "Historical private reply")]
         var timing = ConversationTiming(reconnectDelay: { _ in .seconds(60) })
@@ -439,8 +439,9 @@ final class SpokenRepliesTests: XCTestCase {
         await waitUntil("pending reply") { speech.completionID != nil && conversation.state.running }
         api.dropStream(error: HarnessError.transport("offline"))
         await waitUntil("stream drop") { if case .reconnecting = conversation.connection { return true }; return false }
-        XCTAssertTrue(conversation.state.entries.isEmpty, "offline private history must be discarded")
-        XCTAssertFalse(conversation.state.loadedOnce)
+        XCTAssertEqual(conversation.state.entries.map(\.entryId), [1, 3], "a dropped connection is not lost access: what was read stays on screen")
+        XCTAssertNil(conversation.state.draft, "the live preview cannot be trusted across a drop")
+        XCTAssertEqual(conversation.reconnectNotice, HarnessError.transport("offline").userMessage)
         XCTAssertEqual(treeChanges, 1, "access must be rechecked on disconnect")
         XCTAssertGreaterThan(speech.epoch, epoch)
         XCTAssertFalse(speech.isSpeaking)

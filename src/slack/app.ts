@@ -977,7 +977,7 @@ export class HarnessApp implements ChannelPoster, CrossChannelPoster, FileUpload
     this.console2Stores ??= { usage: new UsageLog(sharedPaths(this.opts.dataDir)), schedules: new ScheduleStore(this.opts.dataDir) };
     return {
       ...this.consoleSource(),
-      channelAccess: this.consoleChannelAccess ??= new SlackChannelAccess(new WebClient(this.opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 5_000 })),
+      channelAccess: this.consoleChannelAccess ??= new SlackChannelAccess(new WebClient(this.opts.botToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 5_000 }), Date.now, () => (this.config.webConsole?.membershipTtlSeconds ?? 3600) * 1000),
       runtime: (channelId) => this.runtimes.peek(channelId),
       schedules: this.console2Stores.schedules,
       usage: this.console2Stores.usage,

@@ -25,11 +25,10 @@ import Foundation
             // Navigating/stopping a view is not evidence of lost authorization.
             guard active, token == revision, !Task.isCancelled else { throw CancellationError() }
             let failure = (error as? HarnessError) ?? .transport(error.localizedDescription)
-            // No offline private viewing. A refusal or failed read discards sensitive state conservatively.
-            switch failure {
-            case .unsupported, .conflict: break
-            default: revision += 1; onFailure(channel, failure)
-            }
+            // A refusal discards sensitive state at once. A read that got no answer (a dropped connection, a timeout, a
+            // server error) is not evidence of lost access: the caller shows the error and tries again, and `AppModel`
+            // bounds how long content may stay on screen without the harness confirming access.
+            if failure.isRefusal { revision += 1; onFailure(channel, failure) }
             throw failure
         }
     }
@@ -91,9 +90,7 @@ struct PrivacyAPI: HarnessAPI {
                         let checked = try await session.read(channelId) { event }
                         continuation.yield(checked)
                     }
-                    if !Task.isCancelled {
-                        _ = try? await session.read(channelId) { () async throws -> Bool in throw HarnessError.transport("The live connection closed. Reconnect to verify access.") }
-                    }
+                    // The harness ends every stream after a minute by design; the reconnect verifies access again.
                     continuation.finish()
                 } catch is CancellationError { continuation.finish()
                 } catch {

@@ -1472,6 +1472,12 @@ export const HarnessConfigSchema = z.object({
       enabled: z.boolean().default(false),
       /** Explicit configuration/secret administrators; never bypasses private-channel membership. */
       operatorEmails: z.array(z.string().email().regex(/^[^A-Z]+$/, "must be lowercase")).default([]),
+      /**
+       * How long a verified answer that a viewer may see a channel is used before Slack must confirm it again. It is
+       * re-checked in the background from half this age. Someone removed from a private channel keeps console and
+       * companion access for up to this long; lower it where that matters more than fewer Slack calls.
+       */
+      membershipTtlSeconds: z.number().int().min(60).max(86_400).default(3600),
       /** Optional server-side Access session validation. A tunnel alone is not authentication. */
       cloudflareAccess: CloudflareAccessSchema.optional(),
       /** Opt-in server-side HTTP MCP OAuth callback; requires HTTPS and this console's exact /oauth/callback URL. */

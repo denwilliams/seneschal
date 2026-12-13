@@ -21,7 +21,8 @@ public final class AppModel {
     public private(set) var projects: [TreeChannel] = []
     public private(set) var capabilities: Capabilities = .readOnly
     public private(set) var serverURL: URL?
-    /// Set when the project list could not be refreshed. The last good list stays on screen.
+    /// Set when the project list could not be refreshed. The last good list stays on screen while the harness is
+    /// unreachable, for at most `offlineGrace`; a refusal clears it at once.
     public private(set) var treeError: HarnessError?
     public private(set) var selectedProjectId: String?
     /// The thread open beside the selected project's main conversation.
@@ -51,10 +52,17 @@ public final class AppModel {
     @ObservationIgnored private var treeTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration?
+    /// How long content may stay on screen without the harness confirming this session still has access.
+    @ObservationIgnored private let offlineGrace: TimeInterval
+    @ObservationIgnored private let now: () -> Date
+    /// When the harness last answered the project list, which is when it last confirmed what this session may see.
+    @ObservationIgnored private var lastConfirmed: Date?
 
     public init(settings: SettingsStore = UserDefaultsSettings(), credentials: CredentialStore = InMemoryCredentials(), timing: ConversationTiming = ConversationTiming(), pollInterval: Duration? = .seconds(30),
+                offlineGrace: TimeInterval = 120, now: @escaping () -> Date = Date.init,
                 makeAPI: @escaping (HarnessEndpoint) -> HarnessAPI = { HTTPHarnessAPI(endpoint: $0) }) {
         self.settings = settings; self.credentials = credentials; self.makeAPI = makeAPI; self.timing = timing; self.pollInterval = pollInterval
+        self.offlineGrace = offlineGrace; self.now = now
         settings.clearSensitiveState()
     }
 
@@ -94,10 +102,10 @@ public final class AppModel {
             guard generation == connectionGeneration, !Task.isCancelled else { return }
             let session = PrivacySession { [weak self] channel, error in
                 guard let self, self.connectionGeneration == generation else { return }
+                // Only a refusal arrives here. A lost connection or a server error is handled by whoever made the read.
                 if error == .unauthorized, let url = self.serverURL { self.requireSignIn(at: url); self.signInError = "Your session ended. Sign in again to carry on."; return }
                 self.clearProjects(channel: channel)
-                self.treeError = error
-                if channel != nil { self.requestTreeRefresh() }
+                if channel == nil { self.treeError = error } else { self.requestTreeRefresh() }
             }
             privacySession = session
             self.api = PrivacyAPI(base: api, session: session)
@@ -181,7 +189,7 @@ public final class AppModel {
         for model in workflowModels.values { model.stop() }
         workflowModels = [:]
         signedInAs = nil
-        api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil
+        api = nil; projects = []; harnessName = ""; capabilities = .readOnly; serverURL = nil; treeError = nil; lastConfirmed = nil
         selectedProjectId = nil; openThreadKey = nil
     }
 
@@ -201,7 +209,9 @@ public final class AppModel {
         guard let pollInterval else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: pollInterval)
+                // Come back sooner while the harness is not answering.
+                let unreachable = self?.treeError != nil
+                try? await Task.sleep(for: unreachable ? min(pollInterval, .seconds(5)) : pollInterval)
                 await self?.refreshTree()
             }
         }
@@ -229,7 +239,13 @@ public final class AppModel {
         } catch HarnessError.unauthorized {
             // The Access session ended while the app was open.
             if let url = serverURL { requireSignIn(at: url); signInError = "Your session ended. Sign in again to carry on." }
-        } catch let error as HarnessError { if generation == connectionGeneration { clearProjects(channel: nil); treeError = error }
+        } catch let error as HarnessError {
+            guard generation == connectionGeneration else { return }
+            treeError = error
+            // A refusal ends access now. No answer at all (a dropped connection, a timeout, a server error) keeps the last
+            // list, but not for long: there is no offline viewer, so content goes once access has been unconfirmed too long.
+            let unconfirmed = lastConfirmed.map { now().timeIntervalSince($0) } ?? .infinity
+            if error.isRefusal || unconfirmed >= offlineGrace { clearProjects(channel: nil) }
         } catch {}
     }
 
@@ -237,6 +253,7 @@ public final class AppModel {
         let visible = Set(tree.channels.filter(\.linkable).map(\.id))
         for project in projects where !visible.contains(project.id) { clearProjects(channel: project.id) }
         privacySession?.restore(visible)
+        lastConfirmed = now()
         harnessName = tree.harnessName
         projects = tree.channels.filter(\.linkable)
         if selectedProjectId == nil || !projects.contains(where: { $0.id == selectedProjectId }) {

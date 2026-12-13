@@ -28,6 +28,15 @@ public enum HarnessError: Error, Equatable, Sendable {
         }
     }
 
+    /// The harness answered, and the answer is that this session may not see or do this. Losing a connection, a slow
+    /// answer or a server error is not that: it says nothing about access.
+    public var isRefusal: Bool {
+        switch self {
+        case .unauthorized, .forbidden, .notFound: return true
+        default: return false
+        }
+    }
+
     /// Whether the request might have been admitted even though no answer came back.
     public var isUncertain: Bool {
         if case .transport = self { return true }

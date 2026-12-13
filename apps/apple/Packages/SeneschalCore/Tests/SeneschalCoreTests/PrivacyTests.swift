@@ -47,8 +47,8 @@ import XCTest
         app.disconnect()
     }
 
-    func testDirectDenialAndOfflineReadsEraseSensitiveState() async {
-        for error in [HarnessError.notFound("Not found"), .forbidden("Refused"), .transport("offline")] {
+    func testDirectDenialErasesSensitiveState() async {
+        for error in [HarnessError.notFound("Not found"), .forbidden("Refused")] {
             let api = StubAPI(); api.treeValue = tree(["CPRIVATE"]); api.entries = [entry(1, .assistant, "private")]
             let app = AppModel(settings: InMemorySettings(), timing: .immediate, pollInterval: nil, makeAPI: { _ in api })
             await app.connect(to: "http://synthetic")
@@ -59,6 +59,59 @@ import XCTest
             XCTAssertEqual(held.composerText, "")
             app.disconnect()
         }
+    }
+
+    func testAFailedReadOrDroppedStreamIsNotLostAccess() async {
+        for error in [HarnessError.transport("The request timed out."), .server(status: 500, message: ""), .server(status: 502, message: "")] {
+            let api = StubAPI(); api.treeValue = tree(["CPRIVATE", "CPUBLIC"]); api.entries = [entry(1, .assistant, "private")]
+            let app = AppModel(settings: InMemorySettings(), timing: .immediate, pollInterval: nil, makeAPI: { _ in api })
+            await app.connect(to: "http://synthetic")
+            app.select(project: "CPRIVATE")
+            let held = app.mainConversation!
+            await waitUntil("following") { held.connection == .live && held.state.loadedOnce }
+            held.composerText = "half-typed"
+            api.transcriptError = error
+            await held.refresh()
+            XCTAssertEqual(held.loadError, error, "the failure is shown")
+            XCTAssertEqual(held.state.entries.map(\.entryId), [1]); XCTAssertEqual(held.composerText, "half-typed")
+            // The harness ends every stream after a minute, and a connection can simply drop.
+            api.transcriptError = nil
+            api.dropStream(); await waitUntil("renewed") { api.eventsOpened >= 2 && held.connection == .live }
+            api.dropStream(error: error); await waitUntil("reopened") { api.eventsOpened >= 3 && held.connection == .live }
+            XCTAssertEqual(app.projects.map(\.id), ["CPRIVATE", "CPUBLIC"]); XCTAssertEqual(app.selectedProjectId, "CPRIVATE")
+            XCTAssertTrue(app.mainConversation === held, "the conversation on screen is not thrown away")
+            XCTAssertEqual(held.composerText, "half-typed"); XCTAssertNil(app.treeError)
+            app.disconnect()
+        }
+    }
+
+    func testAnUnreachableHarnessKeepsTheLastListOnlyForTheGracePeriod() async {
+        let api = StubAPI(); api.treeValue = tree(["CPRIVATE"]); api.entries = [entry(1, .assistant, "private")]
+        let clock = TestClock()
+        let app = AppModel(settings: InMemorySettings(), timing: .immediate, pollInterval: nil, offlineGrace: 120, now: { clock.now }, makeAPI: { _ in api })
+        await app.connect(to: "http://synthetic")
+        let held = app.mainConversation!; await held.refresh()
+        api.treeError = .transport("offline")
+        clock.advance(60); await app.refreshTree()
+        XCTAssertEqual(app.treeError, .transport("offline"))
+        XCTAssertEqual(app.projects.map(\.id), ["CPRIVATE"], "one missed refresh does not empty the app")
+        XCTAssertFalse(held.state.entries.isEmpty)
+        // The harness answers again: the clock starts over.
+        api.treeError = nil
+        clock.advance(59); await app.refreshTree()
+        XCTAssertNil(app.treeError)
+        api.treeError = .server(status: 502, message: "")
+        clock.advance(119); await app.refreshTree()
+        XCTAssertEqual(app.projects.map(\.id), ["CPRIVATE"])
+        // There is no offline viewer: access unconfirmed for the whole grace period clears everything.
+        clock.advance(1); await app.refreshTree()
+        XCTAssertTrue(app.projects.isEmpty); XCTAssertTrue(held.state.entries.isEmpty); XCTAssertNil(app.mainConversation)
+        // A refusal never waits for the grace period.
+        api.treeError = nil; await app.refreshTree()
+        XCTAssertEqual(app.projects.map(\.id), ["CPRIVATE"])
+        api.treeError = .forbidden("Refused"); await app.refreshTree()
+        XCTAssertTrue(app.projects.isEmpty)
+        app.disconnect()
     }
 
     func testRevokedProjectRejectsLateRepliesEvenIfItReturnsInANewTree() async {

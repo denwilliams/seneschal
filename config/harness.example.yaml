@@ -75,7 +75,10 @@ dataDir: ./data
 #   operatorEmails: [operator@example.com]
 #   # Private READS require verified Access + users mapping + human Slack membership, even
 #   # with sending disabled. Requires bot channels:read, groups:read, users:read and reinstall.
-#   # Unknown privacy / expired 60-second evidence fails closed. See docs/private-channel-access.md.
+#   # Unknown privacy / expired evidence fails closed. See docs/private-channel-access.md.
+#   # How long a verified channel membership is used before Slack must confirm it again (default 1 hour).
+#   # A person removed from a private channel keeps access here for up to this long.
+#   membershipTtlSeconds: 3600
 #   # Let a native companion client send messages. Off by default. Needs cloudflareAccess above.
 #   # Only a listed, verified Access email may send; the message is posted in Slack as the bot with
 #   # attribution to the mapped Slack user and runs as that user.

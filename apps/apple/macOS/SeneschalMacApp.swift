@@ -81,7 +81,7 @@ private struct Sidebar: View {
                     Circle().fill(app.treeError == nil ? Color.green : Theme.attention).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(app.harnessName).font(.caption).lineLimit(1)
-                        Text(app.treeError == nil ? (app.serverURL?.host() ?? "") : "Not reachable. Showing the last list.")
+                        Text(app.treeError == nil ? (app.serverURL?.host() ?? "") : (app.projects.isEmpty ? "Not reachable. Trying again." : "Not reachable. Showing the last list."))
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()

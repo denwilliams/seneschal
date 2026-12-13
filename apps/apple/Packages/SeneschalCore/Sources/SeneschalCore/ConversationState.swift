@@ -222,6 +222,14 @@ public struct ConversationState: Sendable {
         draft = nil
     }
 
+    /// Forget everything the server told us, ahead of a fresh first page. What the person sent from here and the server
+    /// has not shown back yet is ours, so it stays.
+    public mutating func rebaseline() {
+        let kept = outgoing
+        self = ConversationState(maxEntries: maxEntries)
+        outgoing = kept
+    }
+
     // MARK: Sending
 
     public mutating func enqueue(_ message: OutgoingMessage) {

@@ -543,7 +543,7 @@
       {
         "id": "access",
         "title": "Protect the operator surface",
-        "description": "Preserve deployment authentication for public-channel access; a tunnel alone is not authentication. Private access requires server-verified Cloudflare Access identity, an email-to-Slack-user mapping and Slack membership/privacy verification with channels:read, groups:read and users:read scopes. Evidence expires within 60 seconds and fails closed on Slack errors. Operators must migrate existing single-operator installations explicitly; there is no implicit administrator bypass. Native content and drafts are memory-only and cleared on access loss, sign-out or account switch.",
+        "description": "Preserve deployment authentication for public-channel access; a tunnel alone is not authentication. Private access requires server-verified Cloudflare Access identity, an email-to-Slack-user mapping and Slack membership/privacy verification with channels:read, groups:read and users:read scopes. A verified membership is used for an operator-set lifetime (one hour by default, as short as 60 seconds), re-checked in the background from half that age, and fails closed once it expires; someone removed from a private channel can keep access until then. Operators must migrate existing single-operator installations explicitly; there is no implicit administrator bypass. Native content and drafts are memory-only and cleared on refused access, sign-out, account switch, or two minutes without reaching the harness.",
         "sources": [
           "src/console2/handler.ts",
           "src/console2/authorization.ts",

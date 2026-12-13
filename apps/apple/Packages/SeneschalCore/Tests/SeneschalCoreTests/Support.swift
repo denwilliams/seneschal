@@ -56,7 +56,13 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
         if let error { stream?.finish(throwing: error) } else { stream?.finish() }
     }
 
-    func tree() async throws -> TreeResponse { locked { _treeReads += 1; return _tree } }
+    /// When set, reading the project list fails with it.
+    var treeError: HarnessError?
+    func tree() async throws -> TreeResponse {
+        let (tree, error) = locked { _treeReads += 1; return (_tree, treeError) }
+        if let error { throw error }
+        return tree
+    }
 
     func transcript(channelId: String, threadKey: String, before: Int?, limit: Int?) async throws -> TranscriptResponse {
         let (read, response): (Int, Result<TranscriptResponse, HarnessError>) = locked {
@@ -152,6 +158,14 @@ final class StubAPI: HarnessAPI, @unchecked Sendable {
             if sendHello { continuation.yield(ConsoleEvent(type: .hello)) }
         }
     }
+}
+
+/// A clock a test moves by hand.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date { lock.lock(); defer { lock.unlock() }; return value }
+    func advance(_ seconds: TimeInterval) { lock.lock(); value += seconds; lock.unlock() }
 }
 
 func entry(_ id: Int, _ role: EntryRole, _ text: String, key: String? = nil, tools: [ToolCallCard]? = nil, requestId: String? = nil) -> TranscriptEntry {
